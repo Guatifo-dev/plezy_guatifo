@@ -803,21 +803,31 @@ Future<void> _openVisionIptvMedia(Player player, _Channel channel, bool useExo, 
         String? licenseUrl;
         if (clearKey) {
           if (license == null || license.isEmpty) throw StateError('Missing ClearKey license');
-          final licenseUri = Uri.tryParse(license);
-          if (licenseUri != null && ['http', 'https'].contains(licenseUri.scheme) && licenseUri.host.isNotEmpty) {
-            licenseUrl = license;
-          } else if (license.startsWith('{')) {
-            final decoded = jsonDecode(license);
+          final input = license.trim();
+          // Match a hexadecimal pair before attempting to interpret it as a URI or JSON.
+          // Kodi-style playlists may wrap the pair in braces.
+          final pairPattern = RegExp(r'^([0-9a-fA-F]{32})\s*:\s*([0-9a-fA-F]{32})$');
+          final bare = input.startsWith('{') && input.endsWith('}')
+              ? input.substring(1, input.length - 1).trim() : input;
+          final pair = pairPattern.firstMatch(bare);
+          if (pair != null) {
+            String encodeHex(String hex) {
+              final bytes = List<int>.generate(16, (i) => int.parse(hex.substring(i * 2, i * 2 + 2), radix: 16));
+              // Match the unpadded Base64 representation used by existing working JSON licenses.
+              return base64Encode(bytes).replaceAll('=', '');
+            }
+            localLicense = jsonEncode({'keys': [{'kty': 'oct', 'kid': encodeHex(pair.group(1)!), 'k': encodeHex(pair.group(2)!)}], 'type': 'temporary'});
+          } else if (input.startsWith('{')) {
+            final decoded = jsonDecode(input);
             if (decoded is! Map || decoded['keys'] is! List) throw StateError('Invalid ClearKey license');
             localLicense = jsonEncode(decoded);
           } else {
-            String encodeHex(String hex) {
-              if (hex.length != 32 || RegExp(r'[^0-9a-fA-F]').hasMatch(hex)) throw StateError('Invalid ClearKey value');
-              return base64UrlEncode(List<int>.generate(16, (i) => int.parse(hex.substring(i * 2, i * 2 + 2), radix: 16))).replaceAll('=', '');
+            final licenseUri = Uri.tryParse(input);
+            if (licenseUri != null && ['http', 'https'].contains(licenseUri.scheme) && licenseUri.host.isNotEmpty) {
+              licenseUrl = input;
+            } else {
+              throw StateError('Unsupported ClearKey license');
             }
-            final pair = license.split(':');
-            if (pair.length != 2) throw StateError('Unsupported ClearKey license');
-            localLicense = jsonEncode({'keys': [{'kty': 'oct', 'kid': encodeHex(pair[0].trim()), 'k': encodeHex(pair[1].trim())}], 'type': 'temporary'});
           }
         }
         debugPrint('[VisionDRM] invoking native player');
