@@ -2390,10 +2390,12 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
         try{action=await showDialog<String>(context:context,builder:(ctx){_searchContextRoute=ModalRoute.of(ctx);return AlertDialog(title:Text(_name(c)),content:Column(mainAxisSize:MainAxisSize.min,children:[
           TextButton(autofocus:true,style:_iptvDialogButtonStyle,onPressed:()=>Navigator.pop(ctx,'favorite'),child:Text(widget.isFavorite(c)?'Quitar de favoritos':'Añadir a favoritos')),
           TextButton(style:_iptvDialogButtonStyle,onPressed:()=>Navigator.pop(ctx,'sources'),child:const Text('Gestionar fuentes alternativas')),
+          if(_canAddToSourceGroup(c))TextButton(style:_iptvDialogButtonStyle,onPressed:()=>Navigator.pop(ctx,'addSourceGroup'),child:const Text('Añadir a grupo de fuentes alternativas')),
           TextButton(style:_iptvDialogButtonStyle,onPressed:()=>Navigator.pop(ctx),child:const Text('Cancelar')),
         ]));});}finally{_searchContextRoute=null;}
         if(action=='favorite')await widget.onFavorite(c);
         if(action=='sources')await _manageSources(c);
+        if(action=='addSourceGroup')await _addToSourceGroup(c);
       },onProgramme:(hit) async {
         final p=hit.programme!;
         await showDialog<void>(context:context,builder:(ctx)=>AlertDialog(title:Text(epgPlainText(p.title)),content:SingleChildScrollView(child:Column(mainAxisSize:MainAxisSize.min,crossAxisAlignment:CrossAxisAlignment.start,children:[Text('${_name(hit.channel)} · ${_dateLabel(p.start)} ${_clock(p.start)} – ${_clock(p.stop)}'),const SizedBox(height:10),if(p.poster.startsWith('http'))Image.network(p.poster,height:100,errorBuilder:(_,__,___)=>const SizedBox.shrink()),Text(epgPlainText(p.displayDescription))])),actions:[TextButton(autofocus:true,style:_iptvDialogButtonStyle,onPressed:()=>Navigator.pop(ctx),child:const Text('Cerrar'))]));
@@ -3787,11 +3789,13 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
         TextButton.icon(style: _iptvDialogButtonStyle, icon: const Icon(Icons.star_border, size: 19), label: Text(widget.isFavorite(c) ? 'Quitar de favoritos' : 'Añadir a favoritos'), onPressed: () => Navigator.pop(ctx, 'favorite')),
         TextButton.icon(style: _iptvDialogButtonStyle, icon: const Icon(Icons.visibility_off, size: 19), label: const Text('Ocultar canal'), onPressed: () => Navigator.pop(ctx, 'hide')),
         TextButton.icon(style: _iptvDialogButtonStyle, icon: const Icon(Icons.link, size: 19), label: const Text('Gestionar fuentes alternativas'), onPressed: () => Navigator.pop(ctx, 'sources')),
+        if(_canAddToSourceGroup(c))TextButton.icon(style:_iptvDialogButtonStyle,icon:const Icon(Icons.playlist_add,size:19),label:const Text('Añadir a grupo de fuentes alternativas'),onPressed:()=>Navigator.pop(ctx,'addSourceGroup')),
         TextButton.icon(style: _iptvDialogButtonStyle, icon: const Icon(Icons.info_outline, size: 19), label: const Text('Información técnica'), onPressed: () => Navigator.pop(ctx, 'technical')),
       ])),
     ));
     if (!mounted) return;
     if (action == 'sources') await _manageSources(c);
+    if (action == 'addSourceGroup') await _addToSourceGroup(c);
     if (action == 'favorite') await _toggleGuideFavorite(c);
     if (action == 'hide') await _hideFromGuide(c.source,c.favoriteId,group:false);
     if (action == 'rename' || action == 'move' || action == 'logo') {
@@ -3823,12 +3827,14 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
         TextButton(autofocus: true, onPressed: () => Navigator.pop(ctx, 'favorite'), child: Text(widget.isFavorite(selected) ? 'Quitar de favoritos' : 'Añadir a favoritos')),
         TextButton(onPressed: () => Navigator.pop(ctx, 'technical'), child: const Text('Información técnica')),
         TextButton(onPressed:()=>Navigator.pop(ctx,'sources'),child:const Text('Gestionar fuentes alternativas')),
+        if(_canAddToSourceGroup(selected))TextButton(onPressed:()=>Navigator.pop(ctx,'addSourceGroup'),child:const Text('Añadir a grupo de fuentes alternativas')),
         if(_availableSources(_channel).length>1)TextButton(onPressed:()=>Navigator.pop(ctx,'source'),child:const Text('Cambiar fuente')),
         TextButton(onPressed: () => Navigator.pop(ctx, 'exit'), child: const Text('Salir de IPTV')),
         TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cerrar')),
       ]));
     if (!mounted) return;
     if(action=='sources')await _manageSources(selected);
+    if(action=='addSourceGroup')await _addToSourceGroup(selected);
     if(action=='source')await _choosePlaybackSource();
     if (action == 'exit') { await _exitIptv(); return; }
     if (action == 'favorite') { await widget.onFavorite(selected); if (mounted) setState(() {}); }
@@ -4071,6 +4077,39 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
     }
     if(mounted){setState((){});_scheduleResize();}
   }
+  bool _canAddToSourceGroup(_Channel channel) {
+    // Never silently split or merge existing associations.
+    return _associatedIds(channel.favoriteId).length == 1 && _sourceAssociations.isNotEmpty;
+  }
+
+  Future<void> _addToSourceGroup(_Channel channel) async {
+    if (!_canAddToSourceGroup(channel)) return;
+    final catalog = {for (final c in widget.channels) c.favoriteId: c};
+    final groups = _sourceAssociations.where((g) => catalog.containsKey(g.first)).toList();
+    groups.sort((a,b) => _normalizeIptvSearch(_name(catalog[a.first]!)).compareTo(_normalizeIptvSearch(_name(catalog[b.first]!))));
+    if (groups.isEmpty) return;
+    final chosen = await _consultationDialog<String>(builder: (ctx) => _ExistingSourceGroupPicker(
+      channelName: _name(channel),
+      entries: [for (final g in groups) (
+        id: g.first,
+        name: _name(catalog[g.first]!),
+        origin: '${catalog[g.first]!.sourceName} / ${catalog[g.first]!.group}',
+        count: g.length,
+        logo: _logo(catalog[g.first]!),
+      )],
+    ));
+    if (!mounted || chosen == null || _associatedIds(channel.favoriteId).length > 1) return;
+    final updated = _sourceAssociations;
+    final index = updated.indexWhere((g) => g.first == chosen);
+    if (index < 0) return;
+    updated[index].add(channel.favoriteId);
+    setState(() { widget.custom['sourceAssociations'] = updated; });
+    await _saveCustom();
+    await widget.onAssociationsChanged();
+    visionDiscoverIptvChanged.value++;
+    if (mounted) { setState(() {}); _scheduleGuidePage(); }
+  }
+
   Future<void> _manageSources(_Channel channel) async {
     final ids=List<String>.of(_associatedIds(channel.favoriteId));
     final originalIds=ids.toSet();
@@ -5503,6 +5542,77 @@ class _IptvSearchDialogState extends State<_IptvSearchDialog>{
     })),
     const Text('OK Abrir · OK prolongado / MENÚ Opciones · ATRÁS Volver',textAlign:TextAlign.center,style:TextStyle(fontSize:11,color:Colors.white70)),
   ])))));
+}
+
+typedef _ExistingSourceGroup = ({String id, String name, String origin, int count, String logo});
+
+class _ExistingSourceGroupPicker extends StatefulWidget {
+  const _ExistingSourceGroupPicker({required this.channelName, required this.entries});
+  final String channelName;
+  final List<_ExistingSourceGroup> entries;
+  @override State<_ExistingSourceGroupPicker> createState() => _ExistingSourceGroupPickerState();
+}
+
+class _ExistingSourceGroupPickerState extends State<_ExistingSourceGroupPicker> {
+  final _focus = FocusNode();
+  final _scroll = ScrollController();
+  int _index = 0;
+  bool _backDown = false, _okDown = false;
+  static const double _extent = 66;
+  @override void dispose() { _focus.dispose(); _scroll.dispose(); super.dispose(); }
+  void _choose() => Navigator.pop(context, widget.entries[_index].id);
+  KeyEventResult _key(FocusNode node, KeyEvent event) {
+    final key = event.logicalKey;
+    if (key == LogicalKeyboardKey.arrowUp || key == LogicalKeyboardKey.arrowDown) {
+      if (event is! KeyUpEvent) {
+        setState(() => _index = (_index + (key == LogicalKeyboardKey.arrowDown ? 1 : -1)) % widget.entries.length);
+        if (_scroll.hasClients) {
+          final p = _scroll.position;
+          _scroll.jumpTo((_index * _extent - p.viewportDimension / 2 + _extent / 2).clamp(0.0,p.maxScrollExtent).toDouble());
+        }
+      }
+      return KeyEventResult.handled;
+    }
+    if (key == LogicalKeyboardKey.select || key == LogicalKeyboardKey.enter || key == LogicalKeyboardKey.numpadEnter || key == LogicalKeyboardKey.space) {
+      if (event is KeyDownEvent) _okDown = true;
+      if (event is KeyUpEvent && _okDown) { _okDown = false; _choose(); }
+      return KeyEventResult.handled;
+    }
+    if (key == LogicalKeyboardKey.goBack || key == LogicalKeyboardKey.escape || key == LogicalKeyboardKey.browserBack) {
+      if (event is KeyDownEvent) _backDown = true;
+      if (event is KeyUpEvent && _backDown) { _backDown = false; Navigator.pop(context); }
+      return KeyEventResult.handled;
+    }
+    return KeyEventResult.ignored;
+  }
+  @override Widget build(BuildContext context) => Dialog(
+    backgroundColor: const Color(0xFF1B202A),
+    child: SizedBox(width: 650, height: (MediaQuery.sizeOf(context).height - 70).clamp(200.0, 460.0).toDouble(),
+      child: Padding(padding: const EdgeInsets.all(16), child: Focus(focusNode: _focus, autofocus: true, onKeyEvent: _key,
+        child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+          const Text('Añadir a grupo de fuentes alternativas', style: TextStyle(fontSize:20,fontWeight:FontWeight.bold)),
+          const SizedBox(height:6),
+          Text('Canal: ${widget.channelName}', maxLines:1, overflow:TextOverflow.ellipsis, style:const TextStyle(color:Colors.white70)),
+          const SizedBox(height:12),
+          Expanded(child: ListView.builder(controller:_scroll,itemExtent:_extent,itemCount:widget.entries.length,itemBuilder:(_,i) {
+            final entry=widget.entries[i], active=i==_index;
+            final color=active?Colors.black:Colors.white;
+            return GestureDetector(onTap:(){setState(()=>_index=i);_choose();},child:Container(
+              margin:const EdgeInsets.only(bottom:4),padding:const EdgeInsets.all(8),
+              decoration:BoxDecoration(color:active?const Color(0xFF90CAF9):const Color(0xFF242A36),borderRadius:BorderRadius.circular(8)),
+              child:Row(children:[
+                SizedBox(width:48,height:38,child:entry.logo.isEmpty?Icon(Icons.tv,color:color):Image.network(entry.logo,fit:BoxFit.contain,cacheWidth:128,errorBuilder:(_,__,___)=>Icon(Icons.tv,color:color))),
+                const SizedBox(width:10),
+                Expanded(child:Column(mainAxisAlignment:MainAxisAlignment.center,crossAxisAlignment:CrossAxisAlignment.start,children:[
+                  Text(entry.name,maxLines:1,overflow:TextOverflow.ellipsis,style:TextStyle(color:color,fontWeight:FontWeight.bold)),
+                  Text(entry.origin,maxLines:1,overflow:TextOverflow.ellipsis,style:TextStyle(color:active?Colors.black87:const Color(0xFF90CAF9),fontSize:12)),
+                ])),
+                Text('${entry.count} fuentes',style:TextStyle(color:color,fontSize:12)),
+              ])));
+          })),
+          const SizedBox(height:8),
+          const Text('OK Añadir · ATRÁS Cancelar',textAlign:TextAlign.center,style:TextStyle(fontSize:12,color:Colors.white70)),
+        ])))));
 }
 
 class _SourceAssociationDialog extends StatefulWidget {
