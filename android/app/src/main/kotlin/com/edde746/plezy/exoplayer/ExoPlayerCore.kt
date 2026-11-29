@@ -2921,6 +2921,21 @@ class ExoPlayerCore(private val activity: Activity) :
     override fun onTracksChanged(eventTime: AnalyticsListener.EventTime, tracks: Tracks) {
       if (currentClearKeyLicense != null || currentClearKeyLicenseUrl != null) {
         Log.i("VisionDRM", "Native tracks groups=${tracks.groups.size} selectedVideo=${tracks.groups.any { it.type == C.TRACK_TYPE_VIDEO && it.isSelected }} selectedAudio=${tracks.groups.any { it.type == C.TRACK_TYPE_AUDIO && it.isSelected }}")
+        for ((groupIndex, group) in tracks.groups.withIndex()) {
+          for (trackIndex in 0 until group.length) {
+            val format = group.getTrackFormat(trackIndex)
+            val support = group.getTrackSupport(trackIndex)
+            val supportName = when (support) {
+              C.FORMAT_HANDLED -> "HANDLED"
+              C.FORMAT_EXCEEDS_CAPABILITIES -> "EXCEEDS_CAPABILITIES"
+              C.FORMAT_UNSUPPORTED_DRM -> "UNSUPPORTED_DRM"
+              C.FORMAT_UNSUPPORTED_SUBTYPE -> "UNSUPPORTED_SUBTYPE"
+              C.FORMAT_UNSUPPORTED_TYPE -> "UNSUPPORTED_TYPE"
+              else -> "UNKNOWN"
+            }
+            Log.i("VisionDRM", "Native track group=$groupIndex track=$trackIndex type=${group.type} mime=${format.sampleMimeType} size=${format.width}x${format.height} selected=${group.isTrackSelected(trackIndex)} support=$supportName($support) drmMetadata=${format.drmInitData != null}")
+          }
+        }
       }
       val mediaGeneration = mediaGenerationAt(eventTime) ?: return
       requestFallbackForUnsupportedTracks(tracks, mediaGeneration)
