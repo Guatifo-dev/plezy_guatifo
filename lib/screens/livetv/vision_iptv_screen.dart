@@ -1181,7 +1181,7 @@ class _VisionIptvScreenState extends State<VisionIptvScreen> implements Focusabl
           custom: custom, customKey: _customKey, epgLogos: () => _epgLogos, logoSource: prefs.getString('vision_iptv_logo_source') ?? 'epg', useEpgNames: prefs.getBool('vision_iptv_use_epg_names') ?? false, passthrough: _passthrough, afr: _afr,
           onFavorite: _toggleFavorite, isFavorite: (c) => _favorites.contains(c.favoriteId), onFullscreen: _rememberChannel,
           recent: () => List.unmodifiable(_recent), onTuned: (c) async { await _rememberChannel(c); final prefs = await SharedPreferences.getInstance(); if (!_activeChannelSource(prefs, c)) return; _recent = [c.favoriteId, ..._recent.where((id) => id != c.favoriteId)].take(50).toList(); await prefs.setStringList('vision_iptv_recent', _recent); visionDiscoverIptvChanged.value++; },
-          onRefreshGuide: () => _loadGuide(force: true), guideStatus: () => _epgStatus, onGuidePage: _requestGuidePage,
+          onRefreshGuide: _refreshGuideNow, guideStatus: () => _epgStatus, onGuidePage: _requestGuidePage,
           bannerSeconds: _bannerSeconds, epgNames: (c) => _epgCatalogues[c.epgSource] ?? {}, rawEpgId: _rawEpgId, epgId: _resolvedEpgId,
           onAssignEpg: (c, id) async { if (id == null) { _epgOverrides.remove(c.favoriteId); } else { _epgOverrides[c.favoriteId] = id; } final prefs = await SharedPreferences.getInstance(); await prefs.setString('vision_iptv_epg_overrides', jsonEncode(_epgOverrides)); await _reloadIndexedGuide(); },
           useExoPlayer: _useExoPlayer, tunneling: _tunneling, buffer: _buffer, forceHls: _forceHls );
@@ -1220,12 +1220,16 @@ class _VisionIptvScreenState extends State<VisionIptvScreen> implements Focusabl
       visionDiscoverIptvChanged.value++;
       return <_Channel>[];
     }
-    if (_loading || _autoRefreshing) return null;
+    if (refreshIds.isNotEmpty) {
+      while (mounted && (_loading || _autoRefreshing || _guideLoading)) { await Future<void>.delayed(const Duration(milliseconds:200)); }
+      if (!mounted) return null;
+      _manualRefreshQueue.removeAll(refreshIds);
+    } else if (_loading || _autoRefreshing) return null;
     _url.text = prefs.getString('vision_iptv_url') ?? '';
     _lists = _iptvLists(prefs);
     final previousEpg = _epgUrl;
     _epgUrl = _defaultEpgUrl(prefs);
-    if (_loadedPlaylist != _listSignature || refreshIds.isNotEmpty) await _load(reuse: true, refreshIds: refreshIds);
+    if (_loadedPlaylist != _listSignature || refreshIds.isNotEmpty) await _load(reuse: true, refreshIds: refreshIds, background: refreshIds.isNotEmpty && _loadedPlaylist == _listSignature);
     if (previousEpg != _epgUrl) { _manualGuideQueued = true; visionDiscoverIptvChanged.value++; }
     if (!mounted || _loadedPlaylist != _listSignature) return null;
     return _orderedChannels(_readIptvMap(prefs.getString(_customKey)));
@@ -1361,6 +1365,13 @@ class _VisionIptvScreenState extends State<VisionIptvScreen> implements Focusabl
     if (!mounted || generation != _guideGeneration) return;
     _epgLogos = logos; _epgCatalogues..clear()..addAll(catalogues);
     await _requestGuidePage(_requestedGuideChannels);
+  }
+
+  Future<void> _refreshGuideNow() async {
+    while (mounted && (_guideLoading || _loading || _autoRefreshing)) { await Future<void>.delayed(const Duration(milliseconds:200)); }
+    if (!mounted) return;
+    _manualGuideQueued=false;
+    await _loadGuide(force:true);
   }
 
   Future<void> _loadGuide({bool force = false, bool automatic = false, bool cacheOnly = false}) async {
@@ -2237,8 +2248,7 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
         _scrollPreview();
         break;
       case 3:
-        widget.queueManualGuide();
-        setState(() => _menuStatus = 'Actualización EPG en segundo plano solicitada');
+        await _refreshGuideWithProgress();
         break;
       case 4:
         await _openSettings();
@@ -2362,21 +2372,32 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
     return result;
   }
 
-  Future<void> _refreshListNow(Map<String,String> item) async {
-    if (!mounted || _applyingLists) return;
-    final id = item['id']!;
-    _refreshListIds.add(id); _listsDirty = true;
+  Future<void> _refreshGuideWithProgress() async {
+    if(!mounted||_applyingLists)return;
+    if(_listsDirty){await _applyListChanges(keepSettings:true);if(!mounted||_listsDirty)return;}
+    final done=ValueNotifier<bool>(false);
+    final status=ValueNotifier<String>('Preparando actualización…');
+    final poll=Timer.periodic(const Duration(milliseconds:300),(_){status.value=widget.guideStatus();});
+    final task=(()async{try{if(widget.settingsOnly)await widget.onReloadLists(<String>{});await widget.onRefreshGuide();status.value=widget.guideStatus();}catch(_){status.value='No se pudo actualizar la EPG';}finally{done.value=true;}})();
+    await showDialog<void>(context:context,barrierDismissible:false,builder:(ctx)=>ValueListenableBuilder<bool>(valueListenable:done,builder:(_,finished,__)=>PopScope(canPop:finished,child:AlertDialog(title:const Text('Actualizar programación'),content:ValueListenableBuilder<String>(valueListenable:status,builder:(_,label,__)=>Column(mainAxisSize:MainAxisSize.min,children:[Text(label),if(!finished)const Padding(padding:EdgeInsets.only(top:16),child:LinearProgressIndicator())])),actions:[TextButton(autofocus:finished,onPressed:finished?()=>Navigator.pop(ctx):null,child:const Text('Cerrar'))]))));
+    await task;poll.cancel();if(mounted)setState(()=>_menuStatus=status.value);done.dispose();status.dispose();
+  }
+
+  Future<void> _refreshListNow(Map<String,String> item) => _refreshListsNow({item['id']!},item['name']??'Actualizar lista');
+
+  Future<void> _refreshListsNow(Set<String> ids,String title) async {
+    if (!mounted || _applyingLists || _switching || ids.isEmpty) return;
+    _refreshListIds.addAll(ids); _listsDirty = true;
     final done = ValueNotifier<bool>(false);
     final task = _applyListChanges(keepSettings: true).whenComplete(() { done.value = true; });
     await showDialog<void>(context: context, barrierDismissible: false, builder: (ctx) => ValueListenableBuilder<bool>(
       valueListenable: done, builder: (_, finished, __) => PopScope(canPop: finished,
         child: ValueListenableBuilder<Map<String,_ListStatus>>(valueListenable: widget.listStatuses, builder: (_, states, __) {
-          final status = states[id];
-          return AlertDialog(backgroundColor: const Color(0xFF1B202A), title: Text(item['name'] ?? 'Actualizar lista'),
+          return AlertDialog(backgroundColor: const Color(0xFF1B202A), title: Text(title),
             content: SizedBox(width: 400, child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
-              Text(status?.label ?? 'Conectando…'),
+              for(final id in ids) Padding(padding:const EdgeInsets.only(bottom:8),child:Text('${ids.length>1?(_sourceLabels[id]??'Lista IPTV')+' · ':''}${states[id]?.label??'Conectando…'}')),
               if (!finished) const Padding(padding: EdgeInsets.only(top: 16), child: LinearProgressIndicator()),
-              if (finished && status != null && status.vod > 0) Text('${status.vod} VOD descartados'),
+              if(finished) Text(_menuStatus),
             ])),
             actions: [TextButton(autofocus: finished, style: _iptvDialogButtonStyle, onPressed: finished ? () => Navigator.pop(ctx) : null, child: const Text('Cerrar'))]);
         }))));
@@ -2439,13 +2460,7 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
   Future<void> _refreshAllLists(List<Map<String,String>> lists) async {
     final ids = lists.where((l)=>l['active']=='true').map((l)=>l['id']!).toSet();
     if (ids.isEmpty) return;
-    if (widget.settingsOnly) {
-      _refreshListIds.addAll(ids); _listsDirty = true;
-      await _applyListChanges(keepSettings:true);
-    } else {
-      for (final id in ids) { widget.queueManualList(id); }
-      if (mounted) setState(()=>_menuStatus='Actualización de todas las listas solicitada');
-    }
+    await _refreshListsNow(ids, 'Actualizar todas las listas');
   }
 
   Future<void> _editListPanel(SharedPreferences prefs,List<Map<String,String>> lists,int index) async {
@@ -2511,9 +2526,8 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
               if(hidden!=null){final encoded=jsonEncode(hidden.toList()); original['hiddenChannels']=encoded; lists[index]=Map<String,String>.of(original); await _saveLists(prefs,lists); if(ctx.mounted)update(()=>draft['hiddenChannels']=encoded);}
               if(ctx.mounted)node('hiddenChannels').requestFocus();
             },icon:Icons.visibility_off),
-            if(original['active']=='true')field('refresh','Actualizar lista','En segundo plano',(){
-              if (widget.settingsOnly) { unawaited(_refreshListNow(original)); }
-              else { widget.queueManualList(original['id']!); update(()=>error='Actualización en segundo plano solicitada.'); }
+            if(original['active']=='true')field('refresh','Actualizar lista','Ahora',()async{
+              if(busy)return;busy=true;await _refreshListNow(original);busy=false;if(ctx.mounted)node('refresh').requestFocus();
             },icon:Icons.refresh),
             field('delete','Eliminar lista','',()async{
               final yes=await showDialog<bool>(context:ctx,builder:(confirm)=>AlertDialog(title:const Text('Eliminar lista IPTV'),content:Text('¿Eliminar ${original['name']??'esta lista'}?'),actions:[
@@ -2648,15 +2662,7 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
     if (key == 'banner') { final prefs = await SharedPreferences.getInstance(); if (!mounted) return; setState(() => _bannerSeconds = _bannerChoices[(_bannerChoices.indexOf(_bannerSeconds) + 1) % _bannerChoices.length]); await prefs.setInt('vision_iptv_banner_seconds', _bannerSeconds); return; }
     if (key == 'm3u' || key == 'epg') { await _editSettingsUrl(key == 'epg'); return; }
     if (key == 'refresh') {
-      if (_listsDirty) { await _applyListChanges(keepSettings: true); if (!mounted || _listsDirty) return; }
-      if (widget.settingsOnly) {
-        await widget.onReloadLists(<String>{});
-        await widget.onRefreshGuide();
-        if (mounted) setState(() => _menuStatus = widget.guideStatus());
-        return;
-      }
-      widget.queueManualGuide();
-      setState(() => _menuStatus = 'Actualización EPG en segundo plano solicitada');
+      await _refreshGuideWithProgress();
       return;
     }
     final prefs = await SharedPreferences.getInstance();
@@ -3733,8 +3739,7 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
         _chooseVerticalGroup(enterChannels:true);
         break;
       case 3:
-        widget.queueManualGuide();
-        setState(()=>_menuStatus='Actualización EPG en segundo plano solicitada');
+        await _refreshGuideWithProgress();
         break;
       case 4:
         await _openSettings();
