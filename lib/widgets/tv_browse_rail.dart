@@ -22,6 +22,7 @@ import '../media/media_kind.dart';
 import '../navigation/main_screen_scope.dart';
 import '../screens/hub_detail_screen.dart';
 import '../services/device_performance.dart';
+import '../services/vision_apps.dart';
 import '../services/settings_service.dart';
 import '../theme/mono_tokens.dart';
 import '../utils/layout_constants.dart';
@@ -187,7 +188,7 @@ class TvBrowseRailLayout {
         (emptyEpisodeThumbnailHub || hub.items.any((item) => item.usesWideAspectRatio(episodePosterMode)));
     final hasTall = !isPersonHub && hub.items.any((item) => !item.usesWideAspectRatio(episodePosterMode));
     final isMixedHub = hasWide && hasTall;
-    final useWideLayout = hub.id == 'discover.iptv' || (hasWide && (!hasTall || episodePosterMode == EpisodePosterMode.episodeThumbnail));
+    final useWideLayout = hub.id == 'discover.apps' || hub.id == 'discover.iptv' || (hasWide && (!hasTall || episodePosterMode == EpisodePosterMode.episodeThumbnail));
     // Music hubs render square album/artist artwork (person hubs are already square).
     final isSquareHub =
         !isPersonHub &&
@@ -201,7 +202,7 @@ class TvBrowseRailLayout {
       horizontalPadding: railEdgePadding * 2,
       itemGap: itemGap,
     );
-    final cardWidth = hub.id == 'discover.iptv'
+    final cardWidth = (hub.id == 'discover.apps' || hub.id == 'discover.iptv')
         ? ((availableWidth - railEdgePadding * 2 - itemGap * 6) / 6.0).clamp(1.0, double.infinity).toDouble()
         : baseCardWidth * (useWideLayout ? widePosterScale : tallPosterScale) +
             (compactDetailRail && useWideLayout ? 8.0 : 0.0);
@@ -212,7 +213,7 @@ class TvBrowseRailLayout {
             (compactDetailRail && useWideLayout ? 3.5 : 0.0);
     // In the compact episode rail, reserve less unused space below
     // the caption so the artwork can grow within the same rail height.
-    final labelHeight = hub.id == 'discover.iptv' ? (hub.items.any((i)=>i.tagline!=null)?24.0*scale:0.0) : fullCardLayout ? 0.0 : ((isPersonHub ? 52 : 36) * scale);
+    final labelHeight = hub.id == 'discover.apps' ? 24.0 * scale : hub.id == 'discover.iptv' ? (hub.items.any((i)=>i.tagline!=null)?24.0*scale:0.0) : fullCardLayout ? 0.0 : ((isPersonHub ? 52 : 36) * scale);
     final containerHeight = (posterHeight + labelHeight).ceilToDouble();
     final height = containerHeight + focusExtra + ((compactDetailRail ? 2 : 22) * scale);
 
@@ -1246,6 +1247,7 @@ class TvBrowseRailState extends State<TvBrowseRail> with TickerProviderStateMixi
       return;
     }
     if (_itemAtSlot(hub, _itemIndex) == null) return;
+    if (hub.id == 'discover.apps') { final item = _itemAtSlot(hub, _itemIndex); if (item != null) widget.onLongPressItem?.call(item); return; }
     if (_isPersonHub(hub) || hub.id == 'discover.iptv') return;
     _cardKeyFor(hub, _itemIndex).currentState?.showContextMenu();
   }
@@ -1914,7 +1916,7 @@ class TvBrowseRailState extends State<TvBrowseRail> with TickerProviderStateMixi
         showGlow: focus.$2,
         // The card draws the border itself (poster rect for
         // standard cards, whole card when full-bleed).
-        delegateFocusBorder: hub.id != 'discover.iptv',
+        delegateFocusBorder: hub.id != 'discover.iptv' && hub.id != 'discover.apps',
         glowSize: fullCardLayout ? Size(metrics.cardWidth, metrics.posterHeight) : null,
         onTap: () {
           _selectHubItem(_liveHub(hub, hubIndex), hubIndex, itemIndex);
@@ -1925,7 +1927,7 @@ class TvBrowseRailState extends State<TvBrowseRail> with TickerProviderStateMixi
             : () {
                 _selectHubItem(_liveHub(hub, hubIndex), hubIndex, itemIndex);
                 _displacedFocusItem = null;
-                _cardKeyFor(hub, itemIndex).currentState?.showContextMenu();
+                if (hub.id == 'discover.apps') { widget.onLongPressItem?.call(item); } else { _cardKeyFor(hub, itemIndex).currentState?.showContextMenu(); }
               },
         child: child!,
         );
@@ -1997,6 +1999,13 @@ class TvBrowseRailState extends State<TvBrowseRail> with TickerProviderStateMixi
     required bool fullCardLayout,
   }) {
     final artworkDim = _artworkDimForHub(context, hubIndex);
+    if (hub.id == 'discover.apps') {
+      final app = VisionApps.find(item.id);
+      return SizedBox(width: metrics.cardWidth, height: metrics.containerHeight, child: Column(children: [
+        SizedBox(width: metrics.posterWidth, height: metrics.posterHeight, child: ClipRRect(borderRadius: BorderRadius.circular(8), child: ColoredBox(color: const Color(0xFF242A36), child: app?.art == null ? const Icon(Icons.apps, color: Colors.white70) : Image.memory(app!.art!, fit: BoxFit.contain)))),
+        SizedBox(height: 3 * scale), Expanded(child: Text(item.title, maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 12 * scale, color: Colors.white))),
+      ]));
+    }
     if (hub.id == 'discover.iptv') {
       final logo = item.thumbPath ?? '';
       final decodeWidth=(metrics.posterWidth * MediaQuery.devicePixelRatioOf(context)).round().clamp(128,512).toInt();

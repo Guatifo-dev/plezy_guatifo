@@ -53,6 +53,7 @@ import 'about_screen.dart';
 import 'add_connection_screen.dart';
 import 'account_preferences_screen.dart';
 import 'appearance_settings_screen.dart';
+import 'vision_apps_settings_screen.dart';
 import 'general_settings_screen.dart';
 import 'keyboard_shortcuts_screen.dart';
 import 'logs_screen.dart';
@@ -210,6 +211,11 @@ class _SettingsScreenState extends State<SettingsScreen> with FocusableTab, Moun
                         _buildDonateTile(),
                       _buildGeneralTile(),
                       _buildAppearanceTile(),
+                      if (Platform.isAndroid && PlatformDetector.isTV()) SettingNavigationTile(
+                        focusNode: _focusTracker.get('vision_apps'), icon: Icons.apps,
+                        title: 'Mis aplicaciones', subtitle: 'Accesos directos en Discover',
+                        destinationBuilder: (_) => const VisionAppsSettingsScreen(),
+                      ),
                       _buildPlaybackTile(),
                       if (hasLibraries) _buildManageLibrariesTile(sheetContext),
                       _buildServicesTile(),

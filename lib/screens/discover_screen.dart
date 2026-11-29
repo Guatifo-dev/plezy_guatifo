@@ -60,6 +60,8 @@ import '../widgets/tv_browse_rail.dart';
 import '../widgets/tv_spotlight_scaffold.dart';
 import '../widgets/plex_trailer_preview.dart';
 import 'livetv/vision_iptv_screen.dart';
+import '../services/vision_apps.dart';
+import 'settings/vision_apps_settings_screen.dart';
 import '../widgets/ambient_spotlight_tint.dart';
 import '../mixins/refreshable.dart';
 import '../mixins/tab_visibility_aware.dart';
@@ -444,6 +446,46 @@ class _DiscoverScreenState extends State<DiscoverScreen>
   // _hubs with fresh instances on change, never mutates in place) so unrelated
   // rebuilds hand TvBrowseRail the same hubs list and its didUpdateWidget
   // fast path — and the cached rail widget below — kick in.
+  List<MediaItem> _appItems = [];
+  VisionApp? _selectedApp;
+  bool _openingApp = false;
+  bool get _appsSupported => Platform.isAndroid && PlatformDetector.isTV();
+  Future<void> _loadApps() async { try { await VisionApps.load(); _appsChanged(); } catch (_) {} }
+  void _appsChanged() {
+    if (!mounted || !_appsSupported) return;
+    setState(() {
+      _appItems = [for (final app in VisionApps.visible) MediaItem.plex(id: 'vision-app:${app.package}', kind: MediaKind.episode, title: app.name)];
+      if (_selectedApp != null && !_appItems.any((i) => i.id == 'vision-app:${_selectedApp!.package}')) _selectedApp = null;
+      _tvBrowseHubsCache = null;
+    });
+  }
+  Future<void> _manageApps() async {
+    _leaveLiveRow();
+    await PlexTrailerPreview.stop();
+    if (!mounted) return;
+    await Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => const VisionAppsSettingsScreen()));
+    if (mounted) { _appsChanged(); _tvBrowseRailKey.currentState?.requestFocus(); }
+  }
+  Future<bool> _openApp(MediaItem item) async {
+    final app = VisionApps.find(item.id);
+    if (app == null || _openingApp) return true;
+    _openingApp = true;
+    _leaveLiveRow();
+    try {
+      await PlexTrailerPreview.stop();
+      await WidgetsBinding.instance.endOfFrame;
+      await waitVisionDiscoverPreviewClosed();
+      if (!mounted) return true;
+      if (!await VisionApps.open(app) && mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('No se pudo abrir la aplicación')));
+    } catch (_) { if (mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('No se pudo abrir la aplicación'))); }
+    finally { _openingApp = false; }
+    return true;
+  }
+  Widget _appSpotlight(VisionApp app) => Center(child: Padding(padding: const EdgeInsets.only(bottom: 160), child: Column(mainAxisSize: MainAxisSize.min, children: [
+    if (app.art != null) SizedBox(width: 240, height: 135, child: ClipRRect(borderRadius: BorderRadius.circular(12), child: Image.memory(app.art!))),
+    const SizedBox(height: 12), Text(app.name, style: const TextStyle(fontSize: 28, fontWeight: FontWeight.bold)),
+    const Text('OK: Abrir aplicación · OK prolongado: Gestionar'),
+  ])));
   List<VisionDiscoverChannel> _liveChannels = [];
   List<MediaItem> _liveItems = [];
   VisionDiscoverChannel? _liveSelected;
@@ -486,6 +528,14 @@ class _DiscoverScreenState extends State<DiscoverScreen>
     });
   }
   void _focusLiveOrMedia(MediaItem item) {
+    final app = VisionApps.find(item.id);
+    if (app != null) {
+      _leaveLiveRow();
+      if (_selectedApp?.package != app.package && mounted) setState(() => _selectedApp = app);
+      unawaited(PlexTrailerPreview.stop());
+      return;
+    }
+    if (_selectedApp != null && mounted) setState(() => _selectedApp = null);
     final index = _liveItems.indexWhere((i) => i.id == item.id);
     if (index < 0) { _leaveLiveRow(); _setSpotlightItem(item); return; }
     if (_openingLive || !_isTabVisible || _liveDisposed || _tvBrowseRailKey.currentState?.hasRailFocus != true || ModalRoute.of(context)?.isCurrent != true) return;
@@ -559,6 +609,10 @@ class _DiscoverScreenState extends State<DiscoverScreen>
     }
     hubs.addAll(_hubs.where((hub) => hub.items.isNotEmpty));
     if (_liveItems.isNotEmpty) hubs.add(MediaHub(id: 'discover.iptv', title: 'TV en vivo (Favoritos)', type: 'episode', size: _liveItems.length, more: false, items: _liveItems));
+    if (_appItems.isNotEmpty) {
+      final apps = MediaHub(id: 'discover.apps', title: 'Mis aplicaciones', type: 'episode', size: _appItems.length, more: false, items: _appItems);
+      if (VisionApps.first) { hubs.insert(0, apps); } else { hubs.add(apps); }
+    }
     _tvBrowseHubsCache = hubs;
     _tvBrowseHubsCacheKey = key;
     return hubs;
@@ -1161,6 +1215,7 @@ class _DiscoverScreenState extends State<DiscoverScreen>
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    if (_appsSupported) { VisionApps.changed.addListener(_appsChanged); unawaited(_loadApps()); }
     if (PlatformDetector.isTV()) {
       visionDiscoverIptvChanged.addListener(_liveRowChanged);
       unawaited(_loadLiveRow());
@@ -1296,6 +1351,7 @@ class _DiscoverScreenState extends State<DiscoverScreen>
   @override
   void dispose() {
     _liveDisposed = true;
+    VisionApps.changed.removeListener(_appsChanged);
     visionDiscoverIptvChanged.removeListener(_liveRowChanged);
     _liveRefreshTimer?.cancel();
     HardwareKeyboard.instance.removeHandler(_onContinueCycleRemoteKey);
@@ -1324,6 +1380,7 @@ class _DiscoverScreenState extends State<DiscoverScreen>
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed) {
+      if (_appsSupported && _selectedApp != null && _isTabVisible) WidgetsBinding.instance.addPostFrameCallback((_) { if (mounted && _isTabVisible) _tvBrowseRailKey.currentState?.requestFocus(); });
       // Restart auto-scroll only if discover tab is visible
       if (_isTabVisible && !_isAutoScrollPaused) _startAutoScroll();
       // Stale hubs refetch on every resume — cheap timestamp check, and a
@@ -1955,11 +2012,12 @@ class _DiscoverScreenState extends State<DiscoverScreen>
       continueCycleInterval: Duration(seconds: _continueCycleSeconds),
       focusMemory: _hubFocusMemory,
       showServerName: showServerName,
-      iconForHub: (hub, _) => hub.id == 'discover.iptv' ? Icons.tv : hubIconFor(hub),
+      iconForHub: (hub, _) => hub.id == 'discover.apps' ? Icons.apps : hub.id == 'discover.iptv' ? Icons.tv : hubIconFor(hub),
       onFocusedItemChanged: _focusLiveOrMedia,
-      onRailFocusLost: _leaveLiveRow,
-      onLongPressItem: _openSynopsisPanel,
+      onRailFocusLost: () { _leaveLiveRow(); if (_selectedApp != null && mounted) setState(() => _selectedApp = null); },
+      onLongPressItem: (item) { if (item.id.startsWith('vision-app:')) { unawaited(_manageApps()); } else { _openSynopsisPanel(item); } },
       onActivateItem: (hub, item) async {
+        if (hub.id == 'discover.apps') return _openApp(item);
         if (hub.id == 'discover.iptv') return _activateLiveItem(item);
         // Recently-added Plex seasons are sparse season records, not full shows.
         // Open the canonical show while retaining the selected season ID.
@@ -2069,14 +2127,14 @@ class _DiscoverScreenState extends State<DiscoverScreen>
       metadataBelowBuilder: _buildTvSpotlightFormatMetadata,
       resolveClient: _getMediaClientForItem,
       hideSpoilers: hideSpoilers,
-      allowTrailerPreview: !_continueCycleActive && _liveSelected == null && !_liveTransition && !_openingLive,
-      customSpotlight: _liveSelected == null ? null : _liveSpotlight(_liveSelected!),
+      allowTrailerPreview: _selectedApp == null && !_openingApp && !_continueCycleActive && _liveSelected == null && !_liveTransition && !_openingLive,
+      customSpotlight: _selectedApp != null ? _appSpotlight(_selectedApp!) : _liveSelected == null ? null : _liveSpotlight(_liveSelected!),
       foreground: Stack(
         fit: StackFit.expand,
         clipBehavior: Clip.none,
         children: [
           if (_isLoading || (_areHubsLoading && browseHubs.isEmpty)) const Center(child: CircularProgressIndicator()),
-          if (_errorMessage != null)
+          if (_errorMessage != null && browseHubs.isEmpty)
             ErrorStateWidget(
               message: _errorMessage!,
               icon: Symbols.error_outline_rounded,
