@@ -4696,6 +4696,9 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
     final logo = _logo(channel);
     final remaining = current == null ? 0 : current.stop.difference(now).inMinutes.clamp(0, 999999);
     final live = current != null && !now.isBefore(current.start) && now.isBefore(current.stop);
+    final source=_bannerIndex==_channelIndex?_playingSource:channel;
+    final sourceLabel='Fuente: ${source.sourceName} / ${source.group}';
+    Widget sourceText()=>Text(sourceLabel,maxLines:1,overflow:TextOverflow.ellipsis,textAlign:TextAlign.right,style:const TextStyle(color:Colors.white70,fontSize:12));
     return Container(
       padding: const EdgeInsets.all(16),
       decoration: BoxDecoration(color: const Color(0xFF10151D).withAlpha((_bannerOpacity*255/100).round()), borderRadius: BorderRadius.circular(14)),
@@ -4710,7 +4713,11 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
               Row(crossAxisAlignment:CrossAxisAlignment.start,children:[if(index>0)const Padding(padding:EdgeInsets.only(right:6),child:Icon(Icons.chevron_left,color:Color(0xFF90CAF9))),Expanded(child:EpgColorText(current.title, maxLines: 2, overflow: TextOverflow.ellipsis, style: const TextStyle(color: Colors.white, fontSize: 19, fontWeight: FontWeight.bold))),if(index>=0&&index+1<entries.length)const Padding(padding:EdgeInsets.only(left:6),child:Icon(Icons.chevron_right,color:Color(0xFF90CAF9))),const SizedBox(width:12),Text(_clock(now),style:const TextStyle(color:Colors.white,fontSize:19,fontWeight:FontWeight.bold))]),
               const SizedBox(height: 5),
               if (live) Text('En emisión · Quedan $remaining min', maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(color: Colors.white70, fontSize: 14)),
-              if (current.subtitle.isNotEmpty) EpgColorText(current.subtitle, maxLines: 2, overflow: TextOverflow.ellipsis, style: const TextStyle(color: Colors.white70, fontSize: 13)),
+              Row(children:[
+                Expanded(flex:3,child:current.subtitle.isEmpty?const SizedBox.shrink():EpgColorText(current.subtitle,maxLines:2,overflow:TextOverflow.ellipsis,style:const TextStyle(color:Colors.white70,fontSize:13))),
+                const SizedBox(width:12),
+                Flexible(flex:2,child:Align(alignment:Alignment.centerRight,child:sourceText())),
+              ]),
               if (current.displayDescription.isNotEmpty) ...[
                 const SizedBox(height: 8),
                 EpgColorText(current.displayDescription, maxLines: 4, overflow: TextOverflow.ellipsis, style: const TextStyle(color: Colors.white, fontSize: 14)),
@@ -4720,7 +4727,7 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
           ]),
         ] else ...[
           const SizedBox(height: 6),
-          Row(children:[const Expanded(child:Text('Sin programación',style:TextStyle(color:Colors.white70,fontSize:14))),Text(_clock(now),style:const TextStyle(color:Colors.white,fontSize:19,fontWeight:FontWeight.bold))]),
+          Row(children:[const Expanded(child:Text('Sin programación',style:TextStyle(color:Colors.white70,fontSize:14))),Expanded(child:sourceText()),const SizedBox(width:12),Text(_clock(now),style:const TextStyle(color:Colors.white,fontSize:19,fontWeight:FontWeight.bold))]),
           if (next != null) Padding(padding: const EdgeInsets.only(top: 8), child: EpgColorText('A continuación · ${_clock(next.start)} · ${next.title}', maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(color: Colors.white70))),
         ],
         const SizedBox(height: 12),
@@ -4744,7 +4751,6 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
             ],
           ])),
         ]),
-        if(_bannerIndex==_channelIndex)Padding(padding:const EdgeInsets.only(top:5),child:Text('Fuente: ${_playingSource.sourceName} / ${_playingSource.group}',maxLines:1,overflow:TextOverflow.ellipsis,style:const TextStyle(color:Colors.white70,fontSize:12))),
         if (_technicalVisible && _technical.isNotEmpty) Padding(padding: const EdgeInsets.only(top: 6), child: Text(_technical, style: const TextStyle(color: Colors.white70, fontSize: 12))),
       ]),
     );
@@ -5222,6 +5228,7 @@ class _IptvSearchDialogState extends State<_IptvSearchDialog>{
   }
   @override void initState(){super.initState();_search();}
   @override void dispose(){_debounce?.cancel();_hold?.cancel();_query.dispose();_focus.dispose();_scroll.dispose();super.dispose();}
+  double get _resultExtent=>_programmes?78.0:60.0;
   bool _contextOpen=false,_searchBackDown=false;
   Future<void> _context() async{if(_hits.isEmpty||_busy||_contextOpen)return;_contextOpen=true;try{await widget.onContext(_hits[_index].channel);}finally{_contextOpen=false;if(mounted){setState((){});_focus.requestFocus();}}}
   Future<void> _activate() async{
@@ -5234,7 +5241,7 @@ class _IptvSearchDialogState extends State<_IptvSearchDialog>{
   }
   void _move(int d){
     setState((){if(_zone==2&&_hits.isNotEmpty){if(_index==0&&d<0)_zone=1;else _index=(_index+d).clamp(0,_hits.length-1).toInt();}else{_zone=(_zone+d).clamp(0,2).toInt();}});
-    if(_zone==2&&_scroll.hasClients){final p=_scroll.position;_scroll.jumpTo((_index*60-p.viewportDimension/2+30).clamp(0.0,p.maxScrollExtent).toDouble());}
+    if(_zone==2&&_scroll.hasClients){final p=_scroll.position;_scroll.jumpTo((_index*_resultExtent-p.viewportDimension/2+_resultExtent/2).clamp(0.0,p.maxScrollExtent).toDouble());}
   }
   KeyEventResult _key(FocusNode n,KeyEvent e){
     if(_editing||_contextOpen||ModalRoute.of(context)?.isCurrent!=true)return KeyEventResult.ignored;
@@ -5253,11 +5260,11 @@ class _IptvSearchDialogState extends State<_IptvSearchDialog>{
     _bar(_programmes?'Buscar programas  ·  ← → Cambiar':'Buscar canales  ·  ← → Cambiar',0),const SizedBox(height:6),
     _bar(_query.text.isEmpty?'Introducir búsqueda':_query.text,1),
     const SizedBox(height:8),
-    Expanded(child:_busy?const Center(child:CircularProgressIndicator()):_hits.isEmpty?const Center(child:Text('Sin resultados')):ListView.builder(controller:_scroll,itemExtent:60,itemCount:_hits.length,itemBuilder:(_,i){
+    Expanded(child:_busy?const Center(child:CircularProgressIndicator()):_hits.isEmpty?const Center(child:Text('Sin resultados')):ListView.builder(controller:_scroll,itemExtent:_resultExtent,itemCount:_hits.length,itemBuilder:(_,i){
       final hit=_hits[i],c=hit.channel,p=hit.programme,active=_zone==2&&_index==i;final color=active?Colors.black:Colors.white;final logo=widget.logo(c);
       return GestureDetector(onTap:(){setState((){_zone=2;_index=i;});unawaited(_activate());},onLongPress:(){setState((){_zone=2;_index=i;});unawaited(_context());},child:Container(margin:const EdgeInsets.only(bottom:4),padding:const EdgeInsets.all(6),decoration:BoxDecoration(color:active?const Color(0xFF90CAF9):const Color(0xFF242A36),borderRadius:BorderRadius.circular(8)),child:Row(children:[
         SizedBox(width:48,height:36,child:logo.isEmpty?Icon(Icons.tv,color:color):Image.network(logo,fit:BoxFit.contain,cacheWidth:128,errorBuilder:(_,__,___)=>Icon(Icons.tv,color:color))),
-        const SizedBox(width:8),Expanded(child:Column(mainAxisAlignment:MainAxisAlignment.center,crossAxisAlignment:CrossAxisAlignment.start,children:[Text(p==null?widget.name(c):epgPlainText(p.title),maxLines:1,overflow:TextOverflow.ellipsis,style:TextStyle(color:color,fontWeight:FontWeight.bold)),Text(p==null?'${c.sourceName} / ${c.group}':'${widget.name(c)} · ${p.start.toLocal().day}/${p.start.toLocal().month} ${p.start.toLocal().hour.toString().padLeft(2,'0')}:${p.start.toLocal().minute.toString().padLeft(2,'0')}',maxLines:1,overflow:TextOverflow.ellipsis,style:TextStyle(color:color,fontSize:12))])),
+        const SizedBox(width:8),Expanded(child:Column(mainAxisAlignment:MainAxisAlignment.center,crossAxisAlignment:CrossAxisAlignment.start,children:[Text(p==null?widget.name(c):epgPlainText(p.title),maxLines:1,overflow:TextOverflow.ellipsis,style:TextStyle(color:color,fontWeight:FontWeight.bold)),if(p!=null)Text('${widget.name(c)} · ${p.start.toLocal().day}/${p.start.toLocal().month} ${p.start.toLocal().hour.toString().padLeft(2,'0')}:${p.start.toLocal().minute.toString().padLeft(2,'0')}',maxLines:1,overflow:TextOverflow.ellipsis,style:TextStyle(color:color,fontSize:12)),Text('${c.sourceName} / ${c.group}',maxLines:1,overflow:TextOverflow.ellipsis,style:TextStyle(color:active?Colors.black87:const Color(0xFF90CAF9),fontSize:12))])),
         if(widget.associated(c))Icon(Icons.link,color:active?Colors.black:const Color(0xFF90CAF9)),
       ])));
     })),
