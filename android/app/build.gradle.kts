@@ -412,6 +412,7 @@ android {
   testBuildType = (findProperty("plezy.testBuildType") as String?) ?: "debug"
 
   packaging {
+    resources.excludes.addAll(listOf("META-INF/versions/9/OSGI-INF/MANIFEST.MF", "META-INF/versions/9/module-info.class", "META-INF/DEPENDENCIES", "META-INF/LICENSE", "META-INF/NOTICE"))
     jniLibs {
       // pickFirst only suppresses the duplicate libc++ merge error; the
       // sourceSets rule below makes the runtime the mpv-android AAR carries
@@ -505,6 +506,7 @@ tasks.matching { it.name.startsWith("merge") && it.name.endsWith("JniLibFolders"
 }
 
 dependencies {
+  implementation("com.hierynomus:smbj:0.14.0")
   // mpv-build's mpv-android library: libmpv, FFmpeg and the JNI glue with
   // its Kotlin API (com.edde746.mpv), including the playback policies the
   // mpv core routes with (GpuVoPolicy, MediaCodecQuery, VideoRectPolicy).
