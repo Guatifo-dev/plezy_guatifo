@@ -1095,6 +1095,13 @@ class _VisionIptvScreenState extends State<VisionIptvScreen> implements Focusabl
 
   void _settingsUpdated() => unawaited(_restore());
 
+  Future<void> _bulkFavorites(Set<String> scope,Set<String> selected) async {
+    if(!mounted)return;
+    setState((){_favorites.removeWhere((id)=>scope.contains(id)&&!selected.contains(id));_favorites.addAll(selected);});
+    final prefs=await SharedPreferences.getInstance();
+    await prefs.setStringList('vision_iptv_favorites',_favorites.toList());
+    visionDiscoverIptvChanged.value++;
+  }
   Future<void> _toggleFavorite(_Channel channel) async {
     setState(() {
       if (!_favorites.remove(channel.favoriteId)) _favorites.add(channel.favoriteId);
@@ -1196,7 +1203,7 @@ class _VisionIptvScreenState extends State<VisionIptvScreen> implements Focusabl
   _IptvPlayer _configuredPlayer(SharedPreferences prefs, Map<String,dynamic> custom, List<_Channel> ordered, int index, int first, {_Channel? resume, bool settingsOnly = false}) =>
       _IptvPlayer(settingsOnly: settingsOnly, fromDiscover:widget.discoverChannel!=null, startFullscreen: !settingsOnly && _quickStart && index >= 0, quickStart: _quickStart, showLoadingIndicator: prefs.getBool('vision_iptv_show_loading_indicator') ?? false, showGuidePreview: prefs.getBool('vision_iptv_guide_preview') ?? true, bannerOpacity: prefs.getInt('vision_iptv_banner_opacity') ?? 93, showBannerPoster: prefs.getBool('vision_iptv_banner_poster') ?? true, showBannerTechnical: prefs.getBool('vision_iptv_banner_technical') ?? false, showRecent: prefs.getBool('vision_iptv_show_recent') ?? true, recentLimit: prefs.getInt('vision_iptv_recent_limit') ?? 30, showAllGroups: prefs.getBool('vision_iptv_show_all_groups') ?? true, onAutomaticRefresh:_automaticRefresh, hasManualRefresh:()=>_hasManualRefresh, queueManualList:_queueManualList, queueManualGuide:_queueManualGuide, epgUpdatedLabel:()=>_epgUpdatedLabel, prepareCatalog: !settingsOnly && resume != null ? () => _prepareResumeCatalog(resume,custom) : null, channel: settingsOnly || ordered.isEmpty ? null : index >= 0 ? ordered[index] : ordered[first < 0 ? 0 : first], channels: ordered,
           guide: _guide, guideSource: _guideNotifier, allChannels: ordered,
-          favoriteOrder: () => _favorites.toList(), onFavoriteOrder: _reorderFavorites, onReloadLists: _reloadListsInPlayer,
+          favoriteOrder: () => _favorites.toList(), onFavoriteOrder: _reorderFavorites, onBulkFavorites: _bulkFavorites, onReloadLists: _reloadListsInPlayer,
           listStatuses: _listStatuses, listGroups: _listGroups, isHidden: _hidden, isIndividuallyHidden: _individuallyHidden, listError: () => _error,
           custom: custom, customKey: _customKey, epgLogos: () => _epgLogos, logoSource: prefs.getString('vision_iptv_logo_source') ?? 'epg', useEpgNames: prefs.getBool('vision_iptv_use_epg_names') ?? false, passthrough: _passthrough, afr: _afr,
           onFavorite: _toggleFavorite, isFavorite: (c) => _favorites.contains(c.favoriteId), onFullscreen: _rememberChannel,
@@ -1735,7 +1742,7 @@ class _VisionIptvScreenState extends State<VisionIptvScreen> implements Focusabl
 }
 
 class _IptvPlayer extends StatefulWidget {
-  const _IptvPlayer({this.settingsOnly = false, this.fromDiscover=false, required this.startFullscreen, required this.quickStart, required this.showLoadingIndicator, required this.showGuidePreview, required this.bannerOpacity, required this.showBannerPoster, required this.showBannerTechnical, required this.showRecent, required this.recentLimit, required this.showAllGroups, required this.onAutomaticRefresh, required this.hasManualRefresh, required this.queueManualList, required this.queueManualGuide, required this.epgUpdatedLabel, this.prepareCatalog, required this.favoriteOrder, required this.onFavoriteOrder, required this.onReloadLists, required this.listStatuses, required this.listGroups, required this.isHidden, required this.isIndividuallyHidden, required this.listError, required this.onFullscreen, required this.bannerSeconds, required this.epgNames, required this.rawEpgId, required this.epgId, required this.onAssignEpg, required this.onAssociationsChanged, required this.recent, required this.onTuned, required this.onRefreshGuide, required this.onGuidePage, required this.guideStatus, required this.channel, required this.channels, required this.guide, required this.guideSource, required this.allChannels, required this.onFavorite, required this.isFavorite, required this.useExoPlayer, required this.tunneling, required this.buffer, required this.forceHls, required this.custom, required this.customKey, required this.epgLogos, required this.logoSource, required this.useEpgNames, required this.passthrough, required this.afr});
+  const _IptvPlayer({this.settingsOnly = false, this.fromDiscover=false, required this.startFullscreen, required this.quickStart, required this.showLoadingIndicator, required this.showGuidePreview, required this.bannerOpacity, required this.showBannerPoster, required this.showBannerTechnical, required this.showRecent, required this.recentLimit, required this.showAllGroups, required this.onAutomaticRefresh, required this.hasManualRefresh, required this.queueManualList, required this.queueManualGuide, required this.epgUpdatedLabel, this.prepareCatalog, required this.favoriteOrder, required this.onFavoriteOrder, required this.onBulkFavorites, required this.onReloadLists, required this.listStatuses, required this.listGroups, required this.isHidden, required this.isIndividuallyHidden, required this.listError, required this.onFullscreen, required this.bannerSeconds, required this.epgNames, required this.rawEpgId, required this.epgId, required this.onAssignEpg, required this.onAssociationsChanged, required this.recent, required this.onTuned, required this.onRefreshGuide, required this.onGuidePage, required this.guideStatus, required this.channel, required this.channels, required this.guide, required this.guideSource, required this.allChannels, required this.onFavorite, required this.isFavorite, required this.useExoPlayer, required this.tunneling, required this.buffer, required this.forceHls, required this.custom, required this.customKey, required this.epgLogos, required this.logoSource, required this.useEpgNames, required this.passthrough, required this.afr});
   final Map<String, dynamic> custom;
   final String customKey, logoSource;
   final bool useEpgNames;
@@ -1752,6 +1759,7 @@ class _IptvPlayer extends StatefulWidget {
   final String Function() epgUpdatedLabel;
   final List<String> Function() favoriteOrder;
   final Future<void> Function(List<String>) onFavoriteOrder;
+  final Future<void> Function(Set<String>,Set<String>) onBulkFavorites;
   final Future<List<_Channel>?> Function(Set<String>) onReloadLists;
   final ValueNotifier<Map<String,_ListStatus>> listStatuses;
   final List<String> Function(Map<String,String>) listGroups;
@@ -2120,6 +2128,7 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
       _inProgrammes = true;
       if (_tuned) {
         _highlightIndex = _channelIndex;
+        _restoreTuneContext();
         if (!_visibleIndices.contains(_channelIndex)) { _recentOnly = false; _groupIndex = _groups.indexOf(_fallbackGroup).clamp(0,_groups.length-1).toInt(); }
       }
       _programmeIndex = -1;
@@ -2193,8 +2202,10 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
         (rows[key] ??= <int>[]).add(i);
       }
     }
-    _sourceLabels = labels;
-    _sourceGroups = {for (final e in groups.entries) e.key:e.value.toList()};
+    final sourceOrder=(widget.custom['sourceOrder'] as List?)?.whereType<String>()??const <String>[];
+    _sourceLabels={for(final id in _mergeIptvOrder(sourceOrder,labels.keys))id:labels[id]!};
+    final groupOrder=widget.custom['groupOrder'] as Map?;
+    _sourceGroups={for(final e in groups.entries)e.key:_mergeIptvOrder((groupOrder?[e.key] as List?)?.whereType<String>()??const <String>[],e.value)};
     _groupRows = rows; _channelIndices = indices; _groupTree = null;
   }
   late final Set<String> _expandedSources = ((widget.custom['expanded'] as List?)?.whereType<String>() ?? _sourceLabels.keys.take(1)).toSet();
@@ -2454,6 +2465,7 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
           Row(children:[const Icon(Icons.list_alt,color:Color(0xFF90CAF9)),const SizedBox(width:10),const Expanded(child:Text('Listas IPTV',style:TextStyle(fontSize:21,fontWeight:FontWeight.bold))),Text('${lists.where((l)=>l['active']=='true').length} activas · ${lists.length} listas',style:const TextStyle(fontSize:12,color:Colors.white70))]),
           const SizedBox(height:12),
           _listEditorRow('Añadir nueva lista','',()=>Navigator.pop(ctx,-1),icon:Icons.add,autofocus:last<0||last>=lists.length),
+          if(lists.length>1)_listEditorRow('Ordenar listas','',()=>Navigator.pop(ctx,-3),icon:Icons.swap_vert),
           if (lists.any((l)=>l['active']=='true')) _listEditorRow('Actualizar todas las listas','',()=>Navigator.pop(ctx,-2),icon:Icons.refresh),
           Flexible(child:ListView.builder(shrinkWrap:true,itemCount:lists.length,itemBuilder:(_,i)=>ValueListenableBuilder<Map<String,_ListStatus>>(valueListenable:widget.listStatuses,builder:(_,states,__){
             final item=lists[i],active=item['active']=='true',status=states[item['id']];
@@ -2476,6 +2488,15 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
       await Future<void>.delayed(const Duration(milliseconds:200));
       if (!mounted) return;
       if (action == -2) { await _refreshAllLists(lists); continue; }
+       if(action==-3){
+         final order=await _editOrder('Ordenar listas',[for(final l in lists)l['name']??'Lista IPTV']);
+         if(order!=null&&mounted){
+           final next=[for(final i in order)lists[i]];lists..clear()..addAll(next);
+           widget.custom['sourceOrder']=[for(final l in lists)l['id']!];
+           await _saveCustom();await _saveLists(prefs,lists);
+         }
+         continue;
+       }
       await _editListPanel(prefs,lists,action);
     }
     if(mounted){_playerFocus.requestFocus();_scheduleResize();}
@@ -2543,6 +2564,11 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
               if(hidden!=null){final encoded=jsonEncode(hidden.toList()); original['hiddenGroups']=encoded; lists[index]=Map<String,String>.of(original); await _saveLists(prefs,lists); if(ctx.mounted)update(()=>draft['hiddenGroups']=encoded);}
               if(ctx.mounted)node('groups').requestFocus();
             },icon:Icons.folder_open),
+            field('groupOrder','Ordenar grupos','',()async{
+              if(busy)return;busy=true;
+              await _orderGroups(original['id']!,widget.listGroups(original));
+              busy=false;if(ctx.mounted)node('groupOrder').requestFocus();
+            },icon:Icons.swap_vert),
             field('hiddenChannels','Canales ocultos','${_hiddenChannels(draft).length}',()async{
               if(busy)return;busy=true;
               final hidden=await _manageHiddenChannels(draft);
@@ -3052,7 +3078,7 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
     _timer?.cancel();
     final showTune = !value && _pendingTuneBanner;
     if (showTune) _pendingTuneBanner = false;
-    setState(() { _zooming = false; _zoomRect = null; _bannerProgramme = null; _bannerChannelId=null; _preview = value; _menuOpen = false; _showChannels = false; _highlightIndex = _channelIndex; _programmeIndex = -1; _inProgrammes = true; _timeShift = 0; _groupFocus = false; _showName = showTune; if (!_visibleIndices.contains(_channelIndex)) { _recentOnly = false; _groupIndex = _groups.indexOf(_fallbackGroup).clamp(0,_groups.length-1).toInt(); } if (value) _stepProgramme(0); });
+    setState(() { _zooming = false; _zoomRect = null; _bannerProgramme = null; _bannerChannelId=null; _preview = value; _menuOpen = false; _showChannels = false; _highlightIndex = _channelIndex; _programmeIndex = -1; _inProgrammes = true; _timeShift = 0; _groupFocus = false; _showName = showTune; if(value)_restoreTuneContext(); if (!_visibleIndices.contains(_channelIndex)) { _recentOnly = false; _groupIndex = _groups.indexOf(_fallbackGroup).clamp(0,_groups.length-1).toInt(); } if (value) _stepProgramme(0); });
     _scheduleResize();
     if (value) {
       _timer?.cancel();
@@ -3160,19 +3186,47 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
     if (vertical) { _scrollVerticalBoth(); _scheduleGuidePage(); } else { _scrollPreview(); }
   }
 
+  Future<List<int>?> _editOrder(String title,List<String> names,{int initial=0,List<String>? logos,List<int>? reset}) async {
+    if(names.length<2)return null;
+    return _consultationDialog<List<int>>(builder:(_)=>_IptvBatchDialog(title:title,names:names,logos:logos,initial:initial,reset:reset));
+  }
+  Future<void> _orderGroups(String source,List<String> available) async {
+    final map=Map<String,dynamic>.from(widget.custom['groupOrder'] as Map? ?? {});
+    final names=_mergeIptvOrder((map[source] as List?)?.whereType<String>()??const <String>[],available);
+    final order=await _editOrder('Ordenar grupos · ${_sourceLabels[source]??'Lista IPTV'}',names,reset:[for(final g in available)names.indexOf(g)]);
+    if(order==null||!mounted)return;
+    map[source]=[for(final i in order)names[i],...(map[source] as List? ?? []).whereType<String>().where((g)=>!names.contains(g))];
+    final current=_selectedGroup;
+    setState((){widget.custom['groupOrder']=map;_rebuildChannelIndices();_groupIndex=_groups.indexOf(current).clamp(0,_groups.length-1).toInt();});
+    await _saveCustom();
+    if(!widget.settingsOnly){_scrollGroup();if(_verticalGuide)_scrollVerticalGroups();}
+  }
+  Future<void> _batchFavorites(String key) async {
+    final rows=key=='Favoritos'?[for(final id in widget.favoriteOrder())if(_channelIndices.containsKey(id))_channelIndices[id]!]:(_groupRows[key]??const <int>[]);
+    final channels=[for(final i in rows)widget.channels[i]];
+    if(channels.isEmpty)return;
+    final selected=await _consultationDialog<List<int>>(builder:(_)=>_IptvBatchDialog(title:'Gestionar favoritos · ${_groupLabel(key)}',names:[for(final c in channels)_name(c)],logos:[for(final c in channels)_logo(c)],selected:{for(var i=0;i<channels.length;i++)if(widget.isFavorite(channels[i]))i}));
+    if(selected==null||!mounted)return;
+    await widget.onBulkFavorites(channels.map((c)=>c.favoriteId).toSet(),{for(final i in selected)channels[i].favoriteId});
+    if(!mounted)return;
+    setState((){
+      final rows=_visibleIndices;if(rows.isNotEmpty&&!rows.contains(_highlightIndex))_highlightIndex=rows.contains(_channelIndex)?_channelIndex:rows.first;
+      if(_verticalGuide){final vr=_verticalRows;if(vr.isNotEmpty&&!vr.contains(_verticalSelected))_verticalChannelIndex=vr.first;_syncVerticalProgramme(reset:true);}
+      if(rows.isNotEmpty)_stepProgramme(0);
+    });
+    _scheduleGuidePage();_scrollPreview();if(_verticalGuide)_scrollVerticalBoth();
+  }
   Future<void> _moveChannel(_Channel c) async {
     final vertical = _verticalGuide;
     final rows = vertical ? _verticalRows : _visibleIndices;
     if ((vertical ? _verticalGroupKey=='Últimos canales' : _recentOnly) || rows.length < 2) return;
     final original = rows.indexOf(widget.channels.indexOf(c));
     if (original < 0) return;
-    final position = await showDialog<int>(context: context, builder: (_) => _ChannelOrderDialog(
-      names: [for (final i in rows) _name(widget.channels[i])], original: original));
-    if (position == null || position == original || !mounted) return;
-    final playing = _channel;
-    final group = _groups[_groupIndex];
-    final ordered = [for (final i in rows) widget.channels[i]];
-    ordered.insert(position, ordered.removeAt(original));
+    final order=await _editOrder('Ordenar canales · ${_groupLabel(vertical?_verticalGroupKey??_selectedGroup:_selectedGroup)}',[for(final i in rows)_name(widget.channels[i])],initial:original,logos:[for(final i in rows)_logo(widget.channels[i])]);
+    if(order==null||!mounted)return;
+    final playing=_channel;
+    final group=_selectedGroup;
+    final ordered=[for(final i in order)widget.channels[rows[i]]];
     if (vertical ? _verticalGroupKey=='Favoritos' : (_selectedGroup == 'Favoritos' && !_recentOnly)) {
       await widget.onFavoriteOrder(ordered.map((c) => c.favoriteId).toList());
       if (mounted) { setState(() {}); if (vertical) _scrollVerticalBoth(); else _scrollPreview(); }
@@ -3268,17 +3322,26 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
 
   bool get _groupHasFocus => _verticalGuide ? _verticalColumn == -1 : _preview && _groupFocus && !_menuOpen;
   Future<void> _groupContext() async {
-    final key = _verticalGuide ? _verticalGroupFocus : _selectedGroup;
-    if(key==null)return;
+    final key=_verticalGuide?_verticalGroupFocus:_selectedGroup;
+    if(key==null||key=='Últimos canales')return;
     final parts=_groupParts(key);
-    if(parts==null || parts[1]==null || parts[1]=='')return;
-    final yes=await _consultationDialog<bool>(builder:(ctx)=>AlertDialog(
+    final actual=parts!=null&&parts[1]!=null&&parts[1]!='';
+    final action=await _consultationDialog<String>(builder:(ctx)=>AlertDialog(
       backgroundColor:const Color(0xFF1B202A),title:Text(_groupLabel(key)),
-      content:const Text('Ocultar grupo de la guía. Podrás recuperarlo desde Gestionar grupos de su lista. Los favoritos se conservan.'),
-      actions:[TextButton(autofocus:true,style:_iptvDialogButtonStyle,onPressed:()=>Navigator.pop(ctx,false),child:const Text('Cancelar')),
-        TextButton.icon(style:_iptvDialogButtonStyle,onPressed:()=>Navigator.pop(ctx,true),icon:const Icon(Icons.visibility_off),label:const Text('Ocultar grupo'))],
+      content:Column(mainAxisSize:MainAxisSize.min,crossAxisAlignment:CrossAxisAlignment.stretch,children:[
+        TextButton.icon(autofocus:true,style:_iptvDialogButtonStyle,onPressed:()=>Navigator.pop(ctx,'favorites'),icon:const Icon(Icons.star_border),label:const Text('Gestionar favoritos')),
+        if(parts!=null)TextButton.icon(style:_iptvDialogButtonStyle,onPressed:()=>Navigator.pop(ctx,'order'),icon:const Icon(Icons.swap_vert),label:const Text('Ordenar grupos de la lista')),
+        if(actual)TextButton.icon(style:_iptvDialogButtonStyle,onPressed:()=>Navigator.pop(ctx,'hide'),icon:const Icon(Icons.visibility_off),label:const Text('Ocultar grupo')),
+        TextButton(style:_iptvDialogButtonStyle,onPressed:()=>Navigator.pop(ctx),child:const Text('Cancelar')),
+      ]),
     ));
-    if(yes==true&&mounted)await _hideFromGuide(parts[0] as String,parts[1] as String,group:true);
+    if(!mounted)return;
+    if(action=='favorites')await _batchFavorites(key);
+    if(action=='order'&&parts!=null)await _orderGroups(parts[0] as String,_sourceGroups[parts[0]]??const <String>[]);
+    if(action=='hide'&&parts!=null){
+      final yes=await _consultationDialog<bool>(builder:(ctx)=>AlertDialog(title:const Text('Ocultar grupo'),content:const Text('Podrás recuperarlo desde Gestionar grupos. Los favoritos se conservan.'),actions:[TextButton(autofocus:true,style:_iptvDialogButtonStyle,onPressed:()=>Navigator.pop(ctx,false),child:const Text('Cancelar')),TextButton(style:_iptvDialogButtonStyle,onPressed:()=>Navigator.pop(ctx,true),child:const Text('Ocultar'))]));
+      if(yes==true&&mounted)await _hideFromGuide(parts[0] as String,parts[1] as String,group:true);
+    }
   }
 
   Future<void> _channelContext() async {
@@ -3368,7 +3431,22 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
   String _sourceNotice='';
   Timer? _sourceNoticeTimer;
   _Channel get _playingSource=>_sourceOverride??_channel;
+  String? _tunedGroup;
+  bool _tunedRecent=false;
+  void _rememberTuneContext(){
+    _tunedGroup=_verticalGuide?_verticalGroupKey:_selectedGroup;
+    _tunedRecent=_verticalGuide?_verticalGroupKey=='Últimos canales':_recentOnly;
+  }
+  void _restoreTuneContext(){
+    final key=_tunedGroup;
+    if(key==null)return;
+    final p=_groupParts(key);
+    if(p!=null&&p[1]!=null){_expandedSources.add(p[0] as String);_groupTree=null;}
+    if(_groups.contains(key)){_groupIndex=_groups.indexOf(key);_recentOnly=_tunedRecent;}
+    else if(_tunedRecent){_recentOnly=true;}
+  }
   void _resetSourceSession(){
+    _rememberTuneContext();
     _sourceGeneration++;_sourceDeadline?.cancel();_sourceRetry?.cancel();
     _sourceFailurePending=false;_sourceOpening=false;_sourceOverride=null;
     _sourceSessionId=_channel.favoriteId;_attemptedSources.clear();
@@ -3382,7 +3460,7 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
   void _announceSource(_Channel source){
     if(!_failoverNotice||!mounted)return;
     _sourceNoticeTimer?.cancel();
-    setState(()=>_sourceNotice='Fuente: ${_name(source)} · ${source.sourceName}');
+    setState(()=>_sourceNotice='Fuente: ${_name(source)} · ${source.sourceName} / ${source.group}');
     _sourceNoticeTimer=Timer(const Duration(seconds:4),(){if(mounted)setState(()=>_sourceNotice='');});
   }
   void _armSourceDeadline(){
@@ -3844,7 +3922,7 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
     setState(() {
       _verticalGuide = true; _showName = false; _showChannels = false;
       _verticalColumn = 0; _verticalChannelIndex = _channelIndex;
-      _verticalGroupKey = _selectedGroup == 'Favoritos' && !_recentOnly && widget.isFavorite(_channel) ? 'Favoritos' : _groupKey(_channel.source,_channel.group);
+      _verticalGroupKey = _tunedRecent?'Últimos canales':_tunedGroup??(_selectedGroup == 'Favoritos' && !_recentOnly && widget.isFavorite(_channel) ? 'Favoritos' : _groupKey(_channel.source,_channel.group));
       _verticalProgrammeStart = null; _syncVerticalProgramme(reset:true);
     });
     if (_preparingCatalog) _beginCatalog();
@@ -4253,6 +4331,7 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
   }
 
   int _channelNumber(int index) {
+    if(index==_channelIndex&&_tunedGroup=='Favoritos'&&!_tunedRecent){final pos=widget.favoriteOrder().where(_channelIndices.containsKey).toList().indexOf(_channel.favoriteId);if(pos>=0)return pos+1;}
     if (!_recentOnly && _selectedGroup == 'Favoritos') {
       final pos = _visibleIndices.indexOf(index);
       if (pos >= 0) return pos + 1;
@@ -4320,6 +4399,7 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
             ],
           ])),
         ]),
+        if(_bannerIndex==_channelIndex)Padding(padding:const EdgeInsets.only(top:5),child:Text('Fuente: ${_playingSource.sourceName} / ${_playingSource.group}',maxLines:1,overflow:TextOverflow.ellipsis,style:const TextStyle(color:Colors.white70,fontSize:12))),
         if (_technicalVisible && _technical.isNotEmpty) Padding(padding: const EdgeInsets.only(top: 6), child: Text(_technical, style: const TextStyle(color: Colors.white70, fontSize: 12))),
       ]),
     );
@@ -4663,6 +4743,86 @@ class _EpgChannelPickerState extends State<_EpgChannelPicker> {
   }
 }
 
+
+List<String> _mergeIptvOrder(Iterable<String> preferred,Iterable<String> available){
+  final all=available.toSet();
+  return <String>{...preferred.where(all.contains),...all}.toList();
+}
+class _IptvBatchDialog extends StatefulWidget{
+  const _IptvBatchDialog({required this.title,required this.names,this.logos,this.initial=0,this.selected,this.reset});
+  final String title;
+  final List<String> names;
+  final List<String>? logos;
+  final int initial;
+  final Set<int>? selected;
+  final List<int>? reset;
+  @override State<_IptvBatchDialog> createState()=>_IptvBatchDialogState();
+}
+class _IptvBatchDialogState extends State<_IptvBatchDialog>{
+  late final List<int> _order=List.generate(widget.names.length,(i)=>i);
+  late final Set<int> _selected={...?widget.selected};
+  late int _index=widget.initial;
+  final _scroll=ScrollController();
+  bool _moving=false,_actions=false;
+  int _action=0;
+  bool get _checks=>widget.selected!=null;
+  List<String> get _buttons=>_checks?['Seleccionar todos','Deseleccionar todos','Guardar cambios','Cancelar']:[if(widget.reset!=null)'Orden original','Guardar orden','Cancelar'];
+  int get _saveIndex=>_buttons.length-2;
+  @override void initState(){super.initState();_center();}
+  @override void dispose(){_scroll.dispose();super.dispose();}
+  void _center(){WidgetsBinding.instance.addPostFrameCallback((_){if(!mounted||!_scroll.hasClients)return;final p=_scroll.position;_scroll.jumpTo((_index*48.0-p.viewportDimension/2+24).clamp(0.0,p.maxScrollExtent).toDouble());});}
+  void _activate(){
+    if(_actions){
+      if(_action==_saveIndex){Navigator.pop(context,_checks?[for(final i in _order)if(_selected.contains(i))i]:List<int>.of(_order));return;}
+      if(_action==_buttons.length-1){Navigator.pop(context);return;}
+      setState((){if(_checks){if(_action==0)_selected.addAll(_order);else _selected.clear();}else if(widget.reset!=null){_order..clear()..addAll(widget.reset!);_index=0;}});_center();return;
+    }
+    if(_order.isEmpty)return;
+    setState((){if(_checks){final id=_order[_index];if(!_selected.remove(id))_selected.add(id);}else{_moving=!_moving;}});
+  }
+  void _move(int delta){
+    if(_actions){if(delta<0){setState(()=>_actions=false);_center();}return;}
+    final next=_index+delta;
+    if(next<0)return;
+    if(next>=_order.length){if(!_moving)setState((){_actions=true;_action=_saveIndex;});return;}
+    setState((){if(_moving)_order.insert(next,_order.removeAt(_index));_index=next;});_center();
+  }
+  KeyEventResult _key(FocusNode n,KeyEvent e){
+    final k=e.logicalKey;
+    final ok=k==LogicalKeyboardKey.select||k==LogicalKeyboardKey.enter||k==LogicalKeyboardKey.numpadEnter||k==LogicalKeyboardKey.space;
+    final back=k==LogicalKeyboardKey.goBack||k==LogicalKeyboardKey.escape||k==LogicalKeyboardKey.browserBack;
+    if(ok||back){if(e is KeyDownEvent){if(ok)_activate();else if(_moving)setState(()=>_moving=false);else Navigator.pop(context);}return KeyEventResult.handled;}
+    if(k==LogicalKeyboardKey.arrowUp||k==LogicalKeyboardKey.arrowDown){if(e is! KeyUpEvent)_move(k==LogicalKeyboardKey.arrowDown?1:-1);return KeyEventResult.handled;}
+    if(k==LogicalKeyboardKey.arrowLeft||k==LogicalKeyboardKey.arrowRight){
+      if(e is! KeyUpEvent)setState((){if(!_actions){_moving=false;_actions=true;_action=_saveIndex;}else{_action=(_action+(k==LogicalKeyboardKey.arrowRight?1:-1)).clamp(0,_buttons.length-1).toInt();}});
+      return KeyEventResult.handled;
+    }
+    return KeyEventResult.ignored;
+  }
+  Widget _row(int i){
+    final id=_order[i],focused=!_actions&&i==_index;
+    final color=focused?Colors.black:Colors.white;
+    final logo=widget.logos?[id]??'';
+    return GestureDetector(onTap:(){setState((){_actions=false;_index=i;});_activate();},child:Container(
+      margin:const EdgeInsets.only(bottom:4),padding:const EdgeInsets.symmetric(horizontal:10),
+      decoration:BoxDecoration(color:focused?const Color(0xFF90CAF9):const Color(0xFF242A36),borderRadius:BorderRadius.circular(8)),
+      child:Row(children:[
+        if(_checks)Icon(_selected.contains(id)?Icons.check_box:Icons.check_box_outline_blank,color:color)else SizedBox(width:30,child:Text('${i+1}',style:TextStyle(color:color))),
+        if(logo.isNotEmpty)...[const SizedBox(width:8),SizedBox(width:44,height:30,child:Image.network(logo,fit:BoxFit.contain,cacheWidth:128,errorBuilder:(_,__,___)=>const SizedBox.shrink()))],
+        const SizedBox(width:8),Expanded(child:Text(widget.names[id],maxLines:1,overflow:TextOverflow.ellipsis,style:TextStyle(color:color,fontSize:14))),
+        if(!_checks)Icon(focused&&_moving?Icons.swap_vert:Icons.drag_handle,color:color,size:18),
+      ])));
+  }
+  @override Widget build(BuildContext context)=>Dialog(backgroundColor:const Color(0xFF1B202A),insetPadding:const EdgeInsets.all(16),shape:RoundedRectangleBorder(borderRadius:BorderRadius.circular(14)),child:SizedBox(width:680,height:(MediaQuery.sizeOf(context).height-40).clamp(240.0,500.0).toDouble(),child:Padding(padding:const EdgeInsets.all(16),child:Focus(autofocus:true,onKeyEvent:_key,child:Column(crossAxisAlignment:CrossAxisAlignment.stretch,children:[
+    Text(widget.title,maxLines:1,overflow:TextOverflow.ellipsis,style:const TextStyle(fontSize:20,fontWeight:FontWeight.bold)),
+    Text(_checks?'${_selected.length} de ${_order.length} favoritos':_moving?'Moviendo · OK para soltar':'${_order.length} elementos · OK para seleccionar',style:const TextStyle(color:Colors.white70,fontSize:12)),
+    const SizedBox(height:10),
+    Expanded(child:ListView.builder(controller:_scroll,itemExtent:48,itemCount:_order.length,itemBuilder:(_,i)=>_row(i))),
+    const SizedBox(height:8),
+    Row(children:[for(var i=0;i<_buttons.length;i++)Expanded(child:GestureDetector(onTap:(){setState((){_actions=true;_action=i;});_activate();},child:Container(margin:const EdgeInsets.symmetric(horizontal:3),padding:const EdgeInsets.symmetric(vertical:10,horizontal:4),decoration:BoxDecoration(color:_actions&&_action==i?const Color(0xFF90CAF9):const Color(0xFF303B4D),borderRadius:BorderRadius.circular(8)),child:Text(_buttons[i],textAlign:TextAlign.center,maxLines:2,style:TextStyle(color:_actions&&_action==i?Colors.black:Colors.white,fontSize:12,fontWeight:FontWeight.w600)))))]),
+    const SizedBox(height:6),Text(_checks?'↑ ↓ Navegar · OK Marcar · ← → Acciones':'↑ ↓ Navegar / mover · OK Seleccionar / soltar · ← → Acciones',textAlign:TextAlign.center,style:const TextStyle(color:Colors.white70,fontSize:11)),
+  ]))))); 
+}
 
 class _SourceAssociationDialog extends StatefulWidget {
   const _SourceAssociationDialog({required this.channelName,required this.channelLogo,required this.channelId,required this.ids,required this.initialQuery,required this.enabled,required this.notice,required this.prefer,required this.seconds,required this.search,required this.name,required this.origin,required this.members,required this.onSave});
