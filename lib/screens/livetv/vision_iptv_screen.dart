@@ -3453,32 +3453,18 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
     String query=_name(channel).trim().split(RegExp(r'\s+')).take(3).join(' ');
     bool enabled=_failoverEnabled, notice=_failoverNotice, prefer=_preferLastSource;
     int seconds=_failoverSeconds;
-    final saved=await _consultationDialog<bool>(builder:(ctx)=>StatefulBuilder(builder:(ctx,update){
-      final terms=query.trim().toLowerCase().split(RegExp(r'\s+')).where((t)=>t.isNotEmpty);
-      final candidates=catalog.values.where((c)=>terms.every((t)=>('${_name(c)} ${c.name} ${c.group} ${c.sourceName}').toLowerCase().contains(t))).toList();
-      String label(String id)=>catalog[id]==null?'Fuente no disponible':'${_name(catalog[id]!)} (${catalog[id]!.sourceName}/${catalog[id]!.group})';
-      return AlertDialog(backgroundColor:const Color(0xFF1B202A),shape:RoundedRectangleBorder(borderRadius:BorderRadius.circular(10)),title:Text('Fuentes alternativas · ${_name(channel)}',style:const TextStyle(fontSize:18,fontWeight:FontWeight.bold)),
-        content:SizedBox(width:650,height:(MediaQuery.sizeOf(ctx).height-160).clamp(210.0,420.0).toDouble(),child:Column(crossAxisAlignment:CrossAxisAlignment.stretch,children:[
-          const Text('Orden de prioridad · 1 = canal principal / EPG compartida'),
-          Expanded(child:ListView.builder(itemCount:ids.length,itemBuilder:(_,i)=>Row(children:[
-            Expanded(child:Text('${i+1}. ${label(ids[i])}',maxLines:1,overflow:TextOverflow.ellipsis)),
-            TextButton(style:_iptvDialogButtonStyle,onPressed:i==0?null:()=>update(()=>ids.insert(i-1,ids.removeAt(i))),child:const Icon(Icons.arrow_upward,size:18)),
-            TextButton(style:_iptvDialogButtonStyle,onPressed:i==ids.length-1?null:()=>update(()=>ids.insert(i+1,ids.removeAt(i))),child:const Icon(Icons.arrow_downward,size:18)),
-            TextButton(style:_iptvDialogButtonStyle,onPressed:ids[i]==channel.favoriteId?null:()=>update(()=>ids.removeAt(i)),child:const Icon(Icons.remove_circle_outline,size:18)),
-          ]))),
-          TextFormField(initialValue:query,decoration:InputDecoration(prefixIcon:const Icon(Icons.search,color:Color(0xFF90CAF9)),labelText:'Buscar canal, grupo o lista',filled:true,fillColor:const Color(0xFF242A36),isDense:true,enabledBorder:OutlineInputBorder(borderRadius:BorderRadius.circular(7),borderSide:BorderSide.none),focusedBorder:OutlineInputBorder(borderRadius:BorderRadius.circular(7),borderSide:const BorderSide(color:Color(0xFF90CAF9)))),onChanged:(v)=>update(()=>query=v)),
-          Expanded(child:ListView.builder(itemExtent:40,itemCount:candidates.length,itemBuilder:(_,i){final c=candidates[i];final id=c.favoriteId;final checked=ids.contains(id);return TextButton(key:ValueKey(id),style:_iptvDialogButtonStyle,onPressed:()=>update((){if(checked){if(id!=channel.favoriteId)ids.remove(id);}else{for(final member in _associatedIds(id)){if(!ids.contains(member))ids.add(member);}}}),child:Row(children:[Icon(checked?Icons.check_box:Icons.check_box_outline_blank,size:18),const SizedBox(width:8),Expanded(child:Text(label(id),maxLines:1,overflow:TextOverflow.ellipsis)),if(checked&&ids.first==id)const Text('Principal',style:TextStyle(fontSize:11))]));})),
-          Wrap(spacing:8,children:[
-            TextButton(style:_iptvDialogButtonStyle,onPressed:()=>update(()=>enabled=!enabled),child:Text('Automático: ${enabled?'Sí':'No'}')),
-            TextButton(style:_iptvDialogButtonStyle,onPressed:()=>update(()=>seconds=[3,5,10,15][([3,5,10,15].indexOf(seconds)+1)%4]),child:Text('Espera: ${seconds}s')),
-            TextButton(style:_iptvDialogButtonStyle,onPressed:()=>update(()=>prefer=!prefer),child:Text('Última válida: ${prefer?'Sí':'No'}')),
-            TextButton(style:_iptvDialogButtonStyle,onPressed:()=>update(()=>notice=!notice),child:Text('Aviso: ${notice?'Sí':'No'}')),
-          ])
-        ])),actions:[
-          TextButton(autofocus:true,style:_iptvDialogButtonStyle,onPressed:()=>Navigator.pop(ctx,false),child:const Text('Cancelar')),
-          TextButton(style:_iptvDialogButtonStyle,onPressed:()=>Navigator.pop(ctx,true),child:const Text('Guardar asociación')),
-        ]);
-    }));
+    final saved=await _consultationDialog<bool>(builder:(ctx)=>_SourceAssociationDialog(
+      channelName:_name(channel), channelLogo:_logo(channel), channelId:channel.favoriteId,
+      ids:ids, initialQuery:query, enabled:enabled, notice:notice, prefer:prefer, seconds:seconds,
+      search:(q){
+        final terms=q.trim().toLowerCase().split(RegExp(r'\s+')).where((t)=>t.isNotEmpty);
+        return catalog.values.where((c)=>terms.every((t)=>('${_name(c)} ${c.name} ${c.group} ${c.sourceName}').toLowerCase().contains(t))).map((c)=>c.favoriteId).toList();
+      },
+      name:(id)=>catalog[id]==null?'Fuente no disponible':_name(catalog[id]!),
+      origin:(id)=>catalog[id]==null?'':'(${catalog[id]!.sourceName}/${catalog[id]!.group})',
+      members:_associatedIds,
+      onSave:(auto,wait,last,show){enabled=auto;seconds=wait;prefer=last;notice=show;},
+    ));
     if(saved!=true||!mounted)return;
     final affected=ids.toSet()..addAll(originalIds);
     final groups=<List<String>>[];
@@ -4674,6 +4660,172 @@ class _EpgChannelPickerState extends State<_EpgChannelPicker> {
       actions: [TextButton(style: _iptvDialogButtonStyle, onPressed: () => Navigator.pop(context), child: const Text('Cancelar')),
         TextButton(style: _iptvDialogButtonStyle, onPressed: () => Navigator.pop(context, ''), child: const Text('Restablecer automática'))],
     );
+  }
+}
+
+
+class _SourceAssociationDialog extends StatefulWidget {
+  const _SourceAssociationDialog({required this.channelName,required this.channelLogo,required this.channelId,required this.ids,required this.initialQuery,required this.enabled,required this.notice,required this.prefer,required this.seconds,required this.search,required this.name,required this.origin,required this.members,required this.onSave});
+  final String channelName,channelLogo,channelId,initialQuery;
+  final List<String> ids;
+  final bool enabled,notice,prefer;
+  final int seconds;
+  final List<String> Function(String) search,members;
+  final String Function(String) name,origin;
+  final void Function(bool,int,bool,bool) onSave;
+  @override State<_SourceAssociationDialog> createState()=>_SourceAssociationDialogState();
+}
+class _SourceAssociationDialogState extends State<_SourceAssociationDialog> {
+  late final _query=TextEditingController(text:widget.initialQuery);
+  late List<String> _results=widget.search(widget.initialQuery);
+  late bool _auto=widget.enabled,_notice=widget.notice,_prefer=widget.prefer;
+  late int _seconds=widget.seconds;
+  final _searchFocus=FocusNode(),_resultsFocus=FocusNode(),_sourcesFocus=FocusNode(),_settingsFocus=FocusNode();
+  final _resultScroll=ScrollController(),_sourceScroll=ScrollController();
+  int _result=0,_source=0,_setting=0;
+  bool _editing=false,_reorder=false;
+  List<String> get _ids=>widget.ids;
+  @override void dispose(){
+    _query.dispose();_searchFocus.dispose();_resultsFocus.dispose();_sourcesFocus.dispose();_settingsFocus.dispose();
+    _resultScroll.dispose();_sourceScroll.dispose();super.dispose();
+  }
+  void _scroll(ScrollController controller,int index,double extent){
+    if(!controller.hasClients)return;
+    final p=controller.position;
+    final top=index*extent,bottom=top+extent;
+    final target=top<p.pixels?top:bottom>p.pixels+p.viewportDimension?bottom-p.viewportDimension:p.pixels;
+    controller.jumpTo(target.clamp(0.0,p.maxScrollExtent).toDouble());
+  }
+  void _selectResult(int index){
+    if(_results.isEmpty)return;
+    final id=_results[index];
+    setState((){
+      if(_ids.contains(id)){if(id!=widget.channelId)_ids.remove(id);}
+      else{for(final member in widget.members(id)){if(!_ids.contains(member))_ids.add(member);}}
+      _source=_source.clamp(0,_ids.length-1).toInt();
+    });
+  }
+  void _moveSource(int delta){
+    final next=_source+delta;
+    if(next<0||next>=_ids.length)return;
+    setState((){if(_reorder)_ids.insert(next,_ids.removeAt(_source));_source=next;});
+    _scroll(_sourceScroll,_source,54);
+  }
+  void _save(){widget.onSave(_auto,_seconds,_prefer,_notice);Navigator.pop(context,true);}
+  void _settingAction(int i){
+    if(i==4){_save();return;}
+    if(i==5){Navigator.pop(context,false);return;}
+    setState((){
+      if(i==0)_auto=!_auto;
+      if(i==1){const values=[3,5,10,15];_seconds=values[(values.indexOf(_seconds)+1)%values.length];}
+      if(i==2)_prefer=!_prefer;
+      if(i==3)_notice=!_notice;
+    });
+  }
+  bool _isOk(LogicalKeyboardKey k)=>k==LogicalKeyboardKey.select||k==LogicalKeyboardKey.enter||k==LogicalKeyboardKey.numpadEnter||k==LogicalKeyboardKey.space;
+  bool _isBack(LogicalKeyboardKey k)=>k==LogicalKeyboardKey.goBack||k==LogicalKeyboardKey.escape||k==LogicalKeyboardKey.browserBack;
+  KeyEventResult _keys(int zone,KeyEvent e){
+    final k=e.logicalKey;
+    final arrow=k==LogicalKeyboardKey.arrowLeft||k==LogicalKeyboardKey.arrowRight||k==LogicalKeyboardKey.arrowUp||k==LogicalKeyboardKey.arrowDown;
+    if(!arrow&&!_isOk(k)&&!_isBack(k)&&k!=LogicalKeyboardKey.contextMenu)return KeyEventResult.ignored;
+    if(e is KeyUpEvent)return KeyEventResult.handled;
+    if(_isBack(k)){
+      if(e is KeyDownEvent){
+        if(_reorder){setState(()=>_reorder=false);}
+        else{Navigator.pop(context,false);}
+      }
+      return KeyEventResult.handled;
+    }
+    if(k==LogicalKeyboardKey.arrowRight){
+      if(zone==0||zone==1){_sourcesFocus.requestFocus();}
+      else if(zone==2){setState(()=>_reorder=false);_settingsFocus.requestFocus();}
+    }else if(k==LogicalKeyboardKey.arrowLeft){
+      if(zone==3){_sourcesFocus.requestFocus();}
+      else if(zone==2){setState(()=>_reorder=false);(_results.isEmpty?_searchFocus:_resultsFocus).requestFocus();}
+    }else if(k==LogicalKeyboardKey.arrowDown||k==LogicalKeyboardKey.arrowUp){
+      final delta=k==LogicalKeyboardKey.arrowDown?1:-1;
+      if(zone==0&&delta>0){(_results.isEmpty?_sourcesFocus:_resultsFocus).requestFocus();}
+      if(zone==1){
+        if(_result==0&&delta<0)_searchFocus.requestFocus();
+        else if(_results.isNotEmpty){setState(()=>_result=(_result+delta).clamp(0,_results.length-1).toInt());_scroll(_resultScroll,_result,54);}
+      }
+      if(zone==2){
+        if(!_reorder&&delta>0&&_source==_ids.length-1){setState(()=>_setting=4);_settingsFocus.requestFocus();}
+        else{_moveSource(delta);}
+      }
+      if(zone==3){setState(()=>_setting=(_setting+delta).clamp(0,5).toInt());}
+    }else if(e is KeyDownEvent&&_isOk(k)){
+      if(zone==0){setState(()=>_editing=true);}
+      if(zone==1)_selectResult(_result);
+      if(zone==2)setState(()=>_reorder=!_reorder);
+      if(zone==3)_settingAction(_setting);
+    }else if(e is KeyDownEvent&&k==LogicalKeyboardKey.contextMenu&&zone==2){
+      if(_ids[_source]!=widget.channelId)setState(()=>{_ids.removeAt(_source),_source=_source.clamp(0,_ids.length-1).toInt(),_reorder=false});
+    }
+    return KeyEventResult.handled;
+  }
+  Widget _zone(FocusNode node,int zone,Widget child,{bool autofocus=false})=>Focus(
+    focusNode:node,autofocus:autofocus,onFocusChange:(_){if(mounted)setState((){});},
+    onKeyEvent:(_,event)=>_keys(zone,event),child:child);
+  Widget _tile({required bool focused,required Widget child,required VoidCallback action,double height=54})=>GestureDetector(
+    onTap:action,child:Container(height:height,margin:const EdgeInsets.symmetric(vertical:3),padding:const EdgeInsets.symmetric(horizontal:9),
+      decoration:BoxDecoration(color:focused?const Color(0xFF90CAF9):const Color(0xFF242A36),borderRadius:BorderRadius.circular(8)),
+      child:DefaultTextStyle.merge(style:TextStyle(color:focused?Colors.black:Colors.white,fontSize:13),child:IconTheme.merge(data:IconThemeData(color:focused?Colors.black:Colors.white70,size:18),child:child))));
+  Widget _channelText(String id)=>Expanded(child:Column(mainAxisAlignment:MainAxisAlignment.center,crossAxisAlignment:CrossAxisAlignment.start,children:[
+    Text(widget.name(id),maxLines:1,overflow:TextOverflow.ellipsis,style:const TextStyle(fontWeight:FontWeight.w600)),
+    Text(widget.origin(id),maxLines:1,overflow:TextOverflow.ellipsis,style:const TextStyle(fontSize:11)),
+  ]));
+  Widget _panel(String title,Widget child)=>Expanded(child:Container(padding:const EdgeInsets.all(10),decoration:BoxDecoration(color:const Color(0xFF171C25),borderRadius:BorderRadius.circular(12)),child:Column(crossAxisAlignment:CrossAxisAlignment.stretch,children:[
+    Text(title,style:const TextStyle(color:Color(0xFF90CAF9),fontSize:14,fontWeight:FontWeight.bold)),const SizedBox(height:8),Expanded(child:child),
+  ])));
+  @override Widget build(BuildContext context){
+    final screen=MediaQuery.sizeOf(context);
+    final settings=['Conmutación automática','Tiempo de espera','Última fuente válida','Aviso de cambio','Guardar asociación','Cancelar'];
+    final values=[_auto?'Sí':'No','${_seconds}s',_prefer?'Sí':'No',_notice?'Sí':'No','',''];
+    return Dialog(backgroundColor:const Color(0xFF1B202A),insetPadding:const EdgeInsets.all(14),shape:RoundedRectangleBorder(borderRadius:BorderRadius.circular(14)),
+      child:SizedBox(width:screen.width-28,height:screen.height-28,child:Padding(padding:const EdgeInsets.all(12),child:Column(crossAxisAlignment:CrossAxisAlignment.stretch,children:[
+        Row(children:[
+          SizedBox(width:72,height:44,child:widget.channelLogo.isEmpty?const Icon(Icons.tv,size:32):Image.network(widget.channelLogo,fit:BoxFit.contain,cacheWidth:192,errorBuilder:(_,__,___)=>const Icon(Icons.tv,size:32))),
+          const SizedBox(width:12),Expanded(child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
+            Text(widget.channelName,maxLines:1,overflow:TextOverflow.ellipsis,style:const TextStyle(fontSize:21,fontWeight:FontWeight.bold)),
+            Text('Fuentes alternativas · ${_ids.length-1} asociadas',style:const TextStyle(color:Colors.white70,fontSize:12)),
+          ])),
+        ]),const SizedBox(height:10),
+        Expanded(child:Row(crossAxisAlignment:CrossAxisAlignment.stretch,children:[
+          _panel('Buscar canales',Column(crossAxisAlignment:CrossAxisAlignment.stretch,children:[
+            _editing?TextField(controller:_query,autofocus:true,textInputAction:TextInputAction.search,onChanged:(q)=>setState((){_results=widget.search(q);_result=0;}),onSubmitted:(_){setState(()=>_editing=false);WidgetsBinding.instance.addPostFrameCallback((_) {if(mounted)(_results.isEmpty?_searchFocus:_resultsFocus).requestFocus();});},decoration:const InputDecoration(isDense:true,prefixIcon:Icon(Icons.search),hintText:'Buscar',border:OutlineInputBorder())):
+            _zone(_searchFocus,0,_tile(focused:_searchFocus.hasFocus,height:38,action:()=>setState(()=>_editing=true),child:Row(children:[const Icon(Icons.search),const SizedBox(width:7),Expanded(child:Text(_query.text.isEmpty?'Buscar canal':_query.text,maxLines:1,overflow:TextOverflow.ellipsis))]))),
+            const SizedBox(height:4),
+            Expanded(child:_zone(_resultsFocus,1,_results.isEmpty?const Center(child:Text('Sin resultados')):ListView.builder(controller:_resultScroll,itemExtent:54,itemCount:_results.length,itemBuilder:(_,i){
+              final id=_results[i];return _tile(height:48,focused:_resultsFocus.hasFocus&&_result==i,action:(){_resultsFocus.requestFocus();setState(()=>_result=i);_selectResult(i);},child:Row(children:[Icon(_ids.contains(id)?Icons.check_box:Icons.check_box_outline_blank),const SizedBox(width:7),_channelText(id)]));
+            }))),
+          ])),
+          const SizedBox(width:10),
+          _panel('Prioridad de fuentes',Column(crossAxisAlignment:CrossAxisAlignment.stretch,children:[
+            const Text('1 = principal · EPG compartida',style:TextStyle(fontSize:11,color:Colors.white70)),
+            Expanded(child:_zone(_sourcesFocus,2,ListView.builder(controller:_sourceScroll,itemExtent:54,itemCount:_ids.length,itemBuilder:(_,i){
+              final id=_ids[i];return _tile(height:48,focused:_sourcesFocus.hasFocus&&_source==i,action:(){_sourcesFocus.requestFocus();setState(()=>_source=i);},child:Row(children:[Text('${i+1}',style:const TextStyle(fontWeight:FontWeight.bold)),const SizedBox(width:8),_channelText(id),if(_sourcesFocus.hasFocus&&_source==i)Icon(_reorder?Icons.swap_vert:Icons.unfold_more)]));
+            }),autofocus:true)),
+            Row(children:[
+              Expanded(child:Text(_reorder?'↑ ↓ Cambiar orden · OK Terminar':'OK Reordenar · MENÚ Quitar',style:const TextStyle(fontSize:11,color:Colors.white70))),
+              GestureDetector(onTap:(){setState(()=>_reorder=true);_moveSource(-1);setState(()=>_reorder=false);},child:const Icon(Icons.arrow_upward,size:20)),
+              const SizedBox(width:10),
+              GestureDetector(onTap:(){setState(()=>_reorder=true);_moveSource(1);setState(()=>_reorder=false);},child:const Icon(Icons.arrow_downward,size:20)),
+            ]),
+          ])),
+          const SizedBox(width:10),
+          _panel('Configuración',_zone(_settingsFocus,3,LayoutBuilder(builder:(context,box){
+            final h=((box.maxHeight-36)/6).clamp(28.0,48.0).toDouble();
+            return Column(crossAxisAlignment:CrossAxisAlignment.stretch,children:[
+              for(int i=0;i<6;i++)_tile(height:h,focused:_settingsFocus.hasFocus&&_setting==i,action:(){_settingsFocus.requestFocus();setState(()=>_setting=i);_settingAction(i);},child:Row(children:[
+                Expanded(child:Text(settings[i],maxLines:1,overflow:TextOverflow.ellipsis,style:TextStyle(fontWeight:i==4?FontWeight.bold:FontWeight.normal))),
+                if(i<4)Text(values[i],style:const TextStyle(fontWeight:FontWeight.bold)),if(i==4)const Icon(Icons.check),if(i==5)const Icon(Icons.close),
+              ])),
+            ]);
+          }))),
+        ])),const SizedBox(height:8),
+        const Text('← → Cambiar panel    ↑ ↓ Navegar    OK Seleccionar    ATRÁS Cancelar',textAlign:TextAlign.center,style:TextStyle(fontSize:11,color:Colors.white70)),
+      ]))));
   }
 }
 
