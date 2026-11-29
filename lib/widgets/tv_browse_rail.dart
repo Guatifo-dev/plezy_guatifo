@@ -2003,7 +2003,7 @@ class TvBrowseRailState extends State<TvBrowseRail> with TickerProviderStateMixi
       final app = VisionApps.find(item.id);
       return SizedBox(width: metrics.cardWidth, height: metrics.containerHeight, child: Column(children: [
         SizedBox(width: metrics.posterWidth, height: metrics.posterHeight, child: ClipRRect(borderRadius: BorderRadius.circular(8), child: ColoredBox(color: const Color(0xFF242A36), child: app?.art == null ? const Icon(Icons.apps, color: Colors.white70) : Image.memory(app!.art!, fit: BoxFit.contain)))),
-        SizedBox(height: 3 * scale), Expanded(child: Text(item.title, maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 12 * scale, color: Colors.white))),
+        SizedBox(height: 3 * scale), Expanded(child: Text(app?.name ?? item.title ?? '', maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 12 * scale, color: Colors.white))),
       ]));
     }
     if (hub.id == 'discover.iptv') {
