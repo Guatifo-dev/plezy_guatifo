@@ -4995,7 +4995,7 @@ class _IptvSearchDialogState extends State<_IptvSearchDialog>{
         const SizedBox(width:8),Expanded(child:Column(mainAxisAlignment:MainAxisAlignment.center,crossAxisAlignment:CrossAxisAlignment.start,children:[Text(p==null?widget.name(c):epgPlainText(p.title),maxLines:1,overflow:TextOverflow.ellipsis,style:TextStyle(color:color,fontWeight:FontWeight.bold)),Text(p==null?'${c.sourceName} / ${c.group}':'${widget.name(c)} · ${p.start.toLocal().day}/${p.start.toLocal().month} ${p.start.toLocal().hour.toString().padLeft(2,'0')}:${p.start.toLocal().minute.toString().padLeft(2,'0')}',maxLines:1,overflow:TextOverflow.ellipsis,style:TextStyle(color:color,fontSize:12))])),
         if(widget.associated(c))Icon(Icons.link,color:active?Colors.black:const Color(0xFF90CAF9)),
       ])));
-    }))),
+    })),
     const Text('OK Abrir · OK prolongado / MENÚ Opciones · ATRÁS Volver',textAlign:TextAlign.center,style:TextStyle(fontSize:11,color:Colors.white70)),
   ])))));
 }
