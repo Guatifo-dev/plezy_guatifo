@@ -564,7 +564,9 @@ List<(String,_Programme)> _searchIptvGuide((String,String) input){
     final result=<(String,_Programme)>[];
     final stmt=db.prepare('SELECT channel,start,stop,title,description,poster,$subtitle FROM programmes WHERE stop>=? ORDER BY start');
     try{
-      for(final p in stmt.selectCursor([DateTime.now().millisecondsSinceEpoch])){
+      final cursor=stmt.selectCursor([DateTime.now().millisecondsSinceEpoch]);
+      while(cursor.moveNext()){
+        final p=cursor.current;
         final title=p['title'] as String;
         final normalized=_normalizeIptvSearch(epgPlainText(title));
         if(!terms.every(normalized.contains))continue;
