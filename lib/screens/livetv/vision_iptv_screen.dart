@@ -1987,6 +1987,7 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
   }
 
   void _checkConsultationIdle() {
+    if(_editingChannelOrder)return;
     if (!mounted || _exiting || _idleClosing) return;
     final route = _consultationRoute;
     if (_settingsOpen || _applyingLists || (_dialogBusy && route == null)) {
@@ -2046,7 +2047,7 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
   DateTime _lastInteraction = DateTime.now();
   DateTime? _autoFirstReady, _lastAutoCheck;
   List<_Channel>? _pendingAutoChannels;
-  bool get _autoQuiet => mounted && !_exiting && !_preparingCatalog && !_switching && !_zooming && !_afrSwitching && !_dialogBusy && !_applyingLists && !_settingsOpen && !_menuOpen && !_fastScroll && !_listsDirty && _ready && !_failed && DateTime.now().difference(_lastInteraction)>=const Duration(seconds:8) && (_autoFirstReady == null || DateTime.now().difference(_autoFirstReady!)>=const Duration(seconds:10));
+  bool get _autoQuiet => mounted && !_editingChannelOrder && !_exiting && !_preparingCatalog && !_switching && !_zooming && !_afrSwitching && !_dialogBusy && !_applyingLists && !_settingsOpen && !_menuOpen && !_fastScroll && !_listsDirty && _ready && !_failed && DateTime.now().difference(_lastInteraction)>=const Duration(seconds:8) && (_autoFirstReady == null || DateTime.now().difference(_autoFirstReady!)>=const Duration(seconds:10));
   Future<void> _runAutomaticRefresh() async {
     if (_autoRunning || !_autoQuiet) return;
     if (_pendingAutoChannels != null) { final next = _pendingAutoChannels!; _pendingAutoChannels = null; _integrateAutoChannels(next); return; }
@@ -2226,6 +2227,7 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
     _scrollPreview();
   }
   void _backShort() {
+    if(_editingChannelOrder){_finishChannelOrder();return;}
     if (_zooming || _applyingLists) return;
     if (_verticalGuide) { if (_settingsOpen) { _closeSettings(); } else { _closeVerticalGuide(); } return; }
     if (_preparingCatalog && !_preview) { _beginCatalog(); _previewMode(true); return; }
@@ -3424,35 +3426,88 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
     });
     _scheduleGuidePage();_scrollPreview();if(_verticalGuide)_scrollVerticalBoth();
   }
+  bool _editingChannelOrder=false,_channelOrderPicked=false,_channelOrderOkDown=false,_channelOrderBackDown=false;
+  bool _orderVertical=false;
+  String get _channelOrderHint=>_channelOrderPicked?'↑ ↓ Mover · OK Soltar · ATRÁS Salir':'↑ ↓ Elegir · OK Mover · ATRÁS Salir';
   Future<void> _moveChannel(_Channel c) async {
-    final vertical = _verticalGuide;
-    final rows = vertical ? _verticalRows : _visibleIndices;
-    if ((vertical ? _verticalGroupKey=='Últimos canales' : _recentOnly) || rows.length < 2) return;
-    final original = rows.indexOf(widget.channels.indexOf(c));
-    if (original < 0) return;
-    final order=await _editOrder('Ordenar canales · ${_groupLabel(vertical?_verticalGroupKey??_selectedGroup:_selectedGroup)}',[for(final i in rows)_name(widget.channels[i])],initial:original,logos:[for(final i in rows)_logo(widget.channels[i])],linked:{for(var i=0;i<rows.length;i++)if(_associatedIds(widget.channels[rows[i]].favoriteId).length>1)i});
-    if(order==null||!mounted)return;
-    final playing=_channel;
-    final group=_selectedGroup;
-    final ordered=[for(final i in order)widget.channels[rows[i]]];
-    if (vertical ? _verticalGroupKey=='Favoritos' : (_selectedGroup == 'Favoritos' && !_recentOnly)) {
-      await widget.onFavoriteOrder(ordered.map((c) => c.favoriteId).toList());
-      if (mounted) { setState(() {}); if (vertical) _scrollVerticalBoth(); else _scrollPreview(); }
+    final vertical=_verticalGuide;
+    final rows=vertical?_verticalRows:_visibleIndices;
+    if((vertical?_verticalGroupKey=='Últimos canales':_recentOnly)||rows.length<2)return;
+    final index=widget.channels.indexOf(c);
+    if(!rows.contains(index))return;
+    _favoriteHold?.cancel();_leftHold?.cancel();_leftHold=null;
+    _pendingChannelWrap=null;
+    setState((){
+      _editingChannelOrder=true;_channelOrderPicked=false;_channelOrderOkDown=false;_channelOrderBackDown=false;_orderVertical=vertical;_fastScroll=false;
+      if(vertical){_verticalColumn=0;_verticalChannelIndex=index;_syncVerticalProgramme(reset:true);}
+      else{_menuOpen=false;_groupFocus=false;_inProgrammes=false;_highlightIndex=index;}
+    });
+    _playerFocus.requestFocus();
+    if(vertical){_scrollVerticalBoth();_scheduleGuidePage();}else{_scrollPreview();}
+  }
+  void _finishChannelOrder(){
+    if(!_editingChannelOrder)return;
+    setState((){_editingChannelOrder=false;_channelOrderPicked=false;_channelOrderOkDown=false;_channelOrderBackDown=false;_fastScroll=false;});
+    _lastInteraction=DateTime.now();
+    _playerFocus.requestFocus();
+  }
+  void _stepChannelOrder(int delta){
+    final vertical=_orderVertical;
+    final rows=List<int>.of(vertical?_verticalRows:_visibleIndices);
+    if(rows.length<2)return;
+    final pos=rows.indexOf(vertical?_verticalSelected:_highlightIndex);
+    if(pos<0)return;
+    final next=(pos+delta+rows.length)%rows.length;
+    if(!_channelOrderPicked){
+      if(vertical){_moveVertical(delta,wrap:true);}else{_moveRow(delta,wrap:true);}
       return;
     }
-    setState(() {
-      for (var i = 0; i < rows.length; i++) { widget.channels[rows[i]] = ordered[i]; }
-      _rebuildChannelIndices();
-      _channelIndex = widget.channels.indexOf(playing);
-      _highlightIndex = widget.channels.indexOf(c);
-      if (vertical) _verticalChannelIndex = _highlightIndex;
-      _groupIndex = _groups.indexOf(group).clamp(0, _groups.length - 1).toInt();
-      final currentIds = widget.channels.map((c) => c.favoriteId).toList();
-      final currentSet = currentIds.toSet();
-      widget.custom['order'] = [...currentIds, ...(widget.custom['order'] as List? ?? []).whereType<String>().where((id) => !currentSet.contains(id))];
-    });
-    await _saveCustom();
-    if (vertical) { _scrollVerticalBoth(); _scheduleGuidePage(); } else { _scrollPreview(); }
+    final c=widget.channels[rows[pos]];
+    final ordered=[for(final i in rows)widget.channels[i]];
+    ordered.insert(next,ordered.removeAt(pos));
+    final favorites=vertical?_verticalGroupKey=='Favoritos':_selectedGroup=='Favoritos'&&!_recentOnly;
+    if(favorites){
+      final write=widget.onFavoriteOrder(ordered.map((c)=>c.favoriteId).toList());
+      setState((){});
+      unawaited(write);
+    }else{
+      final playing=_channel;
+      final highlighted=widget.channels[_highlightIndex];
+      final verticalSelected=widget.channels[_verticalSelected];
+      final group=_selectedGroup;
+      setState((){
+        for(var i=0;i<rows.length;i++){widget.channels[rows[i]]=ordered[i];}
+        _rebuildChannelIndices();
+        _channelIndex=widget.channels.indexOf(playing);
+        _highlightIndex=widget.channels.indexOf(vertical?highlighted:c);
+        if(vertical)_verticalChannelIndex=widget.channels.indexOf(c);
+        else if(_verticalChannelIndex!=null)_verticalChannelIndex=widget.channels.indexOf(verticalSelected);
+        _groupIndex=_groups.indexOf(group).clamp(0,_groups.length-1).toInt();
+        final ids=widget.channels.map((c)=>c.favoriteId).toList(),idSet=ids.toSet();
+        widget.custom['order']=[...ids,...(widget.custom['order'] as List? ?? []).whereType<String>().where((id)=>!idSet.contains(id))];
+      });
+      unawaited(_saveCustom());
+    }
+    if(vertical){_scrollVerticalBoth();_scheduleGuidePage();}else{_scrollPreview();}
+  }
+  KeyEventResult _channelOrderKey(KeyEvent event){
+    final k=event.logicalKey;
+    final back=k==LogicalKeyboardKey.goBack||k==LogicalKeyboardKey.escape||k==LogicalKeyboardKey.browserBack||k==LogicalKeyboardKey.contextMenu;
+    if(back){
+      if(event is KeyDownEvent)_channelOrderBackDown=true;
+      if(event is KeyUpEvent&&_channelOrderBackDown)_finishChannelOrder();
+      return KeyEventResult.handled;
+    }
+    if(k==LogicalKeyboardKey.select||k==LogicalKeyboardKey.enter||k==LogicalKeyboardKey.numpadEnter||k==LogicalKeyboardKey.space){
+      if(event is KeyDownEvent)_channelOrderOkDown=true;
+      if(event is KeyUpEvent&&_channelOrderOkDown){setState((){_channelOrderOkDown=false;_channelOrderPicked=!_channelOrderPicked;});}
+      return KeyEventResult.handled;
+    }
+    if(k==LogicalKeyboardKey.arrowUp||k==LogicalKeyboardKey.arrowDown){
+      if(event is KeyDownEvent||event is KeyRepeatEvent)_stepChannelOrder(k==LogicalKeyboardKey.arrowDown?1:-1);
+      return KeyEventResult.handled;
+    }
+    return KeyEventResult.handled;
   }
 
   bool get _programmeHasFocus => _verticalGuide ? _verticalColumn==1 && _verticalProgramme!=null : _preview && !_groupFocus && _inProgrammes && _selectedProgramme!=null;
@@ -3562,7 +3617,7 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
       backgroundColor: const Color(0xFF1B202A), shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)), title: Text(_name(c), style: const TextStyle(color: Colors.white, fontSize: 18)),
       content: SizedBox(width: 300, child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: [
         TextButton.icon(autofocus: true, style: _iptvDialogButtonStyle, icon: const Icon(Icons.edit, size: 19), label: const Text('Renombrar canal'), onPressed: () => Navigator.pop(ctx, 'rename')),
-        if (!(vertical ? _verticalGroupKey=='Últimos canales' : _recentOnly)) TextButton.icon(style: _iptvDialogButtonStyle, icon: const Icon(Icons.swap_vert, size: 19), label: const Text('Mover canal'), onPressed: () => Navigator.pop(ctx, 'move')),
+        if (!(vertical ? _verticalGroupKey=='Últimos canales' : _recentOnly)) TextButton.icon(style: _iptvDialogButtonStyle, icon: const Icon(Icons.swap_vert, size: 19), label: const Text('Ordenar canales'), onPressed: () => Navigator.pop(ctx, 'move')),
         TextButton.icon(style: _iptvDialogButtonStyle, icon: const Icon(Icons.image, size: 19), label: const Text('Origen del logotipo'), onPressed: () => Navigator.pop(ctx, 'logo')),
         TextButton.icon(style: _iptvDialogButtonStyle, icon: const Icon(Icons.calendar_today, size: 19), label: const Text('Asignar EPG'), onPressed: () => Navigator.pop(ctx, 'epg')),
         TextButton.icon(style: _iptvDialogButtonStyle, icon: const Icon(Icons.star_border, size: 19), label: Text(widget.isFavorite(c) ? 'Quitar de favoritos' : 'Añadir a favoritos'), onPressed: () => Navigator.pop(ctx, 'favorite')),
@@ -4400,7 +4455,7 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
     Widget panel(Widget child) => DecoratedBox(decoration:BoxDecoration(color:surface,borderRadius:BorderRadius.circular(9)),child:ClipRRect(borderRadius:BorderRadius.circular(9),child:child));
     return Padding(padding:const EdgeInsets.fromLTRB(20,8,20,10),child:Column(children:[
       SizedBox(height:28,child:Row(children:[
-        const Expanded(child:Text('Plezy Vision  |  IPTV · Guía de programación',maxLines:1,overflow:TextOverflow.ellipsis,style:TextStyle(color:muted,fontSize:15,fontWeight:FontWeight.w600))),
+        Expanded(child:Text(_editingChannelOrder?'Ordenando canales · $_channelOrderHint':'Plezy Vision  |  IPTV · Guía de programación',maxLines:1,overflow:TextOverflow.ellipsis,style:TextStyle(color:_editingChannelOrder?blue:muted,fontSize:15,fontWeight:FontWeight.w600))),
         Text('${days[date.weekday-1]}, ${date.day} ${months[date.month-1]} ${_clock(now)}',style:const TextStyle(color:blue,fontSize:15,fontWeight:FontWeight.bold)),
       ])),
       const SizedBox(height:8),
@@ -4451,7 +4506,7 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
                 final live = currentFor(c);
                 final h = _verticalChannelExtent;
                 return Container(margin:const EdgeInsets.only(bottom:2),padding:const EdgeInsets.symmetric(horizontal:7),
-                  decoration:BoxDecoration(color:focused?const Color(0xFFE3EEFF):chosen?const Color(0xFF39485B):Colors.transparent,borderRadius:BorderRadius.circular(7)),
+                  decoration:BoxDecoration(color:focused?(_editingChannelOrder?blue:const Color(0xFFE3EEFF)):chosen?const Color(0xFF39485B):Colors.transparent,borderRadius:BorderRadius.circular(7)),
                   child:Row(children:[
                     logoFor(c,(h*.82).clamp(24.0,54.0).toDouble(),(h*.64).clamp(20.0,42.0).toDouble(),fg),
                     const SizedBox(width:7),Expanded(child:Column(mainAxisAlignment:MainAxisAlignment.center,crossAxisAlignment:CrossAxisAlignment.start,children:[
@@ -4462,6 +4517,7 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
                         LinearProgressIndicator(value:progress(live),minHeight:2,color:focused?const Color(0xFF307BD6):blue,backgroundColor:focused?Colors.black26:Colors.white24),
                       ],
                     ])),
+                    if(_editingChannelOrder&&focused&&_channelOrderPicked)Icon(Icons.swap_vert,color:fg,size:20),
                     if(_associatedIds(c.favoriteId).length>1)const Icon(Icons.link,color:Color(0xFF90CAF9),size:15),
                     if (widget.isFavorite(c)) const Padding(padding:EdgeInsets.only(left:3),child:Icon(Icons.star,color:Colors.amber,size:12)),
                     if (index == _channelIndex) Icon(Icons.play_arrow,color:fg,size:15),
@@ -4613,6 +4669,7 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
         final width = (constraints.maxWidth - channelWidth).clamp(1.0, 10000.0).toDouble();
         double x(DateTime d) => (d.difference(start).inSeconds / 7200 * width).clamp(0.0, width).toDouble();
         return Column(children: [
+          if(_editingChannelOrder)SizedBox(height:22,child:Align(alignment:Alignment.centerLeft,child:Text('Ordenando canales · $_channelOrderHint',maxLines:1,overflow:TextOverflow.ellipsis,style:TextStyle(color:focus,fontSize:13,fontWeight:FontWeight.bold)))),
           SizedBox(height: 25, child: Row(children: [
             SizedBox(width: channelWidth, child: Text('${_dateLabel(now)} ${_clock(now)}', style: const TextStyle(color: Color(0xFF90CAF9), fontWeight: FontWeight.bold))),
             for (var i = 0; i < 4; i++) SizedBox(width: width / 4, child: Text(_slotLabel(start.add(Duration(minutes: 30 * i))), maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(color: Colors.white70))),
@@ -4625,12 +4682,13 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
               final channelFocused = focused && !_inProgrammes;
               return Row(children: [
                 Container(width: channelWidth, margin: const EdgeInsets.symmetric(vertical: 2), padding: const EdgeInsets.all(6),
-                  
+                  decoration:_editingChannelOrder&&focused?BoxDecoration(color:const Color(0xFF30465B),border:Border.all(color:focus),borderRadius:BorderRadius.circular(6)):null,
                   child: Row(children: [
                     SizedBox(width: 28, child: Text('${row+1}', style: TextStyle(color: channelFocused ? const Color(0xFF2196F3) : (_tuned && i == _channelIndex ? focus : Colors.white70)))),
                     SizedBox(width: 42, height: 30, child: _logo(channel).isEmpty ? Icon(Icons.tv, color: channelFocused ? const Color(0xFF2196F3) : Colors.white) : Image.network(_logo(channel), cacheWidth: 128, fit: BoxFit.contain, errorBuilder: (_, _, _) => Icon(Icons.tv, color: channelFocused ? const Color(0xFF2196F3) : Colors.white))),
                     const SizedBox(width: 7),
                     Expanded(child:_IptvMarquee(text:_name(channel),active:focused,style:TextStyle(color:channelFocused?const Color(0xFF2196F3):Colors.white,fontSize:13))),
+                    if(_editingChannelOrder&&focused&&_channelOrderPicked)Icon(Icons.swap_vert,color:focus,size:20),
                     if(_associatedIds(channel.favoriteId).length>1)const Icon(Icons.link,color:Color(0xFF90CAF9),size:15),
                     if (_tuned && i == _channelIndex) Icon(Icons.play_arrow, color: channelFocused ? const Color(0xFF2196F3) : focus, size: 15),
                     if (widget.isFavorite(channel)) const Icon(Icons.star, color: Colors.amber, size: 14),
@@ -4641,7 +4699,7 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
                   for (var j = 0; j < programmes.length; j++)
                     if (x(programmes[j].stop) - x(programmes[j].start) > 3) Positioned(left: x(programmes[j].start), width: x(programmes[j].stop) - x(programmes[j].start), top: 2, bottom: 2,
                       child: Container(margin: const EdgeInsets.symmetric(horizontal: 2), padding: const EdgeInsets.all(4),
-                        decoration: BoxDecoration(color: focused && _inProgrammes && _programmeIndex == j ? focus : (!now.isBefore(programmes[j].start) && now.isBefore(programmes[j].stop) ? const Color(0xFF656565) : surface),
+                        decoration: BoxDecoration(color: _editingChannelOrder&&focused&&_channelOrderPicked?const Color(0xFF30465B):focused && _inProgrammes && _programmeIndex == j ? focus : (!now.isBefore(programmes[j].start) && now.isBefore(programmes[j].stop) ? const Color(0xFF656565) : surface),
                           border: Border.all(color: const Color(0xFF485467)), borderRadius: BorderRadius.horizontal(left: programmes[j].start.isBefore(start) ? Radius.zero : const Radius.circular(6), right: programmes[j].stop.isAfter(end) ? Radius.zero : const Radius.circular(6))),
                         child: Align(alignment: Alignment.centerLeft, child: EpgColorText(programmes[j].title, maxLines: 2, overflow: TextOverflow.ellipsis,
                           style: TextStyle(color: focused && _inProgrammes && _programmeIndex == j ? Colors.black : Colors.white, fontSize: 12))))),
@@ -4770,6 +4828,7 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
         _lastInteraction = DateTime.now();
         if (_zooming || _applyingLists) return KeyEventResult.handled;
         if (_dialogBusy) return KeyEventResult.ignored;
+        if(_editingChannelOrder)return _channelOrderKey(event);
         if (event is KeyUpEvent && (key == LogicalKeyboardKey.goBack || key == LogicalKeyboardKey.escape || key == LogicalKeyboardKey.browserBack) && _backHold == null) return KeyEventResult.handled;
         if (key == LogicalKeyboardKey.goBack || key == LogicalKeyboardKey.escape || key == LogicalKeyboardKey.browserBack) {
           if (event is KeyDownEvent) { _backLong = false; _backHold?.cancel(); _backHold = Timer(const Duration(milliseconds: 650), () { _backLong = true; unawaited(_exitIptv()); }); }
