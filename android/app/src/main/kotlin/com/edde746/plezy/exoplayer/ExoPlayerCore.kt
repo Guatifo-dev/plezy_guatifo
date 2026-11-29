@@ -2903,17 +2903,25 @@ class ExoPlayerCore(private val activity: Activity) :
     }
 
     override fun onPlaybackStateChanged(eventTime: AnalyticsListener.EventTime, state: Int) {
+      if (currentClearKeyLicense != null || currentClearKeyLicenseUrl != null) Log.i("VisionDRM", "Native state=$state generationMatches=${mediaGenerationAt(eventTime) == currentMediaGeneration}")
       if (mediaGenerationAt(eventTime) != currentMediaGeneration) return
       handlePlaybackStateChanged(state)
     }
 
     override fun onPlayerError(eventTime: AnalyticsListener.EventTime, error: PlaybackException) {
+      if (currentClearKeyLicense != null || currentClearKeyLicenseUrl != null) {
+        val types = generateSequence<Throwable>(error) { it.cause }.take(8).joinToString(" -> ") { it.javaClass.simpleName }
+        Log.w("VisionDRM", "Native error code=${error.errorCode} name=${error.errorCodeName} causes=$types generationMatches=${mediaGenerationAt(eventTime) == currentMediaGeneration}")
+      }
       val mediaGeneration = mediaGenerationAt(eventTime) ?: return
       if (mediaGeneration != currentMediaGeneration) return
       handlePlayerError(error, mediaGeneration)
     }
 
     override fun onTracksChanged(eventTime: AnalyticsListener.EventTime, tracks: Tracks) {
+      if (currentClearKeyLicense != null || currentClearKeyLicenseUrl != null) {
+        Log.i("VisionDRM", "Native tracks groups=${tracks.groups.size} selectedVideo=${tracks.groups.any { it.type == C.TRACK_TYPE_VIDEO && it.isSelected }} selectedAudio=${tracks.groups.any { it.type == C.TRACK_TYPE_AUDIO && it.isSelected }}")
+      }
       val mediaGeneration = mediaGenerationAt(eventTime) ?: return
       requestFallbackForUnsupportedTracks(tracks, mediaGeneration)
     }
