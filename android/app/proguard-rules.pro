@@ -35,3 +35,13 @@
   private androidx.media3.extractor.ExtractorOutput extractorOutput;
   private androidx.media3.common.util.ParsableByteArray subtitleSample;
 }
+
+# SMBJ uses NTLM on Android; Java SE Kerberos and MBassador EL filters are optional
+# and unavailable on Android. The SMB channel does not use either feature.
+-dontwarn org.ietf.jgss.**
+-dontwarn javax.el.**
+# MBassador discovers SMBJ event handlers via annotations and reflection.
+-keepattributes RuntimeVisibleAnnotations,RuntimeVisibleParameterAnnotations,AnnotationDefault
+-keepclassmembers class com.hierynomus.smbj.** {
+    @net.engio.mbassy.listener.Handler <methods>;
+}

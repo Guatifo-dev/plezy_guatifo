@@ -9,6 +9,7 @@ import android.util.Base64
 import com.hierynomus.smbj.SMBClient
 import com.hierynomus.smbj.SmbConfig
 import com.hierynomus.smbj.auth.AuthenticationContext
+import com.hierynomus.smbj.auth.NtlmAuthenticator
 import com.hierynomus.smbj.share.DiskShare
 import com.hierynomus.msdtyp.AccessMask
 import com.hierynomus.mssmb2.SMB2CreateDisposition
@@ -65,7 +66,7 @@ object VisionSmbChannel {
     require(host.isNotBlank() && share.isNotBlank())
     val user = prefs.getString("user","").orEmpty()
     val password = decrypt(prefs.getString("password","").orEmpty()).toCharArray()
-    val config = SmbConfig.builder().withTimeout(15,TimeUnit.SECONDS).withSoTimeout(15,TimeUnit.SECONDS).withSigningRequired(true).build()
+    val config = SmbConfig.builder().withAuthenticators(NtlmAuthenticator.Factory()).withTimeout(15,TimeUnit.SECONDS).withSoTimeout(15,TimeUnit.SECONDS).withSigningRequired(true).build()
     try {
       SMBClient(config).use { client ->
         client.connect(host).use { connection ->
