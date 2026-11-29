@@ -542,14 +542,37 @@ _GuideData _readIndexedGuide((String, List<String>, bool) input) {
   } finally { db.dispose(); }
 }
 
+String _normalizeIptvSearch(String input){
+  var result=input.toLowerCase().replaceAll('n\u0303','ñ');
+  const accents=<String,String>{
+    'áàâäãå':'a',
+    'éèêë':'e',
+    'íìîï':'i',
+    'óòôöõ':'o',
+    'úùûü':'u',
+    'ýÿ':'y',
+  };
+  for(final e in accents.entries){for(final c in e.key.split('')){result=result.replaceAll(c,e.value);}}
+  return result.replaceAll(RegExp(r'[\u0300\u0301\u0302\u0308\u030a]'),'');
+}
 List<(String,_Programme)> _searchIptvGuide((String,String) input){
   final db=sqlite3.open(input.$1,mode:OpenMode.readOnly);
   try{
     final subtitle=db.select('PRAGMA table_info(programmes)').any((r)=>r['name']=='subtitle')?'subtitle':"'' AS subtitle";
-    final terms=input.$2.toLowerCase().trim().split(RegExp(r'\s+')).where((t)=>t.isNotEmpty).toList();
+    final terms=_normalizeIptvSearch(input.$2).trim().split(RegExp(r'\s+')).where((t)=>t.isNotEmpty).toList();
     if(terms.isEmpty)return [];
-    final where=terms.map((_)=>"instr(lower(title),?)>0").join(' AND ');
-    return [for(final p in db.select('SELECT channel,start,stop,title,description,poster,$subtitle FROM programmes WHERE stop>=? AND $where ORDER BY start LIMIT 1500',[DateTime.now().millisecondsSinceEpoch,...terms]))(p['channel'] as String,_Programme(p['title'] as String,DateTime.fromMillisecondsSinceEpoch(p['start'] as int,isUtc:true),DateTime.fromMillisecondsSinceEpoch(p['stop'] as int,isUtc:true),p['description'] as String,poster:p['poster'] as String,subtitle:p['subtitle'] as String? ?? ''))];
+    final result=<(String,_Programme)>[];
+    final stmt=db.prepare('SELECT channel,start,stop,title,description,poster,$subtitle FROM programmes WHERE stop>=? ORDER BY start');
+    try{
+      for(final p in stmt.selectCursor([DateTime.now().millisecondsSinceEpoch])){
+        final title=p['title'] as String;
+        final normalized=_normalizeIptvSearch(epgPlainText(title));
+        if(!terms.every(normalized.contains))continue;
+        result.add((p['channel'] as String,_Programme(title,DateTime.fromMillisecondsSinceEpoch(p['start'] as int,isUtc:true),DateTime.fromMillisecondsSinceEpoch(p['stop'] as int,isUtc:true),p['description'] as String,poster:p['poster'] as String,subtitle:p['subtitle'] as String? ?? '')));
+        if(result.length>=1500)break;
+      }
+    }finally{stmt.dispose();}
+    return result;
   }finally{db.dispose();}
 }
 String _applyIptvNameRules(String name,_Channel c,Map<String,dynamic> custom,{String? skip}){
@@ -1918,11 +1941,26 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
   PhysicalKeyboardKey? _blockedGuideOk;
   Timer? _consultationIdle;
   ModalRoute<dynamic>? _consultationRoute;
+  ModalRoute<dynamic>? _searchContextRoute;
+  PhysicalKeyboardKey? _searchBackKey;
   bool _idleClosing = false;
 
   KeyEventResult _iptvEarlyKey(KeyEvent event) {
     if (!mounted || _exiting) return KeyEventResult.ignored;
     _lastInteraction = DateTime.now();
+    if(_searchBackKey==event.physicalKey){
+      if(event is KeyUpEvent){
+        _searchBackKey=null;
+        final route=_searchContextRoute;
+        if(route!=null&&route.isCurrent)route.navigator?.pop();
+      }
+      return KeyEventResult.handled;
+    }
+    final back=event.logicalKey==LogicalKeyboardKey.goBack||event.logicalKey==LogicalKeyboardKey.escape||event.logicalKey==LogicalKeyboardKey.browserBack;
+    if(back&&_searchContextRoute?.isCurrent==true){
+      if(event is KeyDownEvent)_searchBackKey=event.physicalKey;
+      return KeyEventResult.handled;
+    }
     if (_blockedGuideOk == event.physicalKey) {
       if (event is KeyUpEvent) {
         _blockedGuideOk = null;
@@ -1935,13 +1973,14 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
   }
 
   Future<T?> _consultationDialog<T>({required WidgetBuilder builder, Color barrierColor = Colors.black54}) async {
+    final previous=_consultationRoute;
     try {
       return await showDialog<T>(context: context, barrierColor: barrierColor, builder: (ctx) {
         _consultationRoute = ModalRoute.of(ctx);
         return builder(ctx);
       });
     } finally {
-      _consultationRoute = null;
+      _consultationRoute = previous;
     }
   }
 
@@ -2317,16 +2356,17 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
     final hit=await _consultationDialog<_IptvSearchHit>(builder:(_)=>_IptvSearchDialog(
       search:(q,programmes) async {
         if(programmes)return widget.onProgrammeSearch(q);
-        final terms=q.toLowerCase().trim().split(RegExp(r'\s+')).where((t)=>t.isNotEmpty);
-        return [for(final c in widget.channels)if(!widget.isIndividuallyHidden(c)&&(!widget.isHidden(c)||widget.isFavorite(c))&&terms.every((t)=>('${_name(c)} ${c.name}').toLowerCase().contains(t)))_IptvSearchHit(c)].take(500).toList();
+        final terms=_normalizeIptvSearch(q).trim().split(RegExp(r'\s+')).where((t)=>t.isNotEmpty).toList();
+        return [for(final c in widget.channels)if(!widget.isIndividuallyHidden(c)&&(!widget.isHidden(c)||widget.isFavorite(c))&&terms.every((t)=>_normalizeIptvSearch('${_name(c)} ${c.name}').contains(t)))_IptvSearchHit(c)].take(500).toList();
       },name:_name,logo:_logo,associated:(c)=>_associatedIds(c.favoriteId).length>1,
       editQuery:(q)=>_askListField('Buscar',q,isUrl:false),blockRelease:(key)=>_blockedGuideOk=key,
       onContext:(c) async {
-        final action=await showDialog<String>(context:context,builder:(ctx)=>AlertDialog(title:Text(_name(c)),content:Column(mainAxisSize:MainAxisSize.min,children:[
+        String? action;
+        try{action=await showDialog<String>(context:context,builder:(ctx){_searchContextRoute=ModalRoute.of(ctx);return AlertDialog(title:Text(_name(c)),content:Column(mainAxisSize:MainAxisSize.min,children:[
           TextButton(autofocus:true,style:_iptvDialogButtonStyle,onPressed:()=>Navigator.pop(ctx,'favorite'),child:Text(widget.isFavorite(c)?'Quitar de favoritos':'Añadir a favoritos')),
           TextButton(style:_iptvDialogButtonStyle,onPressed:()=>Navigator.pop(ctx,'sources'),child:const Text('Gestionar fuentes alternativas')),
           TextButton(style:_iptvDialogButtonStyle,onPressed:()=>Navigator.pop(ctx),child:const Text('Cancelar')),
-        ])));
+        ]));});}finally{_searchContextRoute=null;}
         if(action=='favorite')await widget.onFavorite(c);
         if(action=='sources')await _manageSources(c);
       },onProgramme:(hit) async {
@@ -3705,10 +3745,14 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
   StreamSubscription<dynamic>? _associationErrors;
   final _associationVideoKey=GlobalKey();
   final _associationStatus=ValueNotifier<String>('OK prolongado para probar');
+  Timer? _associationStatsRetry;
+  int _associationStatsGeneration=0;
+  bool _associationStatsReading=false;
   Future<void> _associationQueue=Future<void>.value();
   bool _associationWasTuned=false;
   bool _associationResume=false;
   Future<void> _releaseAssociationPlayer() async{
+    _associationStatsGeneration++;_associationStatsRetry?.cancel();_associationStatsReading=false;
     await _associationFrames?.cancel();await _associationErrors?.cancel();
     _associationFrames=null;_associationErrors=null;
     final p=_associationPlayer;_associationPlayer=null;
@@ -3723,6 +3767,33 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
       final channel=MethodChannel(_associationPlayer is PlayerAndroid?'com.plezy/exo_player':'com.plezy/mpv_player');
       unawaited(channel.invokeMethod<void>('setIptvBounds',{'left':(pos.dx*dpr).round(),'top':(pos.dy*dpr).round(),'width':(box.size.width*dpr).round(),'height':(box.size.height*dpr).round()}).catchError((Object _){}));
     });
+  }
+  Future<void> _readAssociationStats(Player player,int generation,[int attempt=0]) async{
+    if(!mounted||generation!=_associationStatsGeneration||!identical(player,_associationPlayer)||_associationStatsReading)return;
+    _associationStatsReading=true;
+    int? width,height;double? fps;
+    try{
+      final stats=player.providesNativeStats?await player.getStats():<String,dynamic>{};
+      Future<String> field(String native,String property)async{
+        final value=stats[native]??stats[property]??await player.getProperty(property);
+        return value?.toString()??'';
+      }
+      width=int.tryParse(await field('videoWidth','video-params/w'));
+      height=int.tryParse(await field('videoHeight','video-params/h'));
+      fps=double.tryParse(await field('videoFps','container-fps'));
+      if(fps==null||!fps.isFinite||fps<=0){try{fps=(await PlayerOutputFormat.read(player)).fps;}catch(_){}}
+    }catch(_){}
+    if(!mounted||generation!=_associationStatsGeneration||!identical(player,_associationPlayer))return;
+    _associationStatsReading=false;
+    if(!_associationStatus.value.startsWith('En reproducción'))return;
+    final resolution=width!=null&&height!=null&&width>0&&height>0?'$width × $height':'Resolución —';
+    final validFps=fps!=null&&fps.isFinite&&fps>0;
+    final fpsText=validFps?'${fps!.round()} fps':'— fps';
+    _associationStatus.value='En reproducción · $resolution · $fpsText';
+    if((!validFps||width==null||height==null||width<=0||height<=0)&&attempt<12){
+      _associationStatsRetry?.cancel();
+      _associationStatsRetry=Timer(const Duration(milliseconds:600),()=>unawaited(_readAssociationStats(player,generation,attempt+1)));
+    }
   }
   Future<void> _testAssociation(_Channel source){
     _associationQueue=_associationQueue.then((_)async{
@@ -3744,8 +3815,8 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
         _associationErrors=p.streams.error.listen((_){if(mounted&&identical(p,_associationPlayer))_associationStatus.value='No se pudo reproducir la fuente';});
         _associationFrames=p.streams.playbackRestart.listen((_){
           if(!mounted||!identical(p,_associationPlayer))return;
-          _associationStatus.value='En reproducción · ${_name(source)}';_resizeAssociation();
-          unawaited(()async{try{final stats=await p.getStats();if(mounted&&identical(p,_associationPlayer)){final w=stats['videoWidth'],h=stats['videoHeight'],fps=stats['videoFps'];_associationStatus.value='En reproducción · ${_name(source)}${w!=null&&h!=null?' · $w × $h':''}${fps!=null?' · $fps fps':''}';}}catch(_){}}());
+          if(!_associationStatus.value.startsWith('En reproducción'))_associationStatus.value='En reproducción';_resizeAssociation();
+          unawaited(_readAssociationStats(p,_associationStatsGeneration));
         });
         try{if(widget.useExoPlayer)await p.setProperty('tunneled-playback','no');await p.setProperty('hwdec','mediacodec,mediacodec-copy');}catch(_){}
         _associationStatus.value='Abriendo · ${_name(source)}';_resizeAssociation();
@@ -3755,16 +3826,16 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
     }).catchError((Object _){});
     return _associationQueue;
   }
-  Widget _associationPreview()=>ValueListenableBuilder<String>(valueListenable:_associationStatus,builder:(_,status,__){
+  Widget _associationPreview(double videoHeight)=>ValueListenableBuilder<String>(valueListenable:_associationStatus,builder:(_,status,__){
     final p=_associationPlayer;final ready=status.startsWith('En reproducción');
     _resizeAssociation();
     return Column(crossAxisAlignment:CrossAxisAlignment.stretch,children:[
-      AspectRatio(aspectRatio:16/9,child:Stack(fit:StackFit.expand,children:[
+      Center(child:SizedBox(height:videoHeight,width:videoHeight*16/9,child:Stack(fit:StackFit.expand,children:[
         if(ready&&p!=null)CustomPaint(painter:const _DiscoverVideoHole(Color(0xFF171C25))),
         SizedBox(key:_associationVideoKey,child:ready&&p!=null?const SizedBox.expand():const ColoredBox(color:Colors.black,child:Center(child:Icon(Icons.play_arrow,color:Colors.white70)))),
         if(!ready&&p!=null)const Center(child:Icon(Icons.tv,color:Colors.white70)),
-      ])),
-      Text(status,maxLines:2,overflow:TextOverflow.ellipsis,style:const TextStyle(fontSize:11,color:Colors.white70)),
+      ]))),
+      SizedBox(height:18,child:Center(child:Text(ready?(status=='En reproducción'?'Leyendo resolución y FPS…':status.substring('En reproducción · '.length)):status,maxLines:1,overflow:TextOverflow.ellipsis,style:const TextStyle(fontSize:11,color:Color(0xFF90CAF9))))),
     ]);
   });
   Future<void> _finishAssociationPreview() async{
@@ -3791,8 +3862,8 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
       channelName:_name(channel), channelLogo:_logo(channel), channelId:channel.favoriteId,
       ids:ids, initialQuery:query, enabled:enabled, notice:notice, prefer:prefer, seconds:seconds,
       search:(q){
-        final terms=q.trim().toLowerCase().split(RegExp(r'\s+')).where((t)=>t.isNotEmpty);
-        return catalog.values.where((c)=>terms.every((t)=>('${_name(c)} ${c.name}').toLowerCase().contains(t))).map((c)=>c.favoriteId).toList();
+        final terms=_normalizeIptvSearch(q).trim().split(RegExp(r'\s+')).where((t)=>t.isNotEmpty).toList();
+        return catalog.values.where((c)=>terms.every((t)=>_normalizeIptvSearch('${_name(c)} ${c.name}').contains(t))).map((c)=>c.favoriteId).toList();
       },
       name:(id)=>catalog[id]==null?'Fuente no disponible':_name(catalog[id]!),
       origin:(id)=>catalog[id]==null?'':'(${catalog[id]!.sourceName}/${catalog[id]!.group})',
@@ -5149,7 +5220,8 @@ class _IptvSearchDialogState extends State<_IptvSearchDialog>{
   }
   @override void initState(){super.initState();_search();}
   @override void dispose(){_debounce?.cancel();_hold?.cancel();_query.dispose();_focus.dispose();_scroll.dispose();super.dispose();}
-  Future<void> _context() async{if(_hits.isEmpty||_busy)return;await widget.onContext(_hits[_index].channel);if(mounted){setState((){});_focus.requestFocus();}}
+  bool _contextOpen=false,_searchBackDown=false;
+  Future<void> _context() async{if(_hits.isEmpty||_busy||_contextOpen)return;_contextOpen=true;try{await widget.onContext(_hits[_index].channel);}finally{_contextOpen=false;if(mounted){setState((){});_focus.requestFocus();}}}
   Future<void> _activate() async{
     if(_zone==0){setState(()=>_programmes=!_programmes);_search();return;}
     if(_zone==1){setState(()=>_editing=true);final q=await widget.editQuery(_query.text);if(!mounted)return;setState((){_editing=false;_zone=2;if(q!=null)_query.text=q;});if(q!=null)_search();_focus.requestFocus();return;}
@@ -5163,10 +5235,11 @@ class _IptvSearchDialogState extends State<_IptvSearchDialog>{
     if(_zone==2&&_scroll.hasClients){final p=_scroll.position;_scroll.jumpTo((_index*60-p.viewportDimension/2+30).clamp(0.0,p.maxScrollExtent).toDouble());}
   }
   KeyEventResult _key(FocusNode n,KeyEvent e){
-    if(_editing)return KeyEventResult.ignored;
+    if(_editing||_contextOpen||ModalRoute.of(context)?.isCurrent!=true)return KeyEventResult.ignored;
     final k=e.logicalKey,ok=k==LogicalKeyboardKey.select||k==LogicalKeyboardKey.enter||k==LogicalKeyboardKey.numpadEnter||k==LogicalKeyboardKey.space;
     if(ok){if(e is KeyDownEvent){_long=false;_hold?.cancel();if(_zone==2&&!_busy&&_hits.isNotEmpty)_hold=Timer(const Duration(milliseconds:600),(){if(!mounted||_long)return;_long=true;widget.blockRelease(e.physicalKey);unawaited(_context());});}if(e is KeyRepeatEvent&&_zone==2&&!_long&&!_busy&&_hits.isNotEmpty){_hold?.cancel();_long=true;widget.blockRelease(e.physicalKey);unawaited(_context());}if(e is KeyUpEvent){_hold?.cancel();if(!_long)unawaited(_activate());}return KeyEventResult.handled;}
-    if(k==LogicalKeyboardKey.contextMenu){if(e is KeyDownEvent&&_zone==2)unawaited(_context());return KeyEventResult.handled;}
+    if(k==LogicalKeyboardKey.goBack||k==LogicalKeyboardKey.escape||k==LogicalKeyboardKey.browserBack){if(e is KeyDownEvent)_searchBackDown=true;if(e is KeyUpEvent&&_searchBackDown){_searchBackDown=false;Navigator.pop(context);}return KeyEventResult.handled;}
+    if(k==LogicalKeyboardKey.contextMenu){if(e is KeyUpEvent&&_zone==2)unawaited(_context());return KeyEventResult.handled;}
     if(k==LogicalKeyboardKey.arrowUp||k==LogicalKeyboardKey.arrowDown){if(e is! KeyUpEvent)_move(k==LogicalKeyboardKey.arrowDown?1:-1);return KeyEventResult.handled;}
     if(k==LogicalKeyboardKey.arrowLeft||k==LogicalKeyboardKey.arrowRight){if(e is KeyDownEvent&&_zone==0){setState(()=>_programmes=!_programmes);_search();}return KeyEventResult.handled;}
     return KeyEventResult.ignored;
@@ -5199,7 +5272,7 @@ class _SourceAssociationDialog extends StatefulWidget {
   final List<String> Function(String) search,members;
   final String Function(String) name,origin;
   final void Function(bool,int,bool,bool) onSave;
-  final Widget Function() preview;
+  final Widget Function(double) preview;
   final void Function(String) onTest;
   final void Function(PhysicalKeyboardKey) blockRelease;
   @override State<_SourceAssociationDialog> createState()=>_SourceAssociationDialogState();
@@ -5213,7 +5286,7 @@ class _SourceAssociationDialogState extends State<_SourceAssociationDialog> {
   final _resultScroll=ScrollController(),_sourceScroll=ScrollController(),_settingsPanelScroll=ScrollController();
   int _result=0,_source=0,_setting=0;
   bool _editing=false,_reorder=false;
-  Timer? _testHold;bool _testLong=false;
+  Timer? _testHold;bool _testLong=false,_associationBackDown=false;
   List<String> get _ids=>widget.ids;
   @override void dispose(){
     _testHold?.cancel();_query.dispose();_searchFocus.dispose();_resultsFocus.dispose();_sourcesFocus.dispose();_settingsFocus.dispose();
@@ -5266,14 +5339,15 @@ class _SourceAssociationDialogState extends State<_SourceAssociationDialog> {
       if(e is KeyUpEvent){_testHold?.cancel();if(!_testLong){if(zone==1)_selectResult(_result);else setState(()=>_reorder=!_reorder);}}
       return KeyEventResult.handled;
     }
-    if(e is KeyUpEvent)return KeyEventResult.handled;
     if(_isBack(k)){
-      if(e is KeyDownEvent){
+      if(e is KeyDownEvent)_associationBackDown=true;
+      if(e is KeyUpEvent&&_associationBackDown){_associationBackDown=false;
         if(_reorder){setState(()=>_reorder=false);}
         else{Navigator.pop(context,false);}
       }
       return KeyEventResult.handled;
     }
+    if(e is KeyUpEvent)return KeyEventResult.handled;
     if(k==LogicalKeyboardKey.arrowRight){
       if(zone==0||zone==1){_sourcesFocus.requestFocus();}
       else if(zone==2){setState(()=>_reorder=false);_settingsFocus.requestFocus();}
@@ -5352,14 +5426,19 @@ class _SourceAssociationDialogState extends State<_SourceAssociationDialog> {
             ]),
           ])),
           const SizedBox(width:10),
-          _panel('Vista previa y configuración',Column(crossAxisAlignment:CrossAxisAlignment.stretch,children:[widget.preview(),const SizedBox(height:4),Expanded(child:_zone(_settingsFocus,3,LayoutBuilder(builder:(context,box){
-            return ListView(controller:_settingsPanelScroll,itemExtent:38,children:[
-              for(int i=0;i<6;i++)_tile(height:32,focused:_settingsFocus.hasFocus&&_setting==i,action:(){_settingsFocus.requestFocus();setState(()=>_setting=i);_settingAction(i);},child:Row(children:[
-                Expanded(child:Text(settings[i],maxLines:1,overflow:TextOverflow.ellipsis,style:TextStyle(fontWeight:i==4?FontWeight.bold:FontWeight.normal))),
-                if(i<4)Text(values[i],style:const TextStyle(fontWeight:FontWeight.bold)),if(i==4)const Icon(Icons.check),if(i==5)const Icon(Icons.close),
-              ])),
+          _panel('Vista previa y configuración',LayoutBuilder(builder:(context,box){
+            final rowHeight=((box.maxHeight-62)/6).clamp(24.0,38.0).toDouble();
+            final videoHeight=(box.maxHeight-6*rowHeight-22).clamp(0.0,box.maxWidth*9/16).toDouble();
+            return Column(crossAxisAlignment:CrossAxisAlignment.stretch,children:[
+              widget.preview(videoHeight),const SizedBox(height:4),
+              Expanded(child:_zone(_settingsFocus,3,ListView(controller:_settingsPanelScroll,itemExtent:rowHeight,padding:EdgeInsets.zero,physics:const ClampingScrollPhysics(),children:[
+                for(int i=0;i<6;i++)_tile(height:rowHeight-6,focused:_settingsFocus.hasFocus&&_setting==i,action:(){_settingsFocus.requestFocus();setState(()=>_setting=i);_settingAction(i);},child:Row(children:[
+                  Expanded(child:Text(settings[i],maxLines:1,overflow:TextOverflow.ellipsis,style:TextStyle(fontWeight:i==4?FontWeight.bold:FontWeight.normal))),
+                  if(i<4)Text(values[i],style:const TextStyle(fontWeight:FontWeight.bold)),if(i==4)const Icon(Icons.check),if(i==5)const Icon(Icons.close),
+                ])),
+              ]))),
             ]);
-          })))])),
+          })),
         ])),const SizedBox(height:8),
         const Text('← → Cambiar panel    ↑ ↓ Navegar    OK Seleccionar    OK largo Probar    MENÚ Quitar    ATRÁS Cancelar',textAlign:TextAlign.center,style:TextStyle(fontSize:11,color:Colors.white70)),
       ]))));
