@@ -230,10 +230,6 @@ class ExoPlayerCore(private val activity: Activity) :
   private var hadSelectedTextTrack: Boolean = false
   private var httpDataSourceFactory: HttpDataSource.Factory? = null
   private var dataSourceFactory: DefaultDataSource.Factory? = null
-  private var alternateHttpFactory: HttpDataSource.Factory? = null
-  private var alternateDataSourceFactory: DefaultDataSource.Factory? = null
-  private var alternateMediaSourceFactory: DefaultMediaSourceFactory? = null
-  private var usingAlternateHttp = false
   private var trackSelector: DefaultTrackSelector? = null
   private var tunnelingUserEnabled: Boolean = true
   private var tunnelingDisabledForAudioCodec: Boolean = false
@@ -793,16 +789,6 @@ class ExoPlayerCore(private val activity: Activity) :
       val mediaSourceFactory = DefaultMediaSourceFactory(dataSourceFactory!!, wrappedExtractorsFactory)
         .setSubtitleParserFactory(subtitleParserFactory)
       playbackMediaSourceFactory = mediaSourceFactory
-      if (cronetEngine != null) {
-        val alternate = DefaultHttpDataSource.Factory()
-          .setConnectTimeoutMs(15_000)
-          .setReadTimeoutMs(10_000)
-        alternateHttpFactory = alternate
-        val alternateData = DefaultDataSource.Factory(activity, alternate)
-        alternateDataSourceFactory = alternateData
-        alternateMediaSourceFactory = DefaultMediaSourceFactory(alternateData, wrappedExtractorsFactory)
-          .setSubtitleParserFactory(subtitleParserFactory)
-      }
 
       // Wrap text renderers with subtitle delay support
       val wrappedRenderersFactory = RenderersFactory { eventHandler, videoListener, audioListener, textOutput, metadataOutput ->
@@ -1319,8 +1305,6 @@ class ExoPlayerCore(private val activity: Activity) :
     cancelResumeStallWatchdog()
     cancelBufferingStallWatchdog()
     emitSeekable(false, force = true)
-
-    if (retryDashHttpTransport(causeChain)) return
 
     // If native DV7 failed, retry with conversion before falling to MPV
     if (error.errorCode in 4001..4005 && retryWithDvConversion("decoder error ${error.errorCode}")) return
@@ -2797,33 +2781,11 @@ class ExoPlayerCore(private val activity: Activity) :
     return mediaItemBuilder.build()
   }
 
-  private fun retryDashHttpTransport(causeChain: String): Boolean {
-    if (!currentDashManifest || usingAlternateHttp || alternateMediaSourceFactory == null) return false
-    if (!causeChain.contains("ERR_CERT_COMMON_NAME_INVALID", ignoreCase = true)) return false
-    val player = exoPlayer ?: return false
-    val uri = currentMediaUri ?: return false
-    val position = effectivePosition
-    val autoplay = player.playWhenReady
-    usingAlternateHttp = true
-    alternateHttpFactory?.setDefaultRequestProperties(currentHeaders ?: emptyMap())
-    emitLog("info", "http-transport", "DASH: Cronet certificate hostname mismatch; retrying once with DefaultHttp (TLS verification enabled)")
-    return try {
-      setCurrentMediaSource(player, uri, position)
-      player.prepare()
-      player.playWhenReady = autoplay
-      armBufferingStallWatchdog()
-      true
-    } catch (e: Exception) {
-      emitLog("warn", "http-transport", "DefaultHttp retry setup failed: ${e.javaClass.simpleName}")
-      false
-    }
-  }
-
   private fun buildPlaybackMediaSource(uri: String): MediaSource? {
-    val factory = (if (usingAlternateHttp) alternateMediaSourceFactory else playbackMediaSourceFactory) ?: return null
+    val factory = playbackMediaSourceFactory ?: return null
     val localLicense = currentClearKeyLicense
     val primarySource = if (localLicense != null && currentDashManifest) {
-      val sourceFactory = (if (usingAlternateHttp) alternateDataSourceFactory else dataSourceFactory) ?: return null
+      val sourceFactory = dataSourceFactory ?: return null
       val manager = DefaultDrmSessionManager.Builder()
         .setUuidAndExoMediaDrmProvider(C.CLEARKEY_UUID, FrameworkMediaDrm.DEFAULT_PROVIDER)
         .build(LocalMediaDrmCallback(localLicense.toByteArray(Charsets.UTF_8)))
@@ -3521,7 +3483,6 @@ class ExoPlayerCore(private val activity: Activity) :
     currentHeaders = headers
     currentMediaIsLive = isLive
     currentDashManifest = dashManifest
-    usingAlternateHttp = false
     currentClearKeyLicense = clearKeyLicense
     currentClearKeyLicenseUrl = clearKeyLicenseUrl
     resetPlaybackProgress(startPositionMs)
@@ -4478,10 +4439,6 @@ class ExoPlayerCore(private val activity: Activity) :
     httpDataSourceFactory = null
     dataSourceFactory = null
     playbackMediaSourceFactory = null
-    alternateHttpFactory = null
-    alternateDataSourceFactory = null
-    alternateMediaSourceFactory = null
-    usingAlternateHttp = false
     assHandler?.release()
     assHandler = null
 
