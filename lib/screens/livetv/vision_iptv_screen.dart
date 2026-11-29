@@ -3270,10 +3270,12 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
         TextButton.icon(style: _iptvDialogButtonStyle, icon: const Icon(Icons.calendar_today, size: 19), label: const Text('Asignar EPG'), onPressed: () => Navigator.pop(ctx, 'epg')),
         TextButton.icon(style: _iptvDialogButtonStyle, icon: const Icon(Icons.star_border, size: 19), label: Text(widget.isFavorite(c) ? 'Quitar de favoritos' : 'Añadir a favoritos'), onPressed: () => Navigator.pop(ctx, 'favorite')),
         TextButton.icon(style: _iptvDialogButtonStyle, icon: const Icon(Icons.visibility_off, size: 19), label: const Text('Ocultar canal'), onPressed: () => Navigator.pop(ctx, 'hide')),
+        TextButton.icon(style: _iptvDialogButtonStyle, icon: const Icon(Icons.link, size: 19), label: const Text('Gestionar fuentes alternativas'), onPressed: () => Navigator.pop(ctx, 'sources')),
         TextButton.icon(style: _iptvDialogButtonStyle, icon: const Icon(Icons.info_outline, size: 19), label: const Text('Información técnica'), onPressed: () => Navigator.pop(ctx, 'technical')),
       ])),
     ));
     if (!mounted) return;
+    if (action == 'sources') await _manageSources(c);
     if (action == 'favorite') await _toggleGuideFavorite(c);
     if (action == 'hide') await _hideFromGuide(c.source,c.favoriteId,group:false);
     if (action == 'rename' || action == 'move' || action == 'logo') {
@@ -3304,10 +3306,14 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
       title: Text(_name(selected)), actions: [
         TextButton(autofocus: true, onPressed: () => Navigator.pop(ctx, 'favorite'), child: Text(widget.isFavorite(selected) ? 'Quitar de favoritos' : 'Añadir a favoritos')),
         TextButton(onPressed: () => Navigator.pop(ctx, 'technical'), child: const Text('Información técnica')),
+        TextButton(onPressed:()=>Navigator.pop(ctx,'sources'),child:const Text('Gestionar fuentes alternativas')),
+        if(_availableSources(_channel).length>1)TextButton(onPressed:()=>Navigator.pop(ctx,'source'),child:const Text('Cambiar fuente')),
         TextButton(onPressed: () => Navigator.pop(ctx, 'exit'), child: const Text('Salir de IPTV')),
         TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cerrar')),
       ]));
     if (!mounted) return;
+    if(action=='sources')await _manageSources(selected);
+    if(action=='source')await _choosePlaybackSource();
     if (action == 'exit') { await _exitIptv(); return; }
     if (action == 'favorite') { await widget.onFavorite(selected); if (mounted) setState(() {}); }
     if (action == 'technical' && mounted) { await _readStats(); if (mounted) { setState(() { _technicalVisible = true; _showName = true; }); _hideLater(); } }
@@ -3315,6 +3321,158 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
   }
   final _channelScroll = ScrollController();
   _Channel get _channel => widget.channels[_channelIndex];
+
+  // Logical channel identity remains independent of the selected stream.
+  List<List<String>> get _sourceAssociations {
+    final raw=widget.custom['sourceAssociations'];
+    if(raw is! List)return [];
+    final used=<String>{};
+    return [for(final group in raw.whereType<List>()) [for(final id in group.whereType<String>()) if(used.add(id))id]].where((g)=>g.length>1).toList();
+  }
+  List<String> _associatedIds(String id) => _sourceAssociations.firstWhere((g)=>g.contains(id),orElse:()=>[id]);
+  bool get _failoverEnabled=>widget.custom['failoverEnabled']!=false;
+  int get _failoverSeconds {final value=widget.custom['failoverSeconds'];return value is int&&[3,5,10,15].contains(value)?value:10;}
+  bool get _failoverNotice=>widget.custom['failoverNotice']!=false;
+  bool get _preferLastSource=>widget.custom['preferLastSource']==true;
+  _Channel? _sourceOverride;
+  String? _sourceSessionId;
+  final Set<String> _attemptedSources={};
+  Timer? _sourceDeadline, _sourceRetry;
+  StreamSubscription<bool>? _sourceBuffering;
+  bool _sourceFailurePending=false, _sourceOpening=false;
+  int _sourceGeneration=0;
+  String _sourceNotice='';
+  Timer? _sourceNoticeTimer;
+  _Channel get _playingSource=>_sourceOverride??_channel;
+  void _resetSourceSession(){
+    _sourceGeneration++;_sourceDeadline?.cancel();_sourceRetry?.cancel();
+    _sourceFailurePending=false;_sourceOpening=false;_sourceOverride=null;
+    _sourceSessionId=_channel.favoriteId;_attemptedSources.clear();
+    _sourceNoticeTimer?.cancel();_sourceNotice='';
+  }
+  List<_Channel> _availableSources(_Channel c){
+    final ids=_associatedIds(c.favoriteId);
+    final byId={for(final item in widget.channels)item.favoriteId:item};
+    return [for(final id in ids)if(byId.containsKey(id))byId[id]!];
+  }
+  void _announceSource(_Channel source){
+    if(!_failoverNotice||!mounted)return;
+    _sourceNoticeTimer?.cancel();
+    setState(()=>_sourceNotice='Fuente: ${_name(source)} · ${source.sourceName}');
+    _sourceNoticeTimer=Timer(const Duration(seconds:4),(){if(mounted)setState(()=>_sourceNotice='');});
+  }
+  void _armSourceDeadline(){
+    _sourceDeadline?.cancel();
+    if(!_failoverEnabled||_associatedIds(_channel.favoriteId).length<2)return;
+    final gen=_sourceGeneration;
+    _sourceDeadline=Timer(Duration(seconds:_failoverSeconds),(){if(mounted&&gen==_sourceGeneration)_sourceFailure();});
+  }
+  void _sourceFailure(){
+    if(!mounted||_exiting||_closing!=null)return;
+    _sourceDeadline?.cancel();
+    if(!_failoverEnabled||_associatedIds(_channel.favoriteId).length<2){
+      setState(()=>_failed=true);_beginCatalog();return;
+    }
+    _sourceFailurePending=true;_beginCatalog();
+    _sourceRetry?.cancel();
+    final gen=_sourceGeneration;
+    _sourceRetry=Timer(const Duration(milliseconds:150),(){if(mounted&&gen==_sourceGeneration)unawaited(_tryNextSource());});
+  }
+  Future<void> _tryNextSource() async {
+    if(!mounted||_exiting||_closing!=null||!_sourceFailurePending)return;
+    if(_switching||_sourceOpening||_preparingCatalog){
+      final gen=_sourceGeneration;
+      _sourceRetry=Timer(const Duration(milliseconds:250),(){if(mounted&&gen==_sourceGeneration)unawaited(_tryNextSource());});return;
+    }
+    _sourceFailurePending=false;
+    _attemptedSources.add(_playingSource.favoriteId);
+    final candidates=_availableSources(_channel).where((c)=>!_attemptedSources.contains(c.favoriteId)).toList();
+    final last=widget.custom['lastWorkingSources'];
+    if(_preferLastSource&&last is Map){
+      final i=candidates.indexWhere((c)=>c.favoriteId==last[_channel.favoriteId]);
+      if(i>0)candidates.insert(0,candidates.removeAt(i));
+    }
+    if(candidates.isEmpty){setState(()=>_failed=true);return;}
+    await _selectPlaybackSource(candidates.first);
+  }
+  Future<void> _selectPlaybackSource(_Channel source,{bool manual=false}) async {
+    if(!mounted||_exiting||_closing!=null||_switching||_sourceOpening)return;
+    _sourceGeneration++;_sourceDeadline?.cancel();_sourceRetry?.cancel();_sourceFailurePending=false;
+    if(manual)_attemptedSources.clear();
+    _attemptedSources.add(source.favoriteId);
+    _sourceSessionId=_channel.favoriteId;
+    final old=_player;
+    setState((){_switching=true;_sourceOverride=source;_ready=false;_failed=false;_technical='';_compactTechnical='';_statsAttempts=0;});
+    _statsRetry?.cancel();_afrGeneration++;
+    _announceSource(source);
+    try {
+      await _errors?.cancel();await _frames?.cancel();await _sourceBuffering?.cancel();
+      _errors=null;_frames=null;_sourceBuffering=null;_player=null;
+      if(old!=null){if(widget.afr){try{await old.clearVideoFrameRate();}catch(_){}}try{await old.dispose();}catch(_){}}
+      if(!mounted||_closing!=null)return;
+      _startup..reset()..start();
+      await _start();
+    } finally {_switching=false;}
+  }
+  void _rememberWorkingSource(){
+    if(!_preferLastSource||_associatedIds(_channel.favoriteId).length<2)return;
+    final raw=widget.custom['lastWorkingSources'];
+    final values=raw is Map?Map<String,dynamic>.from(raw):<String,dynamic>{};
+    values[_channel.favoriteId]=_playingSource.favoriteId;
+    widget.custom['lastWorkingSources']=values;unawaited(_saveCustom());
+  }
+
+  Future<void> _manageSources(_Channel channel) async {
+    final ids=List<String>.of(_associatedIds(channel.favoriteId));
+    final catalog={for(final c in widget.channels)c.favoriteId:c};
+    String query=_name(channel);
+    bool enabled=_failoverEnabled, notice=_failoverNotice, prefer=_preferLastSource;
+    int seconds=_failoverSeconds;
+    final saved=await _consultationDialog<bool>(builder:(ctx)=>StatefulBuilder(builder:(ctx,update){
+      final q=query.trim().toLowerCase();
+      final candidates=catalog.values.where((c)=>!ids.contains(c.favoriteId)&&
+        ('${_name(c)} ${c.group} ${c.sourceName}').toLowerCase().contains(q)).take(80).toList();
+      String label(String id)=>catalog[id]==null?'Fuente no disponible':_name(catalog[id]!);
+      String subtitle(String id)=>catalog[id]==null?'Lista o grupo no disponible':'${catalog[id]!.sourceName} · ${catalog[id]!.group}';
+      return AlertDialog(backgroundColor:const Color(0xFF1B202A),title:Text('Fuentes alternativas · ${_name(channel)}'),
+        content:SizedBox(width:650,height:390,child:Column(crossAxisAlignment:CrossAxisAlignment.stretch,children:[
+          const Text('Orden de prioridad · Los canales conservan sus grupos'),
+          Expanded(child:ListView.builder(itemCount:ids.length,itemBuilder:(_,i)=>Row(children:[
+            Text('${i+1}. '),Expanded(child:ListTile(dense:true,title:Text(label(ids[i]),maxLines:1,overflow:TextOverflow.ellipsis),subtitle:Text(subtitle(ids[i]),maxLines:1,overflow:TextOverflow.ellipsis))),
+            IconButton(tooltip:'Subir prioridad',onPressed:i==0?null:()=>update(()=>ids.insert(i-1,ids.removeAt(i))),icon:const Icon(Icons.arrow_upward)),
+            IconButton(tooltip:'Bajar prioridad',onPressed:i==ids.length-1?null:()=>update(()=>ids.insert(i+1,ids.removeAt(i))),icon:const Icon(Icons.arrow_downward)),
+            IconButton(tooltip:'Quitar asociación',onPressed:ids[i]==channel.favoriteId?null:()=>update(()=>ids.removeAt(i)),icon:const Icon(Icons.remove_circle_outline)),
+          ]))),
+          TextFormField(initialValue:query,decoration:const InputDecoration(labelText:'Buscar canal, grupo o lista'),onChanged:(v)=>update(()=>query=v)),
+          Expanded(child:ListView.builder(itemCount:candidates.length,itemBuilder:(_,i){final c=candidates[i];return TextButton(onPressed:()=>update((){for(final id in _associatedIds(c.favoriteId)){if(!ids.contains(id))ids.add(id);}}),child:Align(alignment:Alignment.centerLeft,child:Text('${_name(c)} · ${c.sourceName} / ${c.group}',maxLines:1,overflow:TextOverflow.ellipsis)));})),
+          Wrap(spacing:8,children:[
+            TextButton(onPressed:()=>update(()=>enabled=!enabled),child:Text('Automático: ${enabled?'Sí':'No'}')),
+            TextButton(onPressed:()=>update(()=>seconds=[3,5,10,15][([3,5,10,15].indexOf(seconds)+1)%4]),child:Text('Espera: ${seconds}s')),
+            TextButton(onPressed:()=>update(()=>prefer=!prefer),child:Text('Última válida: ${prefer?'Sí':'No'}')),
+            TextButton(onPressed:()=>update(()=>notice=!notice),child:Text('Aviso: ${notice?'Sí':'No'}')),
+          ])
+        ])),actions:[
+          TextButton(autofocus:true,onPressed:()=>Navigator.pop(ctx,false),child:const Text('Cancelar')),
+          TextButton(onPressed:()=>Navigator.pop(ctx,true),child:const Text('Guardar asociación')),
+        ]);
+    }));
+    if(saved!=true||!mounted)return;
+    final affected=ids.toSet()..add(channel.favoriteId);
+    final groups=<List<String>>[];
+    for(final group in _sourceAssociations){
+      final remaining=group.where((id)=>!affected.contains(id)).toList();
+      if(remaining.length>1)groups.add(remaining);
+    }
+    if(ids.length>1)groups.add(ids);
+    setState((){widget.custom['sourceAssociations']=groups;widget.custom['failoverEnabled']=enabled;widget.custom['failoverSeconds']=seconds;widget.custom['preferLastSource']=prefer;widget.custom['failoverNotice']=notice;});
+    await _saveCustom();
+  }
+  Future<void> _choosePlaybackSource() async {
+    final sources=_availableSources(_channel);
+    if(sources.length<2)return;
+    final chosen=await _consultationDialog<_Channel>(builder:(ctx)=>AlertDialog(title:Text('Cambiar fuente · ${_name(_channel)}'),content:SizedBox(width:500,height:280,child:ListView.builder(itemCount:sources.length,itemBuilder:(_,i){final c=sources[i];return TextButton(autofocus:c.favoriteId==_playingSource.favoriteId,onPressed:()=>Navigator.pop(ctx,c),child:Text('${i+1}. ${_name(c)} · ${c.sourceName} / ${c.group}${c.favoriteId==_playingSource.favoriteId?' (Actual)':''}'));})),actions:[TextButton(onPressed:()=>Navigator.pop(ctx),child:const Text('Cancelar'))]));
+    if(chosen!=null&&mounted&&(chosen.favoriteId!=_playingSource.favoriteId||_failed))await _selectPlaybackSource(chosen,manual:true);
+  }
 
   @override
   void initState() {
@@ -3349,6 +3507,7 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
   Future<void> _start() async {
     try {
       if (!mounted || _closing != null) return;
+      if(_sourceSessionId!=_channel.favoriteId)_resetSourceSession();
       _startup.start();
       unawaited(_wakelock.setEnabled(true));
       await PlaybackCoordinator.instance.claimVideo();
@@ -3357,15 +3516,18 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
       final player = Player(useExoPlayer: widget.useExoPlayer, hardwareDecoding: true);
       _player = player;
       _errors = player.streams.error.listen((_) {
-        if (mounted) { setState(() => _failed = true); _beginCatalog(); }
+        if (mounted&&identical(player,_player)) _sourceFailure();
       });
+      _sourceBuffering=player.streams.buffering.listen((buffering){if(!mounted||!identical(player,_player)||_switching||!_ready)return;if(buffering){_armSourceDeadline();}else{_sourceDeadline?.cancel();}});
       _frames = player.streams.playbackRestart.listen((_) {
         if (mounted) {
           if (!_ready) {
             debugPrint('[VisionIPTV] playback restart: ${_startup.elapsedMilliseconds} ms');
           }
           final firstFrame = !_ready;
+          _sourceDeadline?.cancel();_sourceRetry?.cancel();_sourceFailurePending=false;
           setState(() { _ready = true; _failed = false; });
+          if(firstFrame)_rememberWorkingSource();
           if (firstFrame) { _autoFirstReady ??= DateTime.now(); _lastInteraction = DateTime.now(); _beginCatalog(); unawaited(widget.onTuned(_channel)); if (widget.afr) unawaited(_matchIptvRate(player, _afrGeneration)); }
           _scheduleResize();
           unawaited(_readStats());
@@ -3404,7 +3566,7 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
       _beginCatalog();
       debugPrint('[VisionDRM] playback preparation failed: ${error.runtimeType}');
       unawaited(_wakelock.setEnabled(false));
-      if (mounted) setState(() => _failed = true);
+      if (mounted) _sourceFailure();
     } finally {
       _switching = false;
     }
@@ -3413,7 +3575,9 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
   Future<void> _openChannel(Player player) async {
       _afrGeneration++;
       debugPrint('[VisionIPTV] opening: ${_startup.elapsedMilliseconds} ms');
-      await _openVisionIptvMedia(player, _channel, widget.useExoPlayer, widget.forceHls);
+      _attemptedSources.add(_playingSource.favoriteId);
+      _sourceOpening=true;_armSourceDeadline();
+      try{await _openVisionIptvMedia(player, _playingSource, widget.useExoPlayer, widget.forceHls);}finally{_sourceOpening=false;}
       debugPrint('[VisionIPTV] open returned: ${_startup.elapsedMilliseconds} ms');
       if (mounted) { _scheduleResize(); if (!_preview && _ready) unawaited(widget.onFullscreen(_channel)); _hideLater(); }
   }
@@ -3461,13 +3625,14 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
       _technical = ''; _compactTechnical='';
       _technicalVisible = false;
     });
+    _resetSourceSession();
     _scheduleGuidePage();
     _afrGeneration++;
     _startup..reset()..start();
     try {
       if(recreate){
-        await _errors?.cancel(); await _frames?.cancel();
-        _errors=null;_frames=null;
+        await _errors?.cancel(); await _frames?.cancel(); await _sourceBuffering?.cancel();
+        _errors=null;_frames=null;_sourceBuffering=null;
         _player=null;
         if(player!=null){if(widget.afr){try{await player.clearVideoFrameRate();}catch(_){}}try{await player.dispose();}catch(_){}}
         if(!mounted||_closing!=null)return;
@@ -3479,7 +3644,7 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
       await _openChannel(player!);
     } catch (error) {
       debugPrint('[VisionIPTV] channel switch failed: ${error.runtimeType}');
-      if (mounted && _closing == null) setState(() => _failed = true);
+      if (mounted && _closing == null) _sourceFailure();
     } finally {
       _switching = false;
     }
@@ -3564,6 +3729,7 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
 
   Future<void> _close() => _closing ??= _release();
   Future<void> _release() async {
+    _sourceGeneration++;_sourceDeadline?.cancel();_sourceRetry?.cancel();_sourceNoticeTimer?.cancel();await _sourceBuffering?.cancel();
     unawaited(_wakelock.setEnabled(false));
     await _errors?.cancel();
     await _frames?.cancel();
@@ -4318,6 +4484,7 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
           top: _verticalGuide ? verticalVideo.top + verticalVideo.height/2-14 : _preview ? 70 : 0, right: _smallVideo ? null : 0,
           left: _verticalGuide ? verticalVideo.left + verticalVideo.width/2-14 : _preview ? 140 : 0, bottom: _smallVideo ? null : 0,
           child: const Center(child: CircularProgressIndicator())),
+        if(_sourceNotice.isNotEmpty&&!_settingsOpen)Positioned(top:24,right:24,child:Material(color:const Color(0xDD10151D),borderRadius:BorderRadius.circular(8),child:Padding(padding:const EdgeInsets.all(12),child:Text(_sourceNotice,style:const TextStyle(color:Colors.white))))),
         if (_failed && (_showGuidePreview || !_smallVideo)) Positioned(top: _verticalGuide ? verticalVideo.top + 12 : _preview ? 70 : 0, right: _verticalGuide ? 20 : _preview ? null : 0,
           left: _verticalGuide ? verticalVideo.left : _preview ? 20 : 0, bottom: _smallVideo ? null : 0,
           child: const Center(child: Text('No se pudo reproducir el canal.'))),
