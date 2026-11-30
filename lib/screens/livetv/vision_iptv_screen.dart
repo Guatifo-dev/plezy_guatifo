@@ -2005,7 +2005,7 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
   }
 
   void _checkConsultationIdle() {
-    if(_editingChannelOrder||_editingGroupOrder||_checkingReminders)return;
+    if(_editingChannelOrder||_editingGroupOrder||_checkingReminders||_reminderAlertId!=null)return;
     if (!mounted || _exiting || _idleClosing) return;
     final route = _consultationRoute;
     if (_settingsOpen || _applyingLists || (_dialogBusy && route == null)) {
@@ -3763,7 +3763,7 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
     }
     final prefs=await SharedPreferences.getInstance();
     if(!mounted||!p.start.isAfter(DateTime.now()))return;
-    setState(()=>_reminders[id]={'channel':c.favoriteId,'name':_name(c),'title':p.title,'start':p.start.millisecondsSinceEpoch,'stop':p.stop.millisecondsSinceEpoch,'minutes':prefs.getInt('vision_iptv_reminder_minutes')??5,'auto':prefs.getBool('vision_iptv_reminder_auto')??false,'notified':false});
+    setState(()=>_reminders[id]={'channel':c.favoriteId,'name':_name(c),'title':p.title,'poster':p.poster,'description':p.displayDescription,'logo':_logo(c),'start':p.start.millisecondsSinceEpoch,'stop':p.stop.millisecondsSinceEpoch,'minutes':prefs.getInt('vision_iptv_reminder_minutes')??5,'auto':prefs.getBool('vision_iptv_reminder_auto')??false,'notified':false});
     await _saveReminders();
   }
   Future<void> _setReminderDefaults({int? minutes,bool? automatic}) async {
@@ -3810,31 +3810,80 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
       if(confirm==1){setState(()=>_reminders.remove(selected.key));await _saveReminders();}
     }
   }
+  String? _reminderAlertId;
+  ModalRoute<dynamic>? _reminderAlertRoute;
+
+  Future<void> _showReminderAlert(String id,Map r) async {
+    if(!mounted||_reminderAlertId!=null)return;
+    _reminderAlertId=id;
+    final start=r['start'] as int;
+    try {
+      final index=_channelIndices[r['channel']];
+      final channel=index==null?null:widget.channels[index];
+      _Programme? programme;
+      if(channel!=null){
+        for(final p in _guide[widget.epgId(channel)]??const <_Programme>[]){
+          if(p.start.millisecondsSinceEpoch==start){programme=p;break;}
+        }
+      }
+      final choice=await showDialog<int>(context:context,barrierDismissible:false,barrierColor:Colors.black54,builder:(ctx){
+        _reminderAlertRoute=ModalRoute.of(ctx);
+        return _VisionReminderMenu(title:epgPlainText(r['title'] as String),
+          subtitle:'${r['name']} · ${_dateLabel(DateTime.fromMillisecondsSinceEpoch(start))} · ${_clock(DateTime.fromMillisecondsSinceEpoch(start))}',
+          programmeAlert:true,poster:programme?.poster??(r['poster'] as String? ?? ''),
+          description:programme?.displayDescription??(r['description'] as String? ?? ''),
+          logo:channel==null?(r['logo'] as String? ?? ''):_logo(channel),automatic:r['auto']==true,
+          rows:const [(0,'Cerrar aviso','',Icons.check),(1,'Cambiar al comenzar','',Icons.swap_horiz),(2,'Cancelar recordatorio','',Icons.notifications_off)]);
+      });
+      if(!mounted||!identical(_reminders[id],r))return;
+      if(choice==1){r['auto']=true;}else if(choice==2||r['auto']!=true){setState(()=>_reminders.remove(id));}
+      await _saveReminders();
+    } finally {
+      _reminderAlertRoute=null;_reminderAlertId=null;_lastInteraction=DateTime.now();
+      if(mounted&&!_exiting&&_closing==null)_playerFocus.requestFocus();
+    }
+  }
+
   Future<void> _checkReminders() async {
-    if(!mounted||widget.settingsOnly||_checkingReminders||_dialogBusy||_switching||_settingsOpen||_preparingCatalog)return;
+    if(!mounted||widget.settingsOnly||_checkingReminders||_dialogBusy||_switching||_settingsOpen||_preparingCatalog||_exiting||_closing!=null)return;
     _checkingReminders=true;
     try {
       final now=DateTime.now().millisecondsSinceEpoch;
       for(final entry in _reminders.entries.toList()){
+        if(!mounted)return;
         final r=entry.value as Map;
         final start=r['start'] as int, stop=r['stop'] as int;
-        if(now>=stop){setState(()=>_reminders.remove(entry.key));await _saveReminders();continue;}
+        if(now>=stop){
+          if(_reminderAlertId==entry.key)continue;
+          setState(()=>_reminders.remove(entry.key));await _saveReminders();continue;
+        }
         if(now>=start&&r['auto']==true){
+          if(_reminderAlertId!=null&&_reminderAlertId!=entry.key)continue;
+          final route=_reminderAlertRoute;
+          if(_reminderAlertId==entry.key&&(route==null||!route.isCurrent))continue;
+          if(_reminderAlertId==null&&ModalRoute.of(context)?.isCurrent!=true)continue;
           final index=_channelIndices[r['channel']];
-          setState(()=>_reminders.remove(entry.key));await _saveReminders();
-          if(mounted&&index!=null){if(!_tuned){setState((){_channelIndex=index;_highlightIndex=index;_tuned=true;});await _start();}else{await _switchChannel(index);}if(mounted){_finishPreview(false);}}
+          if(index==null)continue;
+          setState(()=>_reminders.remove(entry.key));
+          if(route!=null&&route.isCurrent)route.navigator?.pop(3);
+          await _saveReminders();
+          if(!mounted)return;
+          if(!_tuned){
+            setState((){_channelIndex=index;_highlightIndex=index;_tuned=true;});
+            await _start();
+          }else{await _switchChannel(index);}
+          if(mounted){if(_verticalGuide)_closeVerticalGuide();_finishPreview(false);}
+          _lastInteraction=DateTime.now();
           break;
         }
-        if(r['notified']!=true&&now>=start-(r['minutes'] as int)*60000){
+        if(_reminderAlertId==null&&ModalRoute.of(context)?.isCurrent==true&&r['notified']!=true&&now>=start-(r['minutes'] as int)*60000){
           r['notified']=true;await _saveReminders();
           if(!mounted)return;
-          final choice=await _consultationDialog<int>(builder:(_)=>_VisionReminderMenu(title:epgPlainText(r['title'] as String),subtitle:'${r['name']} · ${_clock(DateTime.fromMillisecondsSinceEpoch(start))}',rows:const [(0,'Cerrar aviso','',Icons.check),(1,'Cambiar al comenzar','',Icons.swap_horiz),(2,'Cancelar recordatorio','',Icons.notifications_off)]));
-          if(!mounted)return;
-          if(choice==1){r['auto']=true;}else if(choice==2||r['auto']!=true){setState(()=>_reminders.remove(entry.key));}
-          await _saveReminders();break;
+          unawaited(_showReminderAlert(entry.key,r));
+          break;
         }
       }
-    }finally{_checkingReminders=false;_lastInteraction=DateTime.now();}
+    }finally{_checkingReminders=false;}
   }
   Future<void> _programmeContext({bool direct = false}) async {
     final synopsis = direct && _verticalGuide && _verticalColumn == 2;
@@ -6115,8 +6164,9 @@ class _ChannelOrderDialogState extends State<_ChannelOrderDialog> {
       ]))));
 }
 class _VisionReminderMenu extends StatefulWidget {
-  const _VisionReminderMenu({required this.title,required this.rows,this.subtitle=''});
-  final String title,subtitle;
+  const _VisionReminderMenu({required this.title,required this.rows,this.subtitle='',this.programmeAlert=false,this.poster='',this.logo='',this.description='',this.automatic=false});
+  final String title,subtitle,poster,logo,description;
+  final bool programmeAlert,automatic;
   final List<(int,String,String,IconData)> rows;
   @override State<_VisionReminderMenu> createState()=>_VisionReminderMenuState();
 }
@@ -6144,9 +6194,33 @@ class _VisionReminderMenuState extends State<_VisionReminderMenu>{
         if(k==LogicalKeyboardKey.goBack||k==LogicalKeyboardKey.escape||k==LogicalKeyboardKey.browserBack){Navigator.pop(context);return KeyEventResult.handled;}
       }
       return KeyEventResult.ignored;
-    },child:ConstrainedBox(constraints:const BoxConstraints(maxWidth:570,maxHeight:440),child:Padding(padding:const EdgeInsets.all(16),child:Column(mainAxisSize:MainAxisSize.min,crossAxisAlignment:CrossAxisAlignment.stretch,children:[
-      Text(widget.title,maxLines:2,overflow:TextOverflow.ellipsis,style:const TextStyle(color:Colors.white,fontSize:20,fontWeight:FontWeight.bold)),
-      if(widget.subtitle.isNotEmpty)Text(widget.subtitle,style:const TextStyle(color:Colors.white70,fontSize:13)),
+    },child:ConstrainedBox(constraints:const BoxConstraints(maxWidth:widget.programmeAlert?790:570,maxHeight:widget.programmeAlert?540:440),child:Padding(padding:const EdgeInsets.all(16),child:Column(mainAxisSize:MainAxisSize.min,crossAxisAlignment:CrossAxisAlignment.stretch,children:[
+      if(widget.programmeAlert)...[
+        const Row(children:[Icon(Icons.notifications_active,color:Color(0xFF90CAF9),size:22),SizedBox(width:8),Text('Recordatorio de programa',style:TextStyle(color:Color(0xFF90CAF9),fontSize:15,fontWeight:FontWeight.w600))]),
+        const SizedBox(height:12),
+        Row(crossAxisAlignment:CrossAxisAlignment.start,children:[
+          if(widget.poster.startsWith('http'))...[
+            SizedBox(width:108,height:158,child:ClipRRect(borderRadius:BorderRadius.circular(8),child:Image.network(widget.poster,fit:BoxFit.cover,cacheHeight:360,errorBuilder:(_,__,___)=>const Icon(Icons.image_not_supported_outlined,color:Colors.white38)))),
+            const SizedBox(width:16),
+          ],
+          Expanded(child:Column(crossAxisAlignment:CrossAxisAlignment.start,mainAxisSize:MainAxisSize.min,children:[
+            Text(widget.title,maxLines:2,overflow:TextOverflow.ellipsis,style:const TextStyle(color:Colors.white,fontSize:23,fontWeight:FontWeight.bold)),
+            const SizedBox(height:6),
+            Text(widget.subtitle,maxLines:2,overflow:TextOverflow.ellipsis,style:const TextStyle(color:Color(0xFF90CAF9),fontSize:14)),
+            if(widget.description.isNotEmpty)...[
+              const SizedBox(height:8),
+              EpgColorText(widget.description,maxLines:4,overflow:TextOverflow.ellipsis,style:const TextStyle(color:Colors.white70,fontSize:14,height:1.25)),
+            ],
+            if(widget.automatic)const Padding(padding:EdgeInsets.only(top:6),child:Text('Cambio automático al comenzar',style:TextStyle(color:Color(0xFF90CAF9),fontSize:12))),
+          ])),
+          const SizedBox(width:12),
+          SizedBox(width:65,height:44,child:widget.logo.startsWith('http')?Image.network(widget.logo,fit:BoxFit.contain,cacheWidth:180,errorBuilder:(_,__,___)=>const Icon(Icons.tv,color:Colors.white54)):const Icon(Icons.tv,color:Colors.white54)),
+        ]),
+        const SizedBox(height:8),const Divider(color:Colors.white24),
+      ]else...[
+        Text(widget.title,maxLines:2,overflow:TextOverflow.ellipsis,style:const TextStyle(color:Colors.white,fontSize:20,fontWeight:FontWeight.bold)),
+        if(widget.subtitle.isNotEmpty)Text(widget.subtitle,style:const TextStyle(color:Colors.white70,fontSize:13)),
+      ],
       const SizedBox(height:12),
       Flexible(child:ListView.builder(shrinkWrap:true,controller:_scroll,itemExtent:58,itemCount:widget.rows.length,itemBuilder:(_,i){
         final row=widget.rows[i],focused=i==_index,fg=focused?Colors.black:Colors.white;
