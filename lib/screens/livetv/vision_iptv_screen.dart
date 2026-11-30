@@ -6194,7 +6194,7 @@ class _VisionReminderMenuState extends State<_VisionReminderMenu>{
         if(k==LogicalKeyboardKey.goBack||k==LogicalKeyboardKey.escape||k==LogicalKeyboardKey.browserBack){Navigator.pop(context);return KeyEventResult.handled;}
       }
       return KeyEventResult.ignored;
-    },child:ConstrainedBox(constraints:const BoxConstraints(maxWidth:widget.programmeAlert?790:570,maxHeight:widget.programmeAlert?540:440),child:Padding(padding:const EdgeInsets.all(16),child:Column(mainAxisSize:MainAxisSize.min,crossAxisAlignment:CrossAxisAlignment.stretch,children:[
+    },child:ConstrainedBox(constraints:BoxConstraints(maxWidth:widget.programmeAlert?790:570,maxHeight:widget.programmeAlert?540:440),child:Padding(padding:const EdgeInsets.all(16),child:Column(mainAxisSize:MainAxisSize.min,crossAxisAlignment:CrossAxisAlignment.stretch,children:[
       if(widget.programmeAlert)...[
         const Row(children:[Icon(Icons.notifications_active,color:Color(0xFF90CAF9),size:22),SizedBox(width:8),Text('Recordatorio de programa',style:TextStyle(color:Color(0xFF90CAF9),fontSize:15,fontWeight:FontWeight.w600))]),
         const SizedBox(height:12),
