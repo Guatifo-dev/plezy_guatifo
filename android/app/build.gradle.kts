@@ -1,4 +1,11 @@
 import java.io.FileInputStream
+import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
+import java.io.DataInputStream
+import java.io.DataOutputStream
+import java.util.zip.ZipFile
+import java.util.zip.ZipOutputStream
+import java.util.zip.ZipEntry
 import java.util.Properties
 import java.util.UUID
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
@@ -505,9 +512,91 @@ tasks.matching { it.name.startsWith("merge") && it.name.endsWith("JniLibFolders"
   dependsOn(extractMpvNatives)
 }
 
+
+/**
+ * Keep SMBJ 0.14 and use the newer DCE/RPC client, whose SMB2PacketHeader
+ * reference matches it. Android has no java.rmi.UnmarshalException.
+ * Adapt that single type in the class constant pools, rather than suppress
+ * missing-class checks or defining a class under java.* on Android.
+ */
+val visionRpcOriginal = configurations.create("visionRpcOriginal") {
+  isCanBeConsumed = false
+  isTransitive = false
+}
+val visionRpcAndroidJar = layout.buildDirectory.file("vision-smb/dcerpc-android.jar")
+val prepareVisionRpcAndroid = tasks.register("prepareVisionRpcAndroid") {
+  inputs.files(visionRpcOriginal)
+  outputs.file(visionRpcAndroidJar)
+  doLast {
+    val target = visionRpcAndroidJar.get().asFile
+    target.parentFile.mkdirs()
+    val oldType = "java/rmi/UnmarshalException"
+    val newType = "com/edde746/plezy/smb/RpcUnmarshalException"
+    var replacements = 0
+    fun adaptClass(bytes: ByteArray): ByteArray {
+      val input = DataInputStream(ByteArrayInputStream(bytes))
+      val buffer = ByteArrayOutputStream(bytes.size + 64)
+      val output = DataOutputStream(buffer)
+      val magic = input.readInt()
+      require(magic == 0xCAFEBABE.toInt())
+      output.writeInt(magic)
+      output.writeShort(input.readUnsignedShort())
+      output.writeShort(input.readUnsignedShort())
+      val count = input.readUnsignedShort()
+      output.writeShort(count)
+      var index = 1
+      while (index < count) {
+        val tag = input.readUnsignedByte()
+        output.writeByte(tag)
+        when (tag) {
+          1 -> {
+            val value = input.readUTF()
+            if (value.contains(oldType)) replacements++
+            output.writeUTF(value.replace(oldType, newType))
+          }
+          3, 4 -> output.writeInt(input.readInt())
+          5, 6 -> { output.writeLong(input.readLong()); index++ }
+          7, 8, 16, 19, 20 -> output.writeShort(input.readUnsignedShort())
+          9, 10, 11, 12, 17, 18 -> output.writeInt(input.readInt())
+          15 -> { output.writeByte(input.readUnsignedByte()); output.writeShort(input.readUnsignedShort()) }
+          else -> error("Unsupported class constant tag " + tag)
+        }
+        index++
+      }
+      input.copyTo(output)
+      output.flush()
+      return buffer.toByteArray()
+    }
+    ZipFile(visionRpcOriginal.singleFile).use { source ->
+      ZipOutputStream(target.outputStream().buffered()).use { out ->
+        val entries = source.entries()
+        while (entries.hasMoreElements()) {
+          val entry = entries.nextElement()
+          if (entry.isDirectory) continue
+          // A modified JAR must not retain signatures for the original bytes.
+          if (entry.name.startsWith("META-INF/") &&
+            (entry.name.endsWith(".SF") || entry.name.endsWith(".RSA") || entry.name.endsWith(".DSA"))) continue
+          val bytes = source.getInputStream(entry).use { it.readBytes() }
+          out.putNextEntry(ZipEntry(entry.name))
+          out.write(if (entry.name.endsWith(".class")) adaptClass(bytes) else bytes)
+          out.closeEntry()
+        }
+      }
+    }
+    check(replacements > 0) { "Expected DCE/RPC RMI references were not found" }
+    logger.lifecycle("Adapted " + replacements + " DCE/RPC constant pool references for Android")
+  }
+}
+
 dependencies {
   implementation("com.hierynomus:smbj:0.14.0")
-  implementation("com.rapid7.client:dcerpc:0.11.0") { exclude(group = "com.hierynomus", module = "smbj") }
+  // DCE/RPC is built for the desktop JVM. The task below replaces only its
+  // unavailable java.rmi exception type with an Android-compatible equivalent.
+  visionRpcOriginal("com.rapid7.client:dcerpc:0.12.13")
+  implementation(files(visionRpcAndroidJar).builtBy(prepareVisionRpcAndroid))
+  implementation("com.google.guava:guava:33.4.0-android")
+  implementation("commons-io:commons-io:2.20.0")
+  implementation("org.apache.commons:commons-lang3:3.18.0")
   // mpv-build's mpv-android library: libmpv, FFmpeg and the JNI glue with
   // its Kotlin API (com.edde746.mpv), including the playback policies the
   // mpv core routes with (GpuVoPolicy, MediaCodecQuery, VideoRectPolicy).
