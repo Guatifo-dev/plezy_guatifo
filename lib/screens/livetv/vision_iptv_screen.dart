@@ -3833,9 +3833,21 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
           programmeAlert:true,poster:programme?.poster??(r['poster'] as String? ?? ''),
           description:programme?.displayDescription??(r['description'] as String? ?? ''),
           logo:channel==null?(r['logo'] as String? ?? ''):_logo(channel),automatic:r['auto']==true,
-          rows:const [(0,'Cerrar aviso','',Icons.check),(1,'Cambiar al comenzar','',Icons.swap_horiz),(2,'Cancelar recordatorio','',Icons.notifications_off)]);
+          rows:const [(4,'Ir al canal','',Icons.play_arrow),(1,'Cambiar al comenzar','',Icons.swap_horiz),(0,'Cerrar aviso','',Icons.check),(2,'Cancelar recordatorio','',Icons.notifications_off)]);
       });
       if(!mounted||!identical(_reminders[id],r))return;
+      if(choice==4){
+        final target=_channelIndices[r['channel']];
+        setState(()=>_reminders.remove(id));
+        await _saveReminders();
+        if(!mounted||target==null||_closing!=null||_exiting)return;
+        if(!_tuned){
+          setState((){_channelIndex=target;_highlightIndex=target;_tuned=true;});
+          await _start();
+        }else{await _switchChannel(target);}
+        if(mounted){if(_verticalGuide)_closeVerticalGuide();_finishPreview(false);}
+        return;
+      }
       if(choice==1){r['auto']=true;}else if(choice==2||r['auto']!=true){setState(()=>_reminders.remove(id));}
       await _saveReminders();
     } finally {
