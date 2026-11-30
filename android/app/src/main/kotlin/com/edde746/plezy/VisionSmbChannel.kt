@@ -6,6 +6,7 @@ import android.os.Looper
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
+import android.util.Log
 import com.hierynomus.smbj.SMBClient
 import com.hierynomus.smbj.SmbConfig
 import com.hierynomus.smbj.auth.AuthenticationContext
@@ -35,6 +36,36 @@ object VisionSmbChannel {
   private val main = Handler(Looper.getMainLooper())
   private const val alias = "vision_smb_password_v1"
   private const val maxBytes = 10 * 1024 * 1024
+  private const val TAG = "VisionSMB"
+  // All operations run on the same single-thread executor.
+  private var stage = "idle"
+  private fun trace(value: String) {
+    stage = value
+    Log.i(TAG, value)
+  }
+  // Do not log arguments, credentials, URLs, or arbitrary exception messages.
+  // Preserve safe stack frames and cause types; report known protocol statuses.
+  private fun diagnostic(e: Throwable): String {
+    val seen = mutableSetOf<Throwable>()
+    val causes = mutableListOf<String>()
+    var current: Throwable? = e
+    while (current != null && seen.add(current) && causes.size < 8) {
+      val type = current.javaClass.name
+      val status = if (current is com.hierynomus.mssmb2.SMBApiException) {
+        " NTSTATUS=0x" + java.lang.Long.toHexString(current.statusCode)
+      } else ""
+      // Only allow known provider/algorithm names, numeric protocol status,
+      // and fixed diagnostic phrases from the message, never arbitrary values.
+      val msg = current.message.orEmpty()
+      val hints = listOf("MD4", "MD5", "HmacMD5", "HMAC-MD5", "AES", "BouncyCastle", "BC", "NoSuchAlgorithm", "NoSuchProvider", "Unsupported", "Access denied", "Connection refused", "Connection reset", "timed out", "STATUS_LOGON_FAILURE", "STATUS_ACCESS_DENIED", "STATUS_BAD_NETWORK_NAME", "STATUS_NOT_SUPPORTED", "KeyStore", "InvalidKey", "InvalidAlgorithmParameter", "SRVSVC", "IPC$", "Signature", "signing").filter { msg.contains(it,ignoreCase=true) }
+      val detail = type + status + if (hints.isEmpty()) "" else " hints=" + hints.joinToString(",")
+      causes.add(detail)
+      Log.e(TAG, "Cause: " + detail)
+      for (frame in current.stackTrace.take(24)) Log.e(TAG, "  at " + frame.toString())
+      current = current.cause
+    }
+    return stage + ": " + causes.joinToString(" <- ").take(500)
+  }
 
   private fun secretKey(): SecretKey {
     val store = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
@@ -67,12 +98,18 @@ object VisionSmbChannel {
     val host = prefs.getString("host","").orEmpty()
     require(host.isNotBlank())
     val user = prefs.getString("user","").orEmpty()
+    trace("Decrypt stored credential")
     val password = decrypt(prefs.getString("password","").orEmpty()).toCharArray()
+    trace("Build SMB2/SMB3 configuration")
     val config = SmbConfig.builder().withAuthenticators(NtlmAuthenticator.Factory()).withTimeout(15,TimeUnit.SECONDS).withSoTimeout(15,TimeUnit.SECONDS).withSigningRequired(true).build()
     try {
+      trace("Initialize SMB client")
       SMBClient(config).use { client ->
+        trace("TCP 445 and SMB negotiation")
         client.connect(host).use { connection ->
+          trace("SMB negotiation OK; authenticate NTLM")
           val session = connection.authenticate(AuthenticationContext(user,password,prefs.getString("domain","").orEmpty()))
+          trace("SMB authentication OK")
           return action(session)
         }
       }
@@ -125,6 +162,7 @@ object VisionSmbChannel {
     MethodChannel(messenger,"plezy/vision_smb").setMethodCallHandler { call,result ->
       worker.execute {
         try {
+          trace("Operation " + call.method)
           val prefs = app.getSharedPreferences("vision_smb", Context.MODE_PRIVATE)
           val answer: Any? = when(call.method) {
             "config" -> mapOf("name" to prefs.getString("name",""), "backupShare" to prefs.getString("backupShare",prefs.getString("share","")), "recShare" to prefs.getString("recShare",prefs.getString("share","")), "timeshiftShare" to prefs.getString("timeshiftShare",prefs.getString("share","")), "host" to prefs.getString("host",""), "share" to prefs.getString("share",""),
@@ -138,13 +176,21 @@ object VisionSmbChannel {
               for (key in listOf("user","domain","name")) editor.putString(key,call.argument<String>(key).orEmpty())
               if (host != prefs.getString("host","")) for (key in listOf("share","backupShare","recShare","timeshiftShare","backup","rec","timeshift")) editor.remove(key)
               editor.putString("host",host)
-              call.argument<String>("password")?.let { editor.putString("password",encrypt(it)) }
+              call.argument<String>("password")?.let {
+                trace("Encrypt credential with Android Keystore")
+                editor.putString("password",encrypt(it))
+              }
+              trace("Save SMB configuration")
               check(editor.commit())
               true
             }
             "shares" -> withSession(app) { session ->
+              trace("Open SRVSVC RPC transport")
               val service = ServerService(SMBTransportFactories.SRVSVC.getTransport(session))
-              service.shares1.filter { (it.type and 0xFFFF) == 0 && !it.netName.endsWith("$") }.map { it.netName }.sorted()
+              trace("Enumerate SMB shares")
+              val shares = service.shares1.filter { (it.type and 0xFFFF) == 0 && !it.netName.endsWith("$") }.map { it.netName }.sorted()
+              trace("Share enumeration OK; count=" + shares.size)
+              shares
             }
             "folders" -> withSession(app) { session ->
               val share = call.argument<String>("share").orEmpty()
@@ -201,9 +247,14 @@ object VisionSmbChannel {
             }
             else -> { main.post { result.notImplemented() }; return@execute }
           }
+          trace("Operation " + call.method + " OK")
           main.post { result.success(answer) }
         } catch (e: Exception) {
-          main.post { result.error("SMB_ERROR",e.javaClass.simpleName,null) }
+          val detail = diagnostic(e)
+          main.post { result.error("SMB_ERROR",detail,null) }
+        } catch (e: LinkageError) {
+          val detail = diagnostic(e)
+          main.post { result.error("SMB_ERROR",detail,null) }
         }
       }
     }
