@@ -530,8 +530,10 @@ val prepareVisionRpcAndroid = tasks.register("prepareVisionRpcAndroid") {
   doLast {
     val target = visionRpcAndroidJar.get().asFile
     target.parentFile.mkdirs()
-    val oldType = "java/rmi/UnmarshalException"
-    val newType = "com/edde746/plezy/smb/RpcUnmarshalException"
+    val exceptionTypes = mapOf(
+      "java/rmi/UnmarshalException" to "com/edde746/plezy/smb/RpcUnmarshalException",
+      "java/rmi/MarshalException" to "com/edde746/plezy/smb/RpcMarshalException"
+    )
     var replacements = 0
     fun adaptClass(bytes: ByteArray): ByteArray {
       val input = DataInputStream(ByteArrayInputStream(bytes))
@@ -550,9 +552,14 @@ val prepareVisionRpcAndroid = tasks.register("prepareVisionRpcAndroid") {
         output.writeByte(tag)
         when (tag) {
           1 -> {
-            val value = input.readUTF()
-            if (value.contains(oldType)) replacements++
-            output.writeUTF(value.replace(oldType, newType))
+            var value = input.readUTF()
+            for ((oldType, newType) in exceptionTypes) {
+              if (value.contains(oldType)) {
+                replacements++
+                value = value.replace(oldType, newType)
+              }
+            }
+            output.writeUTF(value)
           }
           3, 4 -> output.writeInt(input.readInt())
           5, 6 -> { output.writeLong(input.readLong()); index++ }
