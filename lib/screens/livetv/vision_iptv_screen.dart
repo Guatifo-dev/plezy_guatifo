@@ -3846,7 +3846,6 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
         TextButton.icon(style: _iptvDialogButtonStyle, icon: const Icon(Icons.visibility_off, size: 19), label: const Text('Ocultar canal'), onPressed: () => Navigator.pop(ctx, 'hide')),
         TextButton.icon(style: _iptvDialogButtonStyle, icon: const Icon(Icons.link, size: 19), label: const Text('Gestionar fuentes alternativas'), onPressed: () => Navigator.pop(ctx, 'sources')),
         if(_canAddToSourceGroup(c))TextButton.icon(style:_iptvDialogButtonStyle,icon:const Icon(Icons.playlist_add,size:19),label:const Text('Añadir a grupo de fuentes alternativas'),onPressed:()=>Navigator.pop(ctx,'addSourceGroup')),
-        TextButton.icon(style: _iptvDialogButtonStyle, icon: const Icon(Icons.info_outline, size: 19), label: const Text('Información técnica'), onPressed: () => Navigator.pop(ctx, 'technical')),
       ])),
     ));
     if (!mounted) return;
@@ -3862,7 +3861,6 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
       if (action == 'logo') await _chooseLogo(c);
     }
     if (action == 'epg') { await Future<void>.delayed(const Duration(milliseconds: 200)); if (mounted) await _assignEpg(c); }
-    if (action == 'technical' && mounted) { await _readStats(); if (mounted) { setState(() { _technicalVisible = true; _showName = true; }); _hideLater(); } }
     if (mounted) { _playerFocus.requestFocus(); _scheduleResize(); }
   }
 
@@ -3881,7 +3879,6 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
     final action = await _consultationDialog<String>(builder: (ctx) => AlertDialog(
       title: Text(_name(selected)), actions: [
         TextButton(autofocus: true, onPressed: () => Navigator.pop(ctx, 'favorite'), child: Text(widget.isFavorite(selected) ? 'Quitar de favoritos' : 'Añadir a favoritos')),
-        TextButton(onPressed: () => Navigator.pop(ctx, 'technical'), child: const Text('Información técnica')),
         TextButton(onPressed:()=>Navigator.pop(ctx,'sources'),child:const Text('Gestionar fuentes alternativas')),
         if(_canAddToSourceGroup(selected))TextButton(onPressed:()=>Navigator.pop(ctx,'addSourceGroup'),child:const Text('Añadir a grupo de fuentes alternativas')),
         if(_availableSources(_channel).length>1)TextButton(onPressed:()=>Navigator.pop(ctx,'source'),child:const Text('Cambiar fuente')),
@@ -3894,7 +3891,6 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
     if(action=='source')await _choosePlaybackSource();
     if (action == 'exit') { await _exitIptv(); return; }
     if (action == 'favorite') { await widget.onFavorite(selected); if (mounted) setState(() {}); }
-    if (action == 'technical' && mounted) { await _readStats(); if (mounted) { setState(() { _technicalVisible = true; _showName = true; }); _hideLater(); } }
     if (mounted) _playerFocus.requestFocus();
   }
   final _channelScroll = ScrollController();
