@@ -6155,7 +6155,7 @@ class _VisionReminderMenuState extends State<_VisionReminderMenu>{
         ])));
       })),
       const SizedBox(height:6),const Text('↑↓ Mover · OK: seleccionar · Atrás: volver',style:TextStyle(color:Colors.white70,fontSize:12)),
-    ]))))));
+    ])))));
 }
 class _VisionReminderMinutes extends StatefulWidget{
   const _VisionReminderMinutes({required this.initial});
@@ -6185,5 +6185,5 @@ class _VisionReminderMinutesState extends State<_VisionReminderMinutes>{
     const Text('Antelación personalizada',style:TextStyle(color:Colors.white,fontSize:20,fontWeight:FontWeight.bold)),const SizedBox(height:12),
     for(var i=0;i<3;i++)Container(height:44,margin:const EdgeInsets.only(bottom:4),padding:const EdgeInsets.symmetric(horizontal:12),alignment:Alignment.centerLeft,decoration:BoxDecoration(color:i==_index?const Color(0xFF90CAF9):const Color(0xFF242A36),borderRadius:BorderRadius.circular(7)),child:Text(i==0?'‹   $_minutes minutos   ›':i==1?'Guardar':'Cancelar',style:TextStyle(color:i==_index?Colors.black:Colors.white,fontSize:14))),
     const Text('←→ Ajustar minutos · ↑↓ Mover · OK: seleccionar',style:TextStyle(color:Colors.white70,fontSize:12)),
-  ]))))));
+  ])))));
 }
