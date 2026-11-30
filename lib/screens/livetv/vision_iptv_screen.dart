@@ -18,6 +18,7 @@ import '../../mpv/player/platform/player_android.dart';
 import '../../providers/multi_server_provider.dart';
 import '../../services/playback_coordinator.dart';
 import '../../services/vision_smb.dart';
+import '../settings/vision_smb_settings_screen.dart';
 import 'package:crypto/crypto.dart';
 import '../video_player/player_output_format.dart';
 import 'package:provider/provider.dart';
@@ -3009,22 +3010,7 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
     _externalPicker = true;
     try {
       if (key == 'smb_config') {
-        final config = await VisionSmb.config();
-        if (!mounted) return;
-        final fields = <String,String>{'host':'IP o nombre del servidor','share':'Carpeta compartida','user':'Usuario SMB','domain':'Dominio (opcional)','backup':'Directorio de copias','rec':'Directorio de grabaciones (futuro)','timeshift':'Directorio de timeshift (futuro)'};
-        final edited = <String,dynamic>{};
-        for(final entry in fields.entries) {
-          if (!mounted) return;
-          final value=await _askListField(entry.value,config[entry.key]?.toString()??'',isUrl:false);
-          if(value==null)return;
-          edited[entry.key]=value.trim();
-        }
-        if(!mounted)return;
-        final password=await _askListField(config['hasPassword']==true?'Contraseña (vacío conserva la actual)':'Contraseña SMB','',isUrl:false,secret:true);
-        if(password==null)return;
-        if(password.isNotEmpty||config['hasPassword']!=true)edited['password']=password;
-        await VisionSmb.save(edited);
-        if(mounted)setState(()=>_menuStatus='Configuración SMB guardada');
+        await Navigator.of(context).push(MaterialPageRoute(builder:(_)=>const VisionSmbSettingsScreen()));
         return;
       }
       if(key=='smb_test'){

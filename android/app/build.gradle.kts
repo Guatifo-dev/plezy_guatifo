@@ -507,6 +507,7 @@ tasks.matching { it.name.startsWith("merge") && it.name.endsWith("JniLibFolders"
 
 dependencies {
   implementation("com.hierynomus:smbj:0.14.0")
+  implementation("com.rapid7.client:dcerpc:0.11.0") { exclude(group = "com.hierynomus", module = "smbj") }
   // mpv-build's mpv-android library: libmpv, FFmpeg and the JNI glue with
   // its Kotlin API (com.edde746.mpv), including the playback policies the
   // mpv core routes with (GpuVoPolicy, MediaCodecQuery, VideoRectPolicy).

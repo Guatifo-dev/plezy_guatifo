@@ -11,6 +11,9 @@ import com.hierynomus.smbj.SmbConfig
 import com.hierynomus.smbj.auth.AuthenticationContext
 import com.hierynomus.smbj.auth.NtlmAuthenticator
 import com.hierynomus.smbj.share.DiskShare
+import com.hierynomus.smbj.session.Session
+import com.rapid7.client.dcerpc.mssrvs.ServerService
+import com.rapid7.client.dcerpc.transport.SMBTransportFactories
 import com.hierynomus.msdtyp.AccessMask
 import com.hierynomus.mssmb2.SMB2CreateDisposition
 import com.hierynomus.mssmb2.SMB2ShareAccess
@@ -59,11 +62,10 @@ object VisionSmbChannel {
     require(parts.none { it == "." || it == ".." || it.any { c -> c in ":*?\"<>|" || c.code < 32 } })
     return parts.joinToString("\\")
   }
-  private fun <T> withShare(context: Context, action: (DiskShare, String) -> T): T {
+  private fun <T> withSession(context: Context, action: (Session) -> T): T {
     val prefs = context.getSharedPreferences("vision_smb", Context.MODE_PRIVATE)
     val host = prefs.getString("host","").orEmpty()
-    val share = prefs.getString("share","").orEmpty()
-    require(host.isNotBlank() && share.isNotBlank())
+    require(host.isNotBlank())
     val user = prefs.getString("user","").orEmpty()
     val password = decrypt(prefs.getString("password","").orEmpty()).toCharArray()
     val config = SmbConfig.builder().withAuthenticators(NtlmAuthenticator.Factory()).withTimeout(15,TimeUnit.SECONDS).withSoTimeout(15,TimeUnit.SECONDS).withSigningRequired(true).build()
@@ -71,12 +73,20 @@ object VisionSmbChannel {
       SMBClient(config).use { client ->
         client.connect(host).use { connection ->
           val session = connection.authenticate(AuthenticationContext(user,password,prefs.getString("domain","").orEmpty()))
-          (session.connectShare(share) as DiskShare).use { disk ->
-            return action(disk,path(prefs.getString("backup","Backup").orEmpty()))
-          }
+          return action(session)
         }
       }
     } finally { password.fill('\u0000') }
+  }
+  private fun <T> withShare(context: Context, action: (DiskShare, String) -> T): T {
+    val prefs = context.getSharedPreferences("vision_smb", Context.MODE_PRIVATE)
+    val share = prefs.getString("backupShare",prefs.getString("share","")).orEmpty()
+    require(share.isNotBlank())
+    return withSession(context) { session ->
+      (session.connectShare(share) as DiskShare).use { disk ->
+        action(disk,path(prefs.getString("backup","Backup").orEmpty()))
+      }
+    }
   }
   private fun ensureDirectory(disk: DiskShare, dir: String) {
     var current = ""
@@ -117,20 +127,46 @@ object VisionSmbChannel {
         try {
           val prefs = app.getSharedPreferences("vision_smb", Context.MODE_PRIVATE)
           val answer: Any? = when(call.method) {
-            "config" -> mapOf("host" to prefs.getString("host",""), "share" to prefs.getString("share",""),
+            "config" -> mapOf("name" to prefs.getString("name",""), "backupShare" to prefs.getString("backupShare",prefs.getString("share","")), "recShare" to prefs.getString("recShare",prefs.getString("share","")), "timeshiftShare" to prefs.getString("timeshiftShare",prefs.getString("share","")), "host" to prefs.getString("host",""), "share" to prefs.getString("share",""),
               "user" to prefs.getString("user",""), "domain" to prefs.getString("domain",""),
               "backup" to prefs.getString("backup","Backup"), "rec" to prefs.getString("rec","REC"),
               "timeshift" to prefs.getString("timeshift","Timeshift"), "hasPassword" to prefs.contains("password"))
             "saveConfig" -> {
               val host = call.argument<String>("host").orEmpty().trim()
-              val share = call.argument<String>("share").orEmpty().trim()
-              require(host.isNotEmpty() && host.none { it in "/\\:@ " } && share.isNotEmpty() && share.none { it in "/\\" })
+              require(host.isNotEmpty() && host.none { it in "/\\:@ " })
               val editor = prefs.edit()
-              for (key in listOf("user","domain")) editor.putString(key,call.argument<String>(key).orEmpty())
-              for (key in listOf("backup","rec","timeshift")) editor.putString(key,path(call.argument<String>(key).orEmpty()))
-              editor.putString("host",host).putString("share",share)
+              for (key in listOf("user","domain","name")) editor.putString(key,call.argument<String>(key).orEmpty())
+              if (host != prefs.getString("host","")) for (key in listOf("share","backupShare","recShare","timeshiftShare","backup","rec","timeshift")) editor.remove(key)
+              editor.putString("host",host)
               call.argument<String>("password")?.let { editor.putString("password",encrypt(it)) }
               check(editor.commit())
+              true
+            }
+            "shares" -> withSession(app) { session ->
+              val service = ServerService(SMBTransportFactories.SRVSVC.getTransport(session))
+              service.shares1.filter { (it.type and 0xFFFF) == 0 && !it.netName.endsWith("$") }.map { it.netName }.sorted()
+            }
+            "folders" -> withSession(app) { session ->
+              val share = call.argument<String>("share").orEmpty()
+              val dir = path(call.argument<String>("path").orEmpty())
+              require(share.isNotBlank() && share.none { it in "/\\" })
+              (session.connectShare(share) as DiskShare).use { disk ->
+                disk.list(dir).filter { it.fileName != "." && it.fileName != ".." && (it.fileAttributes and 16L) != 0L }.map { it.fileName }.sorted()
+              }
+            }
+            "mkdir" -> withSession(app) { session ->
+              val share = call.argument<String>("share").orEmpty()
+              val dir = path(call.argument<String>("path").orEmpty())
+              require(share.isNotBlank() && dir.isNotBlank())
+              (session.connectShare(share) as DiskShare).use { disk -> disk.mkdir(dir) }
+              true
+            }
+            "setFolder" -> {
+              val kind = call.argument<String>("kind").orEmpty()
+              val share = call.argument<String>("share").orEmpty()
+              val dir = path(call.argument<String>("path").orEmpty())
+              require(kind in listOf("backup","rec","timeshift") && share.isNotBlank() && share.none { it in "/\\" })
+              check(prefs.edit().putString(kind+"Share",share).putString(kind,dir).commit())
               true
             }
             "test" -> withShare(app) { disk,dir ->
