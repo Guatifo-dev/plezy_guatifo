@@ -2005,7 +2005,7 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
   }
 
   void _checkConsultationIdle() {
-    if(_editingChannelOrder||_editingGroupOrder)return;
+    if(_editingChannelOrder||_editingGroupOrder||_checkingReminders)return;
     if (!mounted || _exiting || _idleClosing) return;
     final route = _consultationRoute;
     if (_settingsOpen || _applyingLists || (_dialogBusy && route == null)) {
@@ -3834,7 +3834,7 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
           await _saveReminders();break;
         }
       }
-    }finally{_checkingReminders=false;}
+    }finally{_checkingReminders=false;_lastInteraction=DateTime.now();}
   }
   Future<void> _programmeContext({bool direct = false}) async {
     final synopsis = direct && _verticalGuide && _verticalColumn == 2;
