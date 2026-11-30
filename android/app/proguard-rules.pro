@@ -45,3 +45,15 @@
 -keepclassmembers class com.hierynomus.smbj.** {
     @net.engio.mbassy.listener.Handler <methods>;
 }
+
+# SMBJ and MBassador create event handlers and invocation/filter implementations
+# through reflection (including public constructors taking metadata arguments).
+# Keep the SMB stack intact in release builds; the rest of the APK remains minified.
+-keep class com.hierynomus.** { *; }
+-keep interface com.hierynomus.** { *; }
+-keep class net.engio.mbassy.** { *; }
+-keep interface net.engio.mbassy.** { *; }
+-keep class com.rapid7.client.dcerpc.** { *; }
+-keep interface com.rapid7.client.dcerpc.** { *; }
+-keep class com.rapid7.helper.** { *; }
+-keepattributes Signature,InnerClasses,EnclosingMethod,RuntimeVisibleAnnotations,RuntimeInvisibleAnnotations,RuntimeVisibleParameterAnnotations,RuntimeInvisibleParameterAnnotations,AnnotationDefault
