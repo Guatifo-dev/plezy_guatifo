@@ -7379,13 +7379,17 @@ class _VisionRecordingPlaybackState extends State<_VisionRecordingPlayback> {
   StreamSubscription<bool>? _completed;
   bool _controls=true,_backDown=false,_returning=false,_selectDown=false,_openingControls=false,_statsReading=false;
   int _selected=1,_statsAttempts=0;
-  bool _initialHidePending=true;
+  bool _initialHidePending=true, _seeking=false, _progress=false, _recovering=false, _paused=false;
+  Timer? _seekTimer,_progressTimer;
+  int? _seekTarget;
+  int _seekDelta=0,_lastRecoveryEdge=0;
+  bool _wasPlaying=false;
   String _technical='';
   void _show(){
     if(!mounted||_returning)return;
     setState(()=>_controls=true);
     _hide?.cancel();
-    if(widget.seconds>0&&widget.player.state.playing)_hide=Timer(Duration(seconds:widget.seconds),(){if(mounted&&widget.player.state.playing)setState(()=>_controls=false);});
+    if(widget.seconds>0&&!_paused)_hide=Timer(Duration(seconds:widget.seconds),(){if(mounted&&!_paused)setState(()=>_controls=false);});
   }
   void _exit(){
     if(!mounted||_returning)return;
@@ -7396,7 +7400,28 @@ class _VisionRecordingPlaybackState extends State<_VisionRecordingPlayback> {
   }
   void _checkEnd(){
     if(!mounted||_returning)return;
-    if(widget.player.state.completed&&widget.chase?.recording!=true)_exit();
+    final p=widget.player, c=widget.chase;
+    if(!p.state.completed)return;
+    if(c==null){_exit();return;}
+    if(_paused||_seeking||_recovering)return;
+    final edge=(c.seconds*1000).round(), pos=p.state.position.inMilliseconds;
+    if(c.ended&&edge-pos<=1000){_exit();return;}
+    if(edge>_lastRecoveryEdge&&edge-pos>1000){
+      _lastRecoveryEdge=edge;
+      _recovering=true;
+      unawaited(_resumeChase(pos));
+    }
+  }
+  Future<void> _resumeChase(int pos) async {
+    final p=widget.player,c=widget.chase!;
+    try{
+      await p.open(Media(c.url),isLive:true,play:false);
+      if(!mounted||_returning)return;
+      final max=_seekLimit;
+      await p.seek(Duration(milliseconds:pos.clamp(0,max).toInt()));
+      if(mounted&&!_returning&&!_paused)await p.play();
+    }catch(e){debugPrint('[VisionChase] recovery: $e');}
+    finally{_recovering=false;}
   }
   Future<void> _readTechnical() async {
     if(!widget.showTechnical||_statsReading||_statsAttempts>=8||_technical.isNotEmpty||!mounted||_returning||!widget.player.state.hasRenderedFrame)return;
@@ -7421,41 +7446,84 @@ class _VisionRecordingPlaybackState extends State<_VisionRecordingPlayback> {
     _timer=Timer.periodic(const Duration(milliseconds:500),(_){
       if(!mounted||_returning)return;
       _checkEnd();
-      if(_initialHidePending&&widget.player.state.playing&&widget.player.state.hasRenderedFrame){_initialHidePending=false;if(_controls)_show();}
-      if(!_returning){if(_controls)setState((){});unawaited(_readTechnical());}
+      if(_initialHidePending&&widget.player.state.playing){_initialHidePending=false;if(_controls)_show();}
+      if(widget.player.state.playing&&!_wasPlaying&&_controls&&!_paused)_show();
+      _wasPlaying=widget.player.state.playing;
+      if(!_returning){if(_controls||_progress)setState((){});unawaited(_readTechnical());}
     });
   }
-  @override void dispose(){_completed?.cancel();_timer?.cancel();_hide?.cancel();_focus.dispose();super.dispose();}
+  @override void dispose(){_completed?.cancel();_timer?.cancel();_hide?.cancel();_seekTimer?.cancel();_progressTimer?.cancel();_focus.dispose();super.dispose();}
   String clock(Duration d)=>d.toString().split('.').first;
+  int get _seekLimit {
+    final native=widget.player.state.duration.inMilliseconds;
+    final c=widget.chase;
+    if(c==null)return native>0?native:0;
+    final indexed=(c.seconds*1000).round();
+    final known=native>0&&native<indexed?native:indexed;
+    return (known-1000).clamp(0,known).toInt();
+  }
   Future<void> _seek(int seconds)async{
-    final p=widget.player;
-    final duration=widget.chase!=null?(widget.chase!.seconds*1000).round():p.state.duration.inMilliseconds;
-    if(duration<=0)return;
-    final ms=(p.state.position.inMilliseconds+seconds*1000).clamp(0,duration).toInt();
-    await p.seek(Duration(milliseconds:ms));
+    if(_returning||_recovering)return;
+    final p=widget.player,limit=_seekLimit;
+    if(limit<=0)return;
+    _seekTarget=((_seekTarget??p.state.position.inMilliseconds)+seconds*1000).clamp(0,limit).toInt();
+    _seekDelta=seconds;
+    if(!_controls){
+      _progressTimer?.cancel();
+      if(mounted)setState(()=>_progress=true);
+      _progressTimer=Timer(const Duration(seconds:3),(){if(mounted)setState(()=>_progress=false);});
+    }else if(mounted){_show();}
+    _seekTimer?.cancel();
+    _seekTimer=Timer(const Duration(milliseconds:180),()=>unawaited(_drainSeek()));
+  }
+  Future<void> _drainSeek()async{
+    if(_seeking||_returning||_recovering)return;
+    _seeking=true;
+    try{
+      while(mounted&&!_returning&&_seekTarget!=null){
+        final target=_seekTarget!;
+        final p=widget.player;
+        await p.seek(Duration(milliseconds:target.clamp(0,_seekLimit).toInt()));
+        if(!_paused&&widget.chase!=null&&!p.state.playing)await p.play();
+        await Future<void>.delayed(const Duration(milliseconds:350));
+        if(_seekTarget==target)_seekTarget=null;
+      }
+    }catch(e){_seekTarget=null;debugPrint('[VisionChase] seek: $e');}
+    finally{_seeking=false;if(mounted)setState((){});}
   }
   Future<void> _action(int index) async {
     if(_returning)return;
     final p=widget.player;
     try{
-      if(index==0)await _seek(-30);
-      else if(index==1)await p.playOrPause();
-      else if(index==2){_exit();return;}
-      else if(index==3)await _seek(30);
-      if(mounted)_show();
+      if(index==0){await _seek(-30);return;}
+      if(index==2){await _seek(30);return;}
+      if(index==3){_exit();return;}
+      if(_seeking||_recovering)return;
+      _paused=p.state.playing;
+      if(_paused){await p.pause();if(mounted)_show();}
+      else{await p.play();if(mounted){_hide?.cancel();setState(()=>_controls=false);}}
     }catch(_){}
   }
   Widget _control(int i,IconData icon,String label){
     final focused=_selected==i;
-    return GestureDetector(onTap:(){setState(()=>_selected=i);unawaited(_action(i));},child:Container(
-      width:110,height:52,margin:const EdgeInsets.symmetric(horizontal:5),
+    return Semantics(button:true,label:label,child:GestureDetector(onTap:(){setState(()=>_selected=i);unawaited(_action(i));},child:Container(
+      width:52,height:32,margin:const EdgeInsets.symmetric(horizontal:4),
       decoration:BoxDecoration(color:focused?const Color(0xFF90CAF9):const Color(0xFF242A36),borderRadius:BorderRadius.circular(8)),
-      child:Row(mainAxisAlignment:MainAxisAlignment.center,children:[Icon(icon,size:22,color:focused?Colors.black:Colors.white),const SizedBox(width:5),Flexible(child:Text(label,maxLines:1,overflow:TextOverflow.ellipsis,style:TextStyle(color:focused?Colors.black:Colors.white,fontSize:13,fontWeight:focused?FontWeight.w600:FontWeight.normal)))]),
-    ));
+      child:Center(child:Icon(icon,size:22,color:focused?Colors.black:Colors.white)),
+    )));
+  }
+  Widget _seekProgress(Duration position,Duration duration){
+    return IgnorePointer(child:Container(padding:const EdgeInsets.symmetric(horizontal:20,vertical:12),decoration:BoxDecoration(color:const Color(0xDD10151D),borderRadius:BorderRadius.circular(10)),child:Column(mainAxisSize:MainAxisSize.min,children:[
+      Row(mainAxisAlignment:MainAxisAlignment.center,children:[Icon(_seekDelta<0?Icons.fast_rewind:Icons.fast_forward,color:Colors.white,size:22),const SizedBox(width:8),Text(_seekDelta<0?'−30 s':'+30 s',style:const TextStyle(color:Colors.white,fontSize:15))]),
+      const SizedBox(height:8),
+      Row(children:[Text(clock(position),style:const TextStyle(color:Colors.white70,fontSize:13)),const Spacer(),Text(clock(duration),style:const TextStyle(color:Colors.white70,fontSize:13))]),
+      const SizedBox(height:6),
+      ClipRRect(borderRadius:BorderRadius.circular(4),child:LinearProgressIndicator(value:duration.inMilliseconds>0?(position.inMilliseconds/duration.inMilliseconds).clamp(0.0,1.0).toDouble():0.0,minHeight:5,color:const Color(0xFF90CAF9),backgroundColor:Colors.white24)),
+    ])));
   }
   @override Widget build(BuildContext context){
     final p=widget.player;
-    final duration=widget.chase!=null?Duration(milliseconds:(widget.chase!.seconds*1000).round()):p.state.duration,position=p.state.position;
+    final duration=widget.chase!=null?Duration(milliseconds:(widget.chase!.seconds*1000).round()):p.state.duration,position=Duration(milliseconds:_seekTarget??p.state.position.inMilliseconds);
     return Material(type:MaterialType.transparency,child:Focus(focusNode:_focus,autofocus:true,onKeyEvent:(_,event){
       final k=event.logicalKey;
       if(k==LogicalKeyboardKey.goBack||k==LogicalKeyboardKey.escape||k==LogicalKeyboardKey.browserBack){
@@ -7464,27 +7532,27 @@ class _VisionRecordingPlaybackState extends State<_VisionRecordingPlayback> {
         return KeyEventResult.handled;
       }
       if(k==LogicalKeyboardKey.select||k==LogicalKeyboardKey.enter||k==LogicalKeyboardKey.numpadEnter){
-        if(event is KeyDownEvent){_selectDown=true;_openingControls=!_controls;if(_openingControls)_show();else _hide?.cancel();}
-        if(event is KeyUpEvent&&_selectDown){_selectDown=false;if(_openingControls){_openingControls=false;_show();}else{unawaited(_action(_selected));}}
+        if(event is KeyDownEvent){_selectDown=true;_openingControls=!_controls;if(_openingControls){if(!_paused)_show();}else _hide?.cancel();}
+        if(event is KeyUpEvent&&_selectDown){_selectDown=false;if(_openingControls){_openingControls=false;if(_paused){unawaited(_action(1));}else{_show();}}else{unawaited(_action(_selected));}}
         return KeyEventResult.handled;
       }
-      if(event is! KeyDownEvent&&event is! KeyRepeatEvent)return KeyEventResult.handled;
+      if(event is! KeyUpEvent)return KeyEventResult.handled;
       if(k==LogicalKeyboardKey.arrowLeft||k==LogicalKeyboardKey.arrowRight){
-        if(!_controls){_show();return KeyEventResult.handled;}
-        setState(()=>_selected=(_selected+(k==LogicalKeyboardKey.arrowLeft?3:1))%4);_show();return KeyEventResult.handled;
+        if(_controls){setState(()=>_selected=(_selected+(k==LogicalKeyboardKey.arrowLeft?3:1))%4);_show();}else if(!_paused){unawaited(_seek(k==LogicalKeyboardKey.arrowLeft?-30:30));}return KeyEventResult.handled;
       }
       if(k==LogicalKeyboardKey.arrowUp||k==LogicalKeyboardKey.arrowDown){
         if(_controls){_hide?.cancel();setState(()=>_controls=false);}else{_show();}
         return KeyEventResult.handled;
       }
-      if(event is KeyDownEvent){
+      if(event is KeyUpEvent){
         if(k==LogicalKeyboardKey.mediaPlayPause){unawaited(_action(1));return KeyEventResult.handled;}
         if(k==LogicalKeyboardKey.mediaStop){_exit();return KeyEventResult.handled;}
-        if(k==LogicalKeyboardKey.mediaRewind||k==LogicalKeyboardKey.mediaFastForward){unawaited(_action(k==LogicalKeyboardKey.mediaRewind?0:3));return KeyEventResult.handled;}
+        if(k==LogicalKeyboardKey.mediaRewind||k==LogicalKeyboardKey.mediaFastForward){unawaited(_action(k==LogicalKeyboardKey.mediaRewind?0:2));return KeyEventResult.handled;}
       }
       return KeyEventResult.ignored;
     },child:Stack(fit:StackFit.expand,children:[
       ValueListenableBuilder<String>(valueListenable:widget.status,builder:(_,status,__)=>status.isEmpty?const SizedBox.expand():ColoredBox(color:Colors.black,child:Center(child:Text(status,style:const TextStyle(color:Colors.white,fontSize:18))))),
+      if(!_controls&&_progress)Positioned(left:24,right:24,bottom:24,child:_seekProgress(position,duration)),
       if(_controls)Positioned(left:24,right:24,bottom:24,child:Container(padding:const EdgeInsets.all(16),decoration:BoxDecoration(color:const Color(0xFF10151D).withAlpha((widget.opacity*255/100).round()),borderRadius:BorderRadius.circular(14)),child:Column(mainAxisSize:MainAxisSize.min,crossAxisAlignment:CrossAxisAlignment.start,children:[
         Row(crossAxisAlignment:CrossAxisAlignment.start,children:[
           if(widget.showPoster&&widget.poster.startsWith('http'))...[
@@ -7510,7 +7578,7 @@ class _VisionRecordingPlaybackState extends State<_VisionRecordingPlayback> {
           ])),
         ]),
         const SizedBox(height:12),
-        Row(mainAxisAlignment:MainAxisAlignment.center,children:[_control(0,Icons.fast_rewind,'−30 s'),_control(1,p.state.playing?Icons.pause:Icons.play_arrow,p.state.playing?'Pausa':'Reproducir'),_control(2,Icons.stop,widget.chase!=null?'Salir':'Detener'),_control(3,Icons.fast_forward,'+30 s')]),
+        Row(mainAxisAlignment:MainAxisAlignment.center,children:[_control(0,Icons.fast_rewind,'−30 s'),_control(1,p.state.playing?Icons.pause:Icons.play_arrow,p.state.playing?'Pausa':'Reproducir'),_control(2,Icons.fast_forward,'+30 s'),_control(3,Icons.stop,'Salir')]),
       ]))),
     ])));
   }
