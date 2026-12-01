@@ -5142,7 +5142,7 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
           final firstFrame = !_ready;
           _sourceDeadline?.cancel();_sourceRetry?.cancel();_sourceFailurePending=false;
           setState(() { _ready = true; _failed = false; });
-          if(_tsBuffer!=null){_scheduleResize();return;}
+          if(_tsBuffer!=null){if(_tsFrozenFrame!=null&&!_tsPaused)setState(()=>_tsFrozenFrame=null);_scheduleResize();return;}
           if(firstFrame&&!_associationResume)_rememberWorkingSource();
           if(firstFrame&&_associationResume){_associationResume=false;if(widget.afr)unawaited(_matchIptvRate(player,_afrGeneration));}
           else if (firstFrame) { _autoFirstReady ??= DateTime.now(); _lastInteraction = DateTime.now(); _beginCatalog(); unawaited(widget.onTuned(_channel)); if (widget.afr) unawaited(_matchIptvRate(player, _afrGeneration)); }
@@ -5225,6 +5225,8 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
   int _tsFocus=1;
   Timer? _tsTimer;
   String _tsMessage='';
+  Uint8List? _tsFrozenFrame;
+  DateTime? _tsStartedAt;
   Future<void> _tsStart() async {
     if(_tsBusy||_tsBuffer!=null||_switching||_sourceOpening||_closing!=null||!_ready||_player==null)return;
     _tsBusy=true;
@@ -5249,6 +5251,15 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
       },changed:(){if(mounted&&_tsBuffer!=null)setState((){});});
       setState((){_tsBuffer=session;_tsPaused=true;_tsOpened=false;_tsPanel=true;_tsFocus=1;_showName=false;_tsMessage='';});
       _timer?.cancel();
+      // Pause first, then copy the last decoded frame before closing the live socket.
+      _tsStartedAt=DateTime.now();
+      await player.pause();
+      Uint8List? frame;
+      try{
+        frame=await const MethodChannel('com.plezy/exo_player').invokeMethod<Uint8List>('captureTimeshiftFrame').timeout(const Duration(milliseconds:1000));
+      }catch(_){}
+      if(!mounted||_closing!=null||_tsBuffer!=session){await session.close();return;}
+      if(frame!=null&&frame.isNotEmpty)setState(()=>_tsFrozenFrame=frame);
       await player.stop();
       if(!mounted||_closing!=null||_tsBuffer!=session){await session.close();return;}
       await session.start();
@@ -5265,7 +5276,7 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
   Future<void> _tsClear() async {
     final session=_tsBuffer;_tsBuffer=null;
     _tsTimer?.cancel();_tsTimer=null;
-    _tsOpened=false;_tsPaused=true;
+    _tsOpened=false;_tsPaused=true;_tsFrozenFrame=null;_tsStartedAt=null;
     if(session!=null)await session.close();
   }
   Future<void> _tsToggle() async {
@@ -5277,9 +5288,10 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
     try{
       if(!_tsOpened){
         if(!session.available){_tsNotify(session.ended?'No hay vídeo almacenado':'Preparando búfer…');return;}
-        await player.open(Media(session.url),isLive:true,play:true);
+        _tsPaused=false;
+        try{await player.open(Media(session.url),isLive:true,play:true);}catch(_){_tsPaused=true;rethrow;}
         if(!mounted||_tsBuffer!=session)return;
-        _tsOpened=true;_tsPaused=false;
+        _tsOpened=true;
       }else if(_tsPaused){await player.play();_tsPaused=false;}
       else{await player.pause();_tsPaused=true;}
     }catch(_){_tsNotify('No se pudo reproducir el búfer');}
@@ -5316,16 +5328,43 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
     final total=b.seconds.floor();
     final offset=(total-pos).clamp(0,total).toInt();
     final fraction=total<=0?0.0:(pos/total).clamp(0.0,1.0).toDouble();
-    Widget button(int id,IconData icon,String name)=>Expanded(child:GestureDetector(onTap:()=>unawaited(_tsAction(id)),child:Container(padding:const EdgeInsets.symmetric(vertical:6),margin:const EdgeInsets.symmetric(horizontal:4),decoration:BoxDecoration(color:_tsFocus==id?const Color(0xFF90CAF9):const Color(0xFF303948),borderRadius:BorderRadius.circular(7)),child:Column(mainAxisSize:MainAxisSize.min,children:[Icon(icon,color:_tsFocus==id?Colors.black:Colors.white),Text(name,style:TextStyle(color:_tsFocus==id?Colors.black:Colors.white,fontSize:12))]))));
-    return Container(padding:const EdgeInsets.all(14),decoration:BoxDecoration(color:const Color(0xF0212732),borderRadius:BorderRadius.circular(12)),child:Column(mainAxisSize:MainAxisSize.min,crossAxisAlignment:CrossAxisAlignment.stretch,children:[
-      Row(children:[const Text('Timeshift',style:TextStyle(color:Color(0xFF90CAF9),fontWeight:FontWeight.bold)),const Spacer(),Text(b.ended?'Búfer cerrado':_tsPaused?'En pausa':'En diferido',style:const TextStyle(color:Colors.white70))]),
-      const SizedBox(height:5),Text(_name(_channel),style:const TextStyle(color:Colors.white,fontSize:18)),
+    final base=_tsStartedAt??DateTime.now();
+    final viewing=base.add(Duration(seconds:pos));
+    final edge=base.add(Duration(seconds:total));
+    final current=(_guide[widget.epgId(_channel)]??const <_Programme>[]).where((p)=>!viewing.isBefore(p.start)&&viewing.isBefore(p.stop)).firstOrNull;
+    final poster=current?.poster??'',logo=_logo(_channel);
+    final source=_playingSource;
+    Widget button(int id,IconData icon,String name)=>GestureDetector(onTap:(){setState(()=>_tsFocus=id);unawaited(_tsAction(id));},child:Container(width:110,height:52,margin:const EdgeInsets.symmetric(horizontal:5),decoration:BoxDecoration(color:_tsFocus==id?const Color(0xFF90CAF9):const Color(0xFF242A36),borderRadius:BorderRadius.circular(8)),child:Row(mainAxisAlignment:MainAxisAlignment.center,children:[Icon(icon,size:22,color:_tsFocus==id?Colors.black:Colors.white),const SizedBox(width:5),Flexible(child:Text(name,maxLines:1,overflow:TextOverflow.ellipsis,style:TextStyle(color:_tsFocus==id?Colors.black:Colors.white,fontSize:13)))])));
+    return Container(padding:const EdgeInsets.all(16),decoration:BoxDecoration(color:const Color(0xFF10151D).withAlpha((_bannerOpacity*255/100).round()),borderRadius:BorderRadius.circular(14)),child:Column(mainAxisSize:MainAxisSize.min,crossAxisAlignment:CrossAxisAlignment.start,children:[
+      Row(crossAxisAlignment:CrossAxisAlignment.start,children:[
+        if(_showBannerPoster&&poster.startsWith('http'))...[
+          ClipRRect(borderRadius:BorderRadius.circular(7),child:Image.network(poster,width:96,height:144,cacheHeight:288,fit:BoxFit.contain,errorBuilder:(_,__,___)=>const SizedBox.shrink())),const SizedBox(width:16)],
+        Expanded(child:Column(mainAxisSize:MainAxisSize.min,crossAxisAlignment:CrossAxisAlignment.start,children:[
+          Row(children:[const Expanded(child:Text('Información del programa',style:TextStyle(color:Color(0xFF90CAF9),fontSize:13))),Text(current==null?_clock(viewing):'${_clock(current.start)} – ${_clock(current.stop)}',style:const TextStyle(color:Colors.white70,fontSize:13))]),
+          const SizedBox(height:5),
+          EpgColorText(current?.title??_name(_channel),maxLines:2,overflow:TextOverflow.ellipsis,style:const TextStyle(color:Colors.white,fontSize:19,fontWeight:FontWeight.bold)),
+          const SizedBox(height:5),
+          Text('Timeshift · ${b.ended?'Búfer cerrado':_tsPaused?'En pausa':'En diferido'}',style:const TextStyle(color:Color(0xFF90CAF9),fontSize:14)),
+          Row(children:[Expanded(flex:3,child:EpgColorText(current?.subtitle??'',maxLines:2,overflow:TextOverflow.ellipsis,style:const TextStyle(color:Colors.white70,fontSize:13))),const SizedBox(width:12),Flexible(flex:2,child:Align(alignment:Alignment.centerRight,child:Text('Fuente: ${source.sourceName} / ${source.group}',maxLines:1,overflow:TextOverflow.ellipsis,style:const TextStyle(color:Colors.white70,fontSize:12))))]),
+          if(current!=null&&current.displayDescription.isNotEmpty)...[const SizedBox(height:8),EpgColorText(current.displayDescription,maxLines:4,overflow:TextOverflow.ellipsis,style:const TextStyle(color:Colors.white,fontSize:14))],
+        ])),
+      ]),
+      const SizedBox(height:12),
+      Row(crossAxisAlignment:CrossAxisAlignment.center,children:[
+        SizedBox(width:96,height:64,child:logo.isEmpty?const Icon(Icons.tv,color:Colors.white,size:36):Image.network(logo,cacheWidth:240,fit:BoxFit.contain,errorBuilder:(_,__,___)=>const Icon(Icons.tv,color:Colors.white,size:36))),
+        const SizedBox(width:16),
+        Expanded(child:Column(mainAxisSize:MainAxisSize.min,children:[
+          Row(children:[Text(_clock(viewing),style:const TextStyle(color:Colors.white70,fontSize:14)),Expanded(child:Row(mainAxisAlignment:MainAxisAlignment.center,children:[Flexible(child:Text(_name(_channel),maxLines:1,overflow:TextOverflow.ellipsis,style:const TextStyle(color:Colors.white,fontSize:21,fontWeight:FontWeight.bold))),if(_showBannerTechnical&&_compactTechnical.isNotEmpty)...[const SizedBox(width:12),Flexible(child:Text(_compactTechnical,maxLines:1,overflow:TextOverflow.ellipsis,style:const TextStyle(color:Colors.white70,fontSize:13)))]])),Text(b.ended?_clock(edge):'● ${_clock(edge)}',style:TextStyle(color:b.ended?Colors.white70:Colors.redAccent,fontSize:14))]),
+          const SizedBox(height:8),
+          ClipRRect(borderRadius:BorderRadius.circular(4),child:LinearProgressIndicator(value:fraction,minHeight:6,color:const Color(0xFF90CAF9),backgroundColor:Colors.white24)),
+          const SizedBox(height:5),
+          Row(children:[Text('Retraso: ${_tsClock(offset)}',style:const TextStyle(color:Colors.white70,fontSize:12)),const Spacer(),Text('Búfer: ${(b.bytes/1048576).toStringAsFixed(0)} / 512 MB',style:const TextStyle(color:Colors.white70,fontSize:12))]),
+        ])),
+      ]),
       if(b.reason.isNotEmpty)Text(b.reason,style:const TextStyle(color:Colors.amber,fontSize:12)),
       if(_tsMessage.isNotEmpty)Text(_tsMessage,style:const TextStyle(color:Colors.amber,fontSize:12)),
-      const SizedBox(height:6),LinearProgressIndicator(value:fraction,backgroundColor:Colors.white24,color:const Color(0xFF90CAF9)),
-      const SizedBox(height:4),Row(children:[Text(_tsClock(pos),style:const TextStyle(color:Colors.white70)),const Spacer(),Text('−${_tsClock(offset)} · ${(b.bytes/1048576).toStringAsFixed(0)} MB',style:const TextStyle(color:Colors.white70))]),
-      const SizedBox(height:8),Row(children:[button(0,Icons.fast_rewind,'−30 s'),button(1,_tsPaused?Icons.play_arrow:Icons.pause,_tsPaused?'Reproducir':'Pausa'),button(2,Icons.fast_forward,'+30 s'),button(3,Icons.live_tv,'Directo')]),
-      const SizedBox(height:5),const Text('← → Mover · OK Seleccionar · Atrás Ocultar / volver al directo',style:TextStyle(color:Colors.white54,fontSize:11)),
+      const SizedBox(height:12),
+      Row(mainAxisAlignment:MainAxisAlignment.center,children:[button(0,Icons.fast_rewind,'−30 s'),button(1,_tsPaused?Icons.play_arrow:Icons.pause,_tsPaused?'Reproducir':'Pausa'),button(2,Icons.fast_forward,'+30 s'),button(3,Icons.live_tv,'Directo')]),
     ]));
   }
   KeyEventResult? _tsKey(KeyEvent event){
@@ -6290,6 +6329,7 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
           left: _verticalGuide ? verticalVideo.left : _zoomRect?.left ?? (_preview ? 20 : 0), bottom: _zoomRect != null || _smallVideo ? null : 0,
           width: _verticalGuide ? verticalVideo.width : _zoomRect?.width ?? (_preview ? 288 : null), height: _verticalGuide ? verticalVideo.height : _zoomRect?.height ?? (_preview ? 162 : null),
           child: SizedBox(key: _videoKey, child: Opacity(opacity: !_showGuidePreview && _smallVideo && !_zooming ? 0 : 1, child: Video(player: _player!)))),
+        if(_tsFrozenFrame!=null&&!_preview&&!_verticalGuide)Positioned.fill(child:IgnorePointer(child:ColoredBox(color:Colors.black,child:Image.memory(_tsFrozenFrame!,fit:BoxFit.contain,gaplessPlayback:true)))),
         if (_preview && _showGuidePreview && !_zooming) const Positioned(left: 20, top: 16, width: 288, height: 162, child: IgnorePointer(child: CustomPaint(painter: _PreviewCornerMask()))),
         if (_verticalGuide && _showGuidePreview) Positioned.fromRect(rect:verticalVideo,child:const IgnorePointer(child:CustomPaint(painter:_PreviewCornerMask()))),
         if ((_showGuidePreview || !_smallVideo) && _showLoadingIndicator && _tuned && !_ready && !_failed && (_smallVideo || _autoFirstReady!=null)) Positioned(

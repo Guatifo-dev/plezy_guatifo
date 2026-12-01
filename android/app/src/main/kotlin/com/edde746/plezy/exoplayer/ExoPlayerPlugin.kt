@@ -242,6 +242,11 @@ class ExoPlayerPlugin :
       "play" -> handlePlay(result)
       "pause" -> handlePause(result)
       "stop" -> handleStop(result)
+      "captureTimeshiftFrame" -> runOnMain {
+        val core = playerCore
+        if (usingMpvFallback || core == null) result.success(null)
+        else core.captureTimeshiftFrame { bytes -> result.success(bytes) }
+      }
       "seek" -> handleSeek(call, result)
       "setVolume" -> handleSetVolume(call, result)
       "setRate" -> handleSetRate(call, result)

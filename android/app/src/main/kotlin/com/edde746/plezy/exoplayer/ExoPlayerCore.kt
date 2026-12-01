@@ -3830,6 +3830,48 @@ class ExoPlayerCore(private val activity: Activity) :
     exoPlayer?.pause()
   }
 
+  // A bounded snapshot of the actual decoded surface, before stop releases it.
+  fun captureTimeshiftFrame(done: (ByteArray?) -> Unit) {
+    val view = surfaceView
+    if (android.os.Build.VERSION.SDK_INT < 24 || disposing || view == null ||
+        !view.holder.surface.isValid || view.width <= 0 || view.height <= 0) {
+      done(null)
+      return
+    }
+    val scale = minOf(1.0, 1920.0 / view.width, 1080.0 / view.height)
+    val bitmap = try {
+      android.graphics.Bitmap.createBitmap(
+        (view.width * scale).toInt().coerceAtLeast(1),
+        (view.height * scale).toInt().coerceAtLeast(1),
+        android.graphics.Bitmap.Config.ARGB_8888
+      )
+    } catch (e: Exception) { done(null); return }
+    val finished = java.util.concurrent.atomic.AtomicBoolean(false)
+    val timeout = Runnable { if (finished.compareAndSet(false, true)) done(null) }
+    handler.postDelayed(timeout, 700L)
+    try {
+      android.view.PixelCopy.request(view, bitmap, { status ->
+        handler.removeCallbacks(timeout)
+        if (finished.compareAndSet(false, true)) {
+          val bytes = try {
+            if (status == android.view.PixelCopy.SUCCESS && !disposing) {
+              java.io.ByteArrayOutputStream().use { out ->
+                bitmap.compress(android.graphics.Bitmap.CompressFormat.JPEG, 92, out)
+                out.toByteArray()
+              }
+            } else null
+          } catch (e: Exception) { null }
+          bitmap.recycle()
+          done(bytes)
+        } else bitmap.recycle()
+      }, handler)
+    } catch (e: Exception) {
+      handler.removeCallbacks(timeout)
+      bitmap.recycle()
+      if (finished.compareAndSet(false, true)) done(null)
+    }
+  }
+
   fun stop() {
     stopFrameWatchdog()
     cancelDecoderHangCheck()
