@@ -880,6 +880,7 @@ class PlezyActivity : FlutterActivity() {
   override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
     super.configureFlutterEngine(flutterEngine)
     VisionSmbChannel.register(this, flutterEngine.dartExecutor.binaryMessenger)
+    VisionRecordingChannel.register(this, flutterEngine.dartExecutor.binaryMessenger)
     flutterEngine.plugins.add(MpvPlayerPlugin())
     flutterEngine.plugins.add(ExoPlayerPlugin())
     flutterEngine.plugins.add(MpvAudioPlayerPlugin())
