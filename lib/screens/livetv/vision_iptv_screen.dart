@@ -6183,11 +6183,6 @@ class _IptvBatchDialogState extends State<_IptvBatchDialog>{
   late final List<int> _order=List.generate(widget.names.length,(i)=>i);
   late final Set<int> _selected={...?widget.selected};
   late int _index=widget.initial;
-  int _action=-1;
-  bool _actionBusy=false;
-  List<int> get _actions {final p=widget.entries[_index];return [if(widget.canRecord(p)||widget.isRecorded(p))0,if(p.start.isAfter(DateTime.now())||widget.isReminded(p))1];}
-  Future<void> _runAction(int action) async {if(_actionBusy||!_actions.contains(action))return;setState((){_action=-1;_actionBusy=true;});try{final p=widget.entries[_index];if(action==0){await widget.onRecord(p);}else{await widget.onReminder(p);}}finally{if(mounted){setState(()=>_actionBusy=false);_focus.requestFocus();}}}
-  Widget _actionButton(int id,bool marked)=>GestureDetector(onTap:()=>unawaited(_runAction(id)),child:Container(width:34,height:30,decoration:BoxDecoration(color:_action==id?const Color(0xFF90CAF9):const Color(0xFF303948),borderRadius:BorderRadius.circular(6)),child:Icon(id==0?Icons.fiber_manual_record:marked?Icons.notifications_active:Icons.notifications_none,size:20,color:id==0?(marked?Colors.red:Colors.redAccent):_action==id?Colors.black:marked?const Color(0xFF90CAF9):Colors.white)));
   final _scroll=ScrollController();
   bool _moving=false,_actions=false;
   int _action=0;
@@ -6620,6 +6615,11 @@ class _ProgrammeInfoDialog extends StatefulWidget {
 }
 class _ProgrammeInfoDialogState extends State<_ProgrammeInfoDialog>{
   late int _index=widget.initial;
+  int _action=-1;
+  bool _actionBusy=false;
+  List<int> get _actions {final p=widget.entries[_index];return [if(widget.canRecord(p)||widget.isRecorded(p))0,if(p.start.isAfter(DateTime.now())||widget.isReminded(p))1];}
+  Future<void> _runAction(int action) async {if(_actionBusy||!_actions.contains(action))return;setState((){_action=-1;_actionBusy=true;});try{final p=widget.entries[_index];if(action==0){await widget.onRecord(p);}else{await widget.onReminder(p);}}finally{if(mounted){setState(()=>_actionBusy=false);_focus.requestFocus();}}}
+  Widget _actionButton(int id,bool marked)=>GestureDetector(onTap:()=>unawaited(_runAction(id)),child:Container(width:34,height:30,decoration:BoxDecoration(color:_action==id?const Color(0xFF90CAF9):const Color(0xFF303948),borderRadius:BorderRadius.circular(6)),child:Icon(id==0?Icons.fiber_manual_record:marked?Icons.notifications_active:Icons.notifications_none,size:20,color:id==0?(marked?Colors.red:Colors.redAccent):_action==id?Colors.black:marked?const Color(0xFF90CAF9):Colors.white)));
   final _scroll=ScrollController();
   final _focus=FocusNode();
   String _time(DateTime d){final t=d.toLocal();return '${t.hour.toString().padLeft(2,'0')}:${t.minute.toString().padLeft(2,'0')}';}
@@ -6664,7 +6664,7 @@ class _ProgrammeInfoDialogState extends State<_ProgrammeInfoDialog>{
         SizedBox(width:30,child:Center(child:Icon(Icons.chevron_left,size:30,color:_index>0?blue:Colors.white24))),
         Flexible(flex:3,child:LayoutBuilder(builder:(_,constraints){
           final h=constraints.maxHeight;
-          final posterHeight=(h*(_actions.isEmpty?.575:.50)).clamp(0.0,212.75).toDouble();
+          final posterHeight=(h*(_actions.isEmpty ? 0.575 : 0.50)).clamp(0.0,212.75).toDouble();
           return Column(mainAxisAlignment:MainAxisAlignment.center,children:[
             if(p.poster.startsWith('http'))...[
               SizedBox(height:posterHeight,width:posterHeight*2/3,child:ClipRRect(borderRadius:BorderRadius.circular(10),child:Image.network(p.poster,key:ValueKey(p.poster),fit:BoxFit.cover,cacheHeight:480,errorBuilder:(_,__,___)=>const Icon(Icons.image_not_supported_outlined,color:Colors.white38,size:42)))),
