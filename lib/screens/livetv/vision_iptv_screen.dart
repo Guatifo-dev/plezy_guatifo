@@ -6801,18 +6801,29 @@ class _EpgChannelPickerState extends State<_EpgChannelPicker> {
   final _results = FocusNode();
   final _scroll = ScrollController();
   int _index = 0;
-  late final Map<String, String> _searchKeys = {for (final id in widget.ids) id: '${widget.names[id]} $id'.toLowerCase()};
+  late final Map<String, String> _searchKeys = {for (final id in widget.ids) id: _normalizeIptvSearch('${widget.names[id] ?? id} $id')};
   late List<String> _filtered = widget.ids;
   late final TextEditingController _queryController;
   @override
   void initState() {
     super.initState();
-    final initial = widget.title.trim().split(RegExp(r'\s+')).take(3).join(' ');
-    _queryController = TextEditingController(text: initial);
+    final words = widget.title.trim().split(RegExp(r'\s+')).where((word) => word.isNotEmpty).take(3).toList();
+    var initial = words.join(' ');
     _filtered = _matches(initial);
+    if (_filtered.isEmpty) {
+      for (final word in words) {
+        final matches = _matches(word);
+        if (matches.isNotEmpty) {
+          initial = word;
+          _filtered = matches;
+          break;
+        }
+      }
+    }
+    _queryController = TextEditingController(text: initial);
   }
   List<String> _matches(String query) {
-    final terms = query.toLowerCase().trim().split(RegExp(r'\s+')).where((t) => t.isNotEmpty).toList();
+    final terms = _normalizeIptvSearch(query).trim().split(RegExp(r'\s+')).where((t) => t.isNotEmpty).toList();
     return terms.isEmpty ? widget.ids : widget.ids.where((id) => terms.every((term) => _searchKeys[id]!.contains(term))).toList();
   }
   void _filter(String query) {
