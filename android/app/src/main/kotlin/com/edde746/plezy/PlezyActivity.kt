@@ -749,6 +749,7 @@ class PlezyActivity : FlutterActivity() {
     // app switch, or exit), even if Flutter keeps the engine and widget tree.
     TrailerPreviewPlayerManager.stop()
     activityStarted = false
+    VisionAutoStart.visible = false
     if (isAndroidTvDevice()) flutterSurfaceReconnectPending = true
     appIconChannel.onStop()
     super.onStop()
@@ -757,6 +758,8 @@ class PlezyActivity : FlutterActivity() {
   override fun onStart() {
     super.onStart()
     activityStarted = true
+    VisionAutoStart.visible = true
+    VisionAutoStart.sync(this)
     appIconChannel.onStart()
     tryReconnectFlutterSurface()
   }
@@ -879,6 +882,9 @@ class PlezyActivity : FlutterActivity() {
 
   override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
     super.configureFlutterEngine(flutterEngine)
+    MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "com.plezy/vision_autostart").setMethodCallHandler { call, result ->
+      if (call.method == "sync") result.success(VisionAutoStart.sync(this)) else result.notImplemented()
+    }
     VisionSmbChannel.register(this, flutterEngine.dartExecutor.binaryMessenger)
     VisionRecordingChannel.register(this, flutterEngine.dartExecutor.binaryMessenger)
     flutterEngine.plugins.add(MpvPlayerPlugin())

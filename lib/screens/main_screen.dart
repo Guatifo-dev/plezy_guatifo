@@ -61,6 +61,7 @@ import '../services/fullscreen_state_manager.dart';
 import '../providers/companion_remote_provider.dart';
 import '../utils/desktop_window_padding.dart';
 import '../services/deep_links/deep_link_launcher.dart';
+import '../services/deep_links/deep_link.dart';
 import '../services/deep_links/deep_link_service.dart';
 import '../widgets/music/mini_player.dart';
 import '../widgets/navigation_label_fit.dart';
@@ -880,7 +881,13 @@ class _MainScreenState extends State<MainScreen>
     final session = _deepLinkSession ??= DeepLinkSession(
       profileId: context.read<ActiveProfileProvider>().activeId,
       launch: (link) async {
-        if (mounted) await launchDeepLink(context, link, isOffline: _isOffline);
+        if (!mounted) return;
+        if (link is OpenLink && link.iptv) {
+          if (ModalRoute.of(context)?.isCurrent != true || _currentTab == NavigationTabId.liveTv) return;
+          _selectTab(NavigationTabId.liveTv);
+          return;
+        }
+        await launchDeepLink(context, link, isOffline: _isOffline);
       },
     );
     DeepLinkService.instance.attach(session);

@@ -46,7 +46,7 @@ sealed class DeepLink {
     }
     final profile = _param(params, 'profile');
     return switch (uri.host.toLowerCase()) {
-      OpenLink.host => OpenLink(profile: profile),
+      OpenLink.host => OpenLink(profile: profile, iptv: params['iptv'] == '1'),
       PlayLink.host => PlayLink._parse(params, profile),
       LiveLink.host => LiveLink._parse(params, profile),
       ExternalPlayerReturnLink.host => ExternalPlayerReturnLink(uri),
@@ -65,12 +65,13 @@ sealed class DeepLink {
 
 /// `plezy://open`: bring the app forward, as [profile] when the link names one.
 final class OpenLink extends DeepLink {
-  const OpenLink({super.profile});
+  const OpenLink({super.profile, this.iptv = false});
+  final bool iptv;
 
   static const host = 'open';
 
   @override
-  Uri toUri() => DeepLink._uri(host, _profileParam);
+  Uri toUri() => DeepLink._uri(host, {..._profileParam, if (iptv) 'iptv': '1'});
 }
 
 /// How a link to a show or season picks what to play.
