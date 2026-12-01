@@ -106,7 +106,9 @@ class _VisionTimeshiftBuffer {
       if(bytes+data.length>maxBytes){reason='Límite de búfer alcanzado';_ending=true;return;}
       final file=File('${_dir!.path}/segment_${_segments.length}.ts');
       await file.writeAsBytes(data,flush:false);
-      bytes+=data.length;_segments.add((file,duration));changed();
+      bytes+=data.length;_segments.add((file,duration));
+      if(_segments.length<=5||_segments.length%15==0)debugPrint('[VisionTS] segment ${_segments.length} duration=${duration.toStringAsFixed(3)}s media=${seconds.toStringAsFixed(3)}s wall=${wall.elapsedMilliseconds}ms PCR=${firstPcr!=null&&lastPcr!=null}');
+      changed();
       segment=BytesBuilder();
       if(pat!=null)segment.add(pat!);
       if(pmt!=null)segment.add(pmt!);
@@ -5231,7 +5233,11 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
   _VisionTimeshiftBuffer? _tsBuffer;
   bool _tsBusy=false,_tsPaused=true,_tsOpened=false,_tsPanel=true;
   int _tsFocus=1;
-  Timer? _tsTimer,_tsHideTimer;
+  Timer? _tsTimer,_tsHideTimer,_tsSeekTimer,_tsProgressTimer;
+  final Stopwatch _tsElapsed=Stopwatch();
+  bool _tsSeeking=false,_tsProgress=false;
+  int? _tsSeekTarget;
+  int _tsSeekDelta=0;
   bool _tsConfirming=false,_tsLifecyclePaused=false;
   String _tsMessage='';
   Uint8List? _tsFrozenFrame;
@@ -5239,7 +5245,8 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
   void _tsShowPanel(){
     if(!mounted||_tsBuffer==null)return;
     _tsHideTimer?.cancel();
-    setState(()=>_tsPanel=true);
+    _tsProgressTimer?.cancel();
+    setState((){_tsPanel=true;_tsProgress=false;});
     if(_bannerSeconds>0)_tsHideTimer=Timer(Duration(seconds:_bannerSeconds),(){if(mounted&&_tsBuffer!=null)setState(()=>_tsPanel=false);});
   }
   void _tsHidePanel(){
@@ -5248,7 +5255,7 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
   }
   Future<bool> _tsConfirmEnd() async {
     if(_tsBuffer==null)return true;
-    if(_tsConfirming||_tsBusy||!mounted)return false;
+    if(_tsConfirming||_tsBusy||_tsSeeking||!mounted)return false;
     _tsConfirming=true;
     try{
       final choice=await _consultationDialog<int>(builder:(_)=>_VisionReminderMenu(title:'Finalizar Timeshift',subtitle:'Se perderá el contenido almacenado en el búfer. ¿Deseas continuar?',rows:const [(0,'Cancelar','Conservar Timeshift',Icons.close),(1,'Finalizar Timeshift','Eliminar el búfer',Icons.stop)]));
@@ -5288,6 +5295,7 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
       _timer?.cancel();
       // Pause first, then copy the last decoded frame before closing the live socket.
       _tsStartedAt=DateTime.now();
+      _tsElapsed..reset()..start();
       await player.pause();
       Uint8List? frame;
       for(var attempt=0;attempt<3;attempt++){
@@ -5329,11 +5337,13 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
   Future<void> _tsClear() async {
     final session=_tsBuffer;_tsBuffer=null;
     _tsTimer?.cancel();_tsTimer=null;_tsHideTimer?.cancel();_tsHideTimer=null;
+    _tsSeekTimer?.cancel();_tsProgressTimer?.cancel();_tsSeekTarget=null;_tsProgress=false;_tsSeekDelta=0;_tsElapsed..stop()..reset();
     _tsOpened=false;_tsPaused=true;_tsFrozenFrame=null;_tsStartedAt=null;
     if(session!=null)await session.close();
   }
   Future<void> _tsToggle() async {
-    if(_tsBusy)return;
+    if(_tsBusy||_tsSeeking)return;
+    _tsSeekTimer?.cancel();_tsSeekTarget=null;
     final session=_tsBuffer,player=_player;
     if(session==null){await _tsStart();return;}
     if(player==null)return;
@@ -5352,14 +5362,55 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
   }
   Future<void> _tsSeek(int delta) async {
     final player=_player,session=_tsBuffer;
-    if(_tsBusy||player==null||session==null||!_tsOpened)return;
+    if(_tsBusy||_tsConfirming||player==null||session==null||!_tsOpened)return;
     final maxMs=(session.seconds*1000).round();
-    final target=(player.state.position.inMilliseconds+delta*1000).clamp(0,maxMs>1000?maxMs-1000:0).toInt();
-    try{await player.seek(Duration(milliseconds:target));}catch(_){_tsNotify('No se pudo desplazar el búfer');}
-    if(mounted)setState((){});
+    final origin=_tsSeekTarget??player.state.position.inMilliseconds;
+    _tsSeekTarget=(origin+delta*1000).clamp(0,maxMs>1000?maxMs-1000:0).toInt();
+    _tsSeekDelta=delta;
+    if(!_tsPanel&&!_preview&&!_verticalGuide){
+      _tsProgressTimer?.cancel();
+      if(mounted)setState(()=>_tsProgress=true);
+      _tsProgressTimer=Timer(const Duration(seconds:3),(){if(mounted)setState(()=>_tsProgress=false);});
+    }else if(mounted){setState((){});}
+    _tsSeekTimer?.cancel();
+    _tsSeekTimer=Timer(const Duration(milliseconds:180),()=>unawaited(_tsDrainSeek()));
+  }
+  Future<void> _tsDrainSeek() async {
+    if(_tsSeeking||_tsBusy||_tsConfirming||_tsSeekTarget==null)return;
+    final player=_player,session=_tsBuffer;
+    if(player==null||session==null||!_tsOpened){_tsSeekTarget=null;return;}
+    _tsSeeking=true;
+    try{
+      while(mounted&&identical(_tsBuffer,session)&&identical(_player,player)&&_tsSeekTarget!=null){
+        final target=_tsSeekTarget!;
+        debugPrint('[VisionTS] seek target=${target}ms position=${player.state.position.inMilliseconds}ms');
+        await player.seek(Duration(milliseconds:target));
+        await Future<void>.delayed(const Duration(milliseconds:350));
+        if(_tsSeekTarget==target)_tsSeekTarget=null;
+      }
+    }catch(e){_tsSeekTarget=null;_tsNotify('No se pudo desplazar el búfer');debugPrint('[VisionTS] seek: ${e.runtimeType}');}
+    finally{_tsSeeking=false;if(mounted)setState((){});}
+  }
+  int get _tsPosition=>_tsOpened?((_tsSeekTarget??_player?.state.position.inMilliseconds??0)~/1000):0;
+  // The upstream may deliver a burst of older TS packets on reconnect.
+  // Show elapsed local time as an estimate of the live edge, not the sum of EXTINF.
+  int get _tsDelay=>(_tsElapsed.elapsed.inSeconds-_tsPosition).clamp(0,1<<30).toInt();
+  Widget _tsSeekProgress(){
+    final b=_tsBuffer!;
+    final total=b.seconds.floor(),pos=_tsPosition;
+    final fraction=total<=0?0.0:(pos/total).clamp(0.0,1.0).toDouble();
+    final base=_tsStartedAt??DateTime.now();
+    return IgnorePointer(child:Container(padding:const EdgeInsets.symmetric(horizontal:20,vertical:12),decoration:BoxDecoration(color:const Color(0xDD10151D),borderRadius:BorderRadius.circular(10)),child:Column(mainAxisSize:MainAxisSize.min,children:[
+      Row(mainAxisAlignment:MainAxisAlignment.center,children:[Icon(_tsSeekDelta<0?Icons.fast_rewind:Icons.fast_forward,color:Colors.white,size:22),const SizedBox(width:8),Text(_tsSeekDelta<0?'−30 s':'+30 s',style:const TextStyle(color:Colors.white,fontSize:15))]),
+      const SizedBox(height:8),
+      Row(children:[Text(_clock(base.add(Duration(seconds:pos))),style:const TextStyle(color:Colors.white70,fontSize:13)),const Spacer(),Text(b.ended?'Fin del búfer':'Directo · aprox. −${_tsClock(_tsDelay)}',style:const TextStyle(color:Colors.white70,fontSize:13))]),
+      const SizedBox(height:6),
+      ClipRRect(borderRadius:BorderRadius.circular(4),child:LinearProgressIndicator(value:fraction,minHeight:5,color:const Color(0xFF90CAF9),backgroundColor:Colors.white24)),
+    ])));
   }
   Future<void> _tsLive() async {
-    if(_tsBusy||_tsBuffer==null)return;
+    if(_tsBusy||_tsSeeking||_tsBuffer==null)return;
+    _tsSeekTimer?.cancel();_tsSeekTarget=null;
     _tsBusy=true;
     final player=_player;
     try{
@@ -5377,17 +5428,17 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
   String _tsClock(int seconds)=>Duration(seconds:seconds<0?0:seconds).toString().split('.').first;
   Widget _tsOverlay(){
     final b=_tsBuffer!;
-    final pos=_tsOpened?(_player?.state.position.inSeconds??0):0;
+    final pos=_tsPosition;
     final total=b.seconds.floor();
-    final offset=(total-pos).clamp(0,total).toInt();
+    final offset=_tsDelay;
     final fraction=total<=0?0.0:(pos/total).clamp(0.0,1.0).toDouble();
     final base=_tsStartedAt??DateTime.now();
     final viewing=base.add(Duration(seconds:pos));
-    final edge=base.add(Duration(seconds:total));
+    final edge=b.ended?base.add(Duration(seconds:total)):base.add(_tsElapsed.elapsed);
     final current=(_guide[widget.epgId(_channel)]??const <_Programme>[]).where((p)=>!viewing.isBefore(p.start)&&viewing.isBefore(p.stop)).firstOrNull;
     final poster=current?.poster??'',logo=_logo(_channel);
     final source=_playingSource;
-    Widget button(int id,IconData icon,String name)=>GestureDetector(onTap:(){setState(()=>_tsFocus=id);unawaited(_tsAction(id));},child:Container(width:88,height:32,margin:const EdgeInsets.symmetric(horizontal:4),decoration:BoxDecoration(color:_tsFocus==id?const Color(0xFF90CAF9):const Color(0xFF242A36),borderRadius:BorderRadius.circular(8)),child:Row(mainAxisAlignment:MainAxisAlignment.center,children:[Icon(icon,size:17,color:_tsFocus==id?Colors.black:Colors.white),const SizedBox(width:5),Flexible(child:Text(name,maxLines:1,overflow:TextOverflow.ellipsis,style:TextStyle(color:_tsFocus==id?Colors.black:Colors.white,fontSize:13)))])));
+    Widget button(int id,IconData icon,String name)=>Semantics(button:true,label:name,child:GestureDetector(onTap:(){setState(()=>_tsFocus=id);unawaited(_tsAction(id));},child:Container(width:52,height:32,margin:const EdgeInsets.symmetric(horizontal:4),decoration:BoxDecoration(color:_tsFocus==id?const Color(0xFF90CAF9):const Color(0xFF242A36),borderRadius:BorderRadius.circular(8)),child:Center(child:Icon(icon,size:22,color:_tsFocus==id?Colors.black:Colors.white)))));
     return Container(padding:const EdgeInsets.all(16),decoration:BoxDecoration(color:const Color(0xFF10151D).withAlpha((_bannerOpacity*255/100).round()),borderRadius:BorderRadius.circular(14)),child:Column(mainAxisSize:MainAxisSize.min,crossAxisAlignment:CrossAxisAlignment.start,children:[
       Row(crossAxisAlignment:CrossAxisAlignment.start,children:[
         if(_showBannerPoster&&poster.startsWith('http'))...[
@@ -5411,7 +5462,7 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
           const SizedBox(height:8),
           ClipRRect(borderRadius:BorderRadius.circular(4),child:LinearProgressIndicator(value:fraction,minHeight:6,color:const Color(0xFF90CAF9),backgroundColor:Colors.white24)),
           const SizedBox(height:5),
-          Row(children:[Text('Retraso: ${_tsClock(offset)}',style:const TextStyle(color:Colors.white70,fontSize:12)),const Spacer(),Text('Búfer: ${(b.bytes/1048576).toStringAsFixed(0)} / 512 MB',style:const TextStyle(color:Colors.white70,fontSize:12))]),
+          Row(children:[Text('Aprox. −${_tsClock(offset)} del directo',style:const TextStyle(color:Colors.white70,fontSize:12)),const Spacer(),Text('Búfer: ${(b.bytes/1048576).toStringAsFixed(0)} / 512 MB',style:const TextStyle(color:Colors.white70,fontSize:12))]),
         ])),
       ]),
       if(b.reason.isNotEmpty)Text(b.reason,style:const TextStyle(color:Colors.amber,fontSize:12)),
@@ -6410,6 +6461,7 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
           left: _verticalGuide ? verticalVideo.left : _preview ? 20 : 0, bottom: _smallVideo ? null : 0,
           child: const Center(child: Text('No se pudo reproducir el canal.'))),
         if(_tsBuffer!=null&&_tsPanel&&!_preview&&!_verticalGuide)Positioned(left:24,right:24,bottom:24,child:_tsOverlay()),
+        if(_tsBuffer!=null&&_tsProgress&&!_tsPanel&&!_preview&&!_verticalGuide)Positioned(left:24,right:24,bottom:24,child:_tsSeekProgress()),
         if(_tsBuffer==null&&_tsMessage.isNotEmpty&&!_preview&&!_verticalGuide)Positioned(left:24,right:24,bottom:24,child:Center(child:Text(_tsMessage,style:const TextStyle(color:Colors.amber)))),
         if (_tsBuffer==null && !_preview && !_verticalGuide && _showName && !_showChannels) Positioned(left: 24, right: 24, bottom: 24, child: _infoBanner()),
         if ((_preview || _verticalGuide) && _technicalVisible && _showName) Positioned(left: 20, bottom: 20, right: 20, child: ColoredBox(color: Colors.black87, child: Padding(padding: const EdgeInsets.all(12), child: Text(_technical, style: const TextStyle(color: Colors.white))))),
