@@ -31,7 +31,9 @@ final _visionRecorder = _VisionRecorder();
 
 // Read-only HLS EVENT view of a growing recording. No additional capture or disk copy.
 class _VisionChasePlayback {
-  _VisionChasePlayback(this.key,this.partial);
+  _VisionChasePlayback(this.key,this.partial,{this.nearLive=false});
+  final bool nearLive;
+  int _lastManifestLog=0;
   final String key,partial;
   HttpServer? _server;
   Timer? _timer;
@@ -54,10 +56,11 @@ class _VisionChasePlayback {
   }
   Future<void> start() async {
     _server=await HttpServer.bind(InternetAddress.loopbackIPv4,0);
+    if(_closed){await _server!.close(force:true);throw StateError('Sesión cerrada');}
     _server!.listen((r)=>unawaited(_serve(r)));
     await _scan();
     if(_closed)return;
-    _timer=Timer.periodic(const Duration(milliseconds:700),(_)=>unawaited(_scan()));
+    _timer=Timer.periodic(Duration(milliseconds:nearLive?300:700),(_)=>unawaited(_scan()));
     final wait=Stopwatch()..start();
     while(!available&&!ended&&error==null&&!_closed&&wait.elapsedMilliseconds<20000){
       await Future<void>.delayed(const Duration(milliseconds:200));
@@ -148,7 +151,8 @@ class _VisionChasePlayback {
       response.headers.set('Cache-Control','no-store');
       if(request.uri.path=='/recording.m3u8'){
         response.headers.contentType=ContentType('application','vnd.apple.mpegurl');
-        final lines=['#EXTM3U','#EXT-X-VERSION:3','#EXT-X-TARGETDURATION:15','#EXT-X-MEDIA-SEQUENCE:0','#EXT-X-PLAYLIST-TYPE:EVENT','#EXT-X-START:TIME-OFFSET=0.0,PRECISE=YES'];
+        final lines=['#EXTM3U','#EXT-X-VERSION:3','#EXT-X-TARGETDURATION:15','#EXT-X-MEDIA-SEQUENCE:0','#EXT-X-PLAYLIST-TYPE:EVENT',if(!nearLive)'#EXT-X-START:TIME-OFFSET=0.0,PRECISE=YES'];
+        if(nearLive){final now=DateTime.now().millisecondsSinceEpoch;if(now-_lastManifestLog>=10000){_lastManifestLog=now;debugPrint('[VisionChase] shared manifest segments=${_segments.length} duration=${seconds.toStringAsFixed(1)} ended=$ended');}}
         for(var i=0;i<_segments.length;i++){lines.add('#EXTINF:${_segments[i].$3.toStringAsFixed(3)},');lines.add('segment_$i.ts');}
         if(ended)lines.add('#EXT-X-ENDLIST');
         response.write(lines.join('\n')+'\n');
@@ -164,7 +168,7 @@ class _VisionChasePlayback {
         if(seg.$5!=null)response.add(seg.$5!);
         await response.addStream(file.openRead(seg.$1,seg.$2));
       }
-    }catch(_){}finally{try{await response.close();}catch(_){}}
+    }catch(e){if(!_closed&&nearLive)debugPrint('[VisionChase] shared HTTP: ${e.runtimeType}');}finally{try{await response.close();}catch(_){}}
   }
   Future<void> close() async {
     _closed=true;_timer?.cancel();
@@ -4531,15 +4535,15 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
         if(j==null||!_visionRecorder.active(j))break;
         final path=j['partial'];
         if(path is String&&j['writing']==true){
-          final session=_VisionChasePlayback(key,path);
+          final session=_VisionChasePlayback(key,path,nearLive:true);
           _sharedRecording=session;
           try{
             await session.start();
             if(!mounted||_closing!=null||!identical(player,_player)||_sharedRecording!=session){await session.close();return;}
+            // Let the HLS engine choose a safe live position from the EVENT playlist.
+            // A seek immediately after open can run before the native timeline is ready.
             await player.open(Media(session.url),isLive:true,play:true);
             if(!mounted||_closing!=null||!identical(player,_player))return;
-            final edge=(session.seconds*1000).round();
-            if(edge>6000)await player.seek(Duration(milliseconds:edge-5000));
             _sharedWaiting=false;
             debugPrint('[VisionChase] shared recording opened');
             _scheduleResize();return;
@@ -4734,9 +4738,9 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
     final resolvedName=recordedChannel==null?(j['name'] as String? ??''):_name(recordedChannel);
     final start=DateTime.fromMillisecondsSinceEpoch((j['programmeStart']??j['start']) as int);
     final stop=DateTime.fromMillisecondsSinceEpoch((j['programmeStop']??j['stop']) as int);
-    await _clearSharedRecording();
-    final chase=growing?_VisionChasePlayback(key,path):null;
+    final suspendedShared=_sharedRecording;
     _associationTesting=true;_associationWasTuned=_tuned&&_player!=null;
+    final chase=growing?_VisionChasePlayback(key,path):null;
     setState(()=>_recordingPlayback=true);
     _sourceGeneration++;_sourceDeadline?.cancel();_sourceRetry?.cancel();_sourceFailurePending=false;_statsRetry?.cancel();_afrGeneration++;
     try{
@@ -4744,6 +4748,7 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
       _errors=null;_frames=null;_sourceBuffering=null;
       final old=_player;_player=null;
       if(old!=null){if(widget.afr){try{await old.clearVideoFrameRate();}catch(_){}}try{await old.dispose();}catch(_){}}
+      if(suspendedShared!=null&&identical(_sharedRecording,suspendedShared)){await _clearSharedRecording();}
       if(!mounted)return;
       setState(()=>_ready=false);
       final p=Player(useExoPlayer:widget.useExoPlayer,hardwareDecoding:true);_associationPlayer=p;
@@ -4793,7 +4798,7 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
           final handoff=widget.useExoPlayer&&!widget.forceHls&&_visionRecorder.maxProvider==1&&_tuned&&_player!=null&&_tsBuffer==null&&_playingSource.url==c.url&&!p.start.subtract(Duration(minutes:_visionRecorder.before)).isAfter(DateTime.now());
           if(handoff){_sharedTransition=true;_sharedWaiting=true;_sourceDeadline?.cancel();_sourceRetry?.cancel();_sourceFailurePending=false;}
           try{
-            if(handoff)await _player!.stop();
+            if(handoff){final clock=Stopwatch()..start();await _player!.stop();debugPrint('[VisionChase] upstream player stopped in ${clock.elapsedMilliseconds}ms before capture');await Future<void>.delayed(const Duration(milliseconds:250));}
             await _visionRecorder.schedule(c,p,_name(c),displayLogo:_logo(c));
           }finally{if(handoff)_sharedTransition=false;}
           if(handoff)unawaited(_checkSharedRecording());
@@ -5369,7 +5374,7 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
       _errors = player.streams.error.listen((_) {
         if (mounted&&identical(player,_player)) _sourceFailure();
       });
-      _sourceBuffering=player.streams.buffering.listen((buffering){if(!mounted||!identical(player,_player)||_switching||!_ready||_tsBuffer!=null)return;if(buffering){_armSourceDeadline();}else{_sourceDeadline?.cancel();}});
+      _sourceBuffering=player.streams.buffering.listen((buffering){if(!mounted||!identical(player,_player))return;if(_sharedRecording!=null||_sharedTransition){debugPrint('[VisionChase] shared buffering=$buffering pos=${player.state.position.inMilliseconds} indexed=${_sharedRecording?.seconds}');return;}if(_switching||!_ready||_tsBuffer!=null)return;if(buffering){_armSourceDeadline();}else{_sourceDeadline?.cancel();}});
       _frames = player.streams.playbackRestart.listen((_) {
         if (mounted) {
           if (!_ready) {
