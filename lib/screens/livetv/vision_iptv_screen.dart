@@ -2414,7 +2414,7 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
   }
 
   void _checkConsultationIdle() {
-    if(_editingChannelOrder||_editingGroupOrder||_checkingReminders||_reminderAlertId!=null||_recordingsOpen)return;
+    if(_tsConfirming||_tsBuffer!=null||_editingChannelOrder||_editingGroupOrder||_checkingReminders||_reminderAlertId!=null||_recordingsOpen)return;
     if (!mounted || _exiting || _idleClosing) return;
     final route = _consultationRoute;
     if (_settingsOpen || _applyingLists || (_dialogBusy && route == null)) {
@@ -2475,7 +2475,7 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
   DateTime _lastInteraction = DateTime.now();
   DateTime? _autoFirstReady, _lastAutoCheck;
   List<_Channel>? _pendingAutoChannels;
-  bool get _autoQuiet => mounted && !_editingChannelOrder && !_editingGroupOrder && !_exiting && !_preparingCatalog && !_switching && !_zooming && !_afrSwitching && !_dialogBusy && !_applyingLists && !_settingsOpen && !_menuOpen && !_fastScroll && !_listsDirty && _ready && !_failed && DateTime.now().difference(_lastInteraction)>=const Duration(seconds:8) && (_autoFirstReady == null || DateTime.now().difference(_autoFirstReady!)>=const Duration(seconds:10));
+  bool get _autoQuiet => mounted && _tsBuffer==null && !_tsBusy && !_editingChannelOrder && !_editingGroupOrder && !_exiting && !_preparingCatalog && !_switching && !_zooming && !_afrSwitching && !_dialogBusy && !_applyingLists && !_settingsOpen && !_menuOpen && !_fastScroll && !_listsDirty && _ready && !_failed && DateTime.now().difference(_lastInteraction)>=const Duration(seconds:8) && (_autoFirstReady == null || DateTime.now().difference(_autoFirstReady!)>=const Duration(seconds:10));
   Future<void> _runAutomaticRefresh() async {
     if (_autoRunning || !_autoQuiet) return;
     if (_pendingAutoChannels != null) { final next = _pendingAutoChannels!; _pendingAutoChannels = null; _integrateAutoChannels(next); return; }
@@ -2658,6 +2658,7 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
     if(_editingGroupOrder){_finishGroupOrder();return;}
     if(_editingChannelOrder){_finishChannelOrder();return;}
     if (_zooming || _applyingLists) return;
+    if(_tsBuffer!=null&&!_preview&&!_verticalGuide&&!_settingsOpen){if(_tsPanel)_tsHidePanel();else _previewMode(true);return;}
     if (_verticalGuide) { if (_settingsOpen) { _closeSettings(); } else { _closeVerticalGuide(); } return; }
     if (_preparingCatalog && !_preview) { _beginCatalog(); _previewMode(true); return; }
     if (_preparingCatalog && _preview) { _previewMode(false); return; }
@@ -2669,6 +2670,8 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
   }
   Future<void> _exitIptv() async {
     if (_exiting || !mounted) return;
+    if(!await _tsConfirmEnd())return;
+    if(!mounted||_exiting)return;
     if(_editingGroupOrder)_finishGroupOrder();
     if(_editingChannelOrder)_finishChannelOrder();
     setState(() => _exiting = true);
@@ -2906,6 +2909,7 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
 
   Future<void> _applyListChanges({bool keepSettings = false}) async {
     if (_applyingLists || _switching) return;
+    if(!await _tsEndForOtherPlayback())return;
     _pendingAutoChannels = null;
     setState(() { _applyingLists = true; _menuStatus = 'Aplicando listas…'; });
     try {
@@ -3806,6 +3810,7 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
   }
   void _previewMode(bool value) {
     if (_zooming || value == _preview) return;
+    if(_tsBuffer!=null){_tsHidePanel();_finishPreview(value);return;}
     if (_showGuidePreview && _player != null && _ready && !_failed && !_switching) { unawaited(_animatePreview(value)); return; }
     _finishPreview(value);
   }
@@ -4490,6 +4495,7 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
     if(_switching||_sourceOpening||_closing!=null||!mounted)return;
     final path=j['path'] as String?;
     if(path==null||await _visionRecorder.fileSize(j)==0||!mounted)return;
+    if(!await _tsEndForOtherPlayback())return;
     // Resolve the original channel and programme for recordings made before rich metadata was stored.
     _Channel? recordedChannel;
     _Programme? recordedProgramme;
@@ -4861,6 +4867,7 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
   Future<void> _selectPlaybackSource(_Channel source,{bool manual=false}) async {
     if(!mounted||_exiting||_closing!=null||_switching||_sourceOpening)return;
     if(manual){if(!await _allowLiveConnection(source)||!mounted)return;}else if(_visionRecorder.connectionBlockers(source).isNotEmpty)return;
+    if(_tsBuffer!=null){if(!await _tsConfirmEnd())return;try{await _player?.stop();}catch(_){}await _tsClear();if(!mounted||_closing!=null)return;}
     _sourceGeneration++;_sourceDeadline?.cancel();_sourceRetry?.cancel();_sourceFailurePending=false;
     if(manual)_attemptedSources.clear();
     _attemptedSources.add(source.favoriteId);
@@ -4947,6 +4954,7 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
     _associationQueue=_associationQueue.then((_)async{
       if(!mounted||_exiting||_closing!=null)return;
       if(!_associationTesting){
+        if(!await _tsEndForOtherPlayback())return;
         _associationTesting=true;_associationWasTuned=_tuned&&_player!=null;
         _sourceGeneration++;_sourceDeadline?.cancel();_sourceRetry?.cancel();_sourceFailurePending=false;_statsRetry?.cancel();_afrGeneration++;
         await _errors?.cancel();await _frames?.cancel();await _sourceBuffering?.cancel();
@@ -5223,10 +5231,37 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
   _VisionTimeshiftBuffer? _tsBuffer;
   bool _tsBusy=false,_tsPaused=true,_tsOpened=false,_tsPanel=true;
   int _tsFocus=1;
-  Timer? _tsTimer;
+  Timer? _tsTimer,_tsHideTimer;
+  bool _tsConfirming=false,_tsLifecyclePaused=false;
   String _tsMessage='';
   Uint8List? _tsFrozenFrame;
   DateTime? _tsStartedAt;
+  void _tsShowPanel(){
+    if(!mounted||_tsBuffer==null)return;
+    _tsHideTimer?.cancel();
+    setState(()=>_tsPanel=true);
+    if(_bannerSeconds>0)_tsHideTimer=Timer(Duration(seconds:_bannerSeconds),(){if(mounted&&_tsBuffer!=null)setState(()=>_tsPanel=false);});
+  }
+  void _tsHidePanel(){
+    _tsHideTimer?.cancel();
+    if(mounted)setState(()=>_tsPanel=false);
+  }
+  Future<bool> _tsConfirmEnd() async {
+    if(_tsBuffer==null)return true;
+    if(_tsConfirming||_tsBusy||!mounted)return false;
+    _tsConfirming=true;
+    try{
+      final choice=await _consultationDialog<int>(builder:(_)=>_VisionReminderMenu(title:'Finalizar Timeshift',subtitle:'Se perderá el contenido almacenado en el búfer. ¿Deseas continuar?',rows:const [(0,'Cancelar','Conservar Timeshift',Icons.close),(1,'Finalizar Timeshift','Eliminar el búfer',Icons.stop)]));
+      return mounted&&choice==1;
+    }finally{_tsConfirming=false;if(mounted)_playerFocus.requestFocus();}
+  }
+  Future<void> _tsResumePrompt() async {if(await _tsConfirmEnd()){await _tsLive();}}
+  Future<bool> _tsEndForOtherPlayback() async {
+    if(_tsBuffer==null)return true;
+    if(!await _tsConfirmEnd())return false;
+    await _tsLive();
+    return mounted&&_tsBuffer==null;
+  }
   Future<void> _tsStart() async {
     if(_tsBusy||_tsBuffer!=null||_switching||_sourceOpening||_closing!=null||!_ready||_player==null)return;
     _tsBusy=true;
@@ -5255,14 +5290,32 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
       _tsStartedAt=DateTime.now();
       await player.pause();
       Uint8List? frame;
-      try{
-        frame=await const MethodChannel('com.plezy/exo_player').invokeMethod<Uint8List>('captureTimeshiftFrame').timeout(const Duration(milliseconds:1000));
-      }catch(_){}
+      for(var attempt=0;attempt<3;attempt++){
+        if(!mounted||_closing!=null||_tsBuffer!=session)break;
+        try{
+          frame=await const MethodChannel('com.plezy/exo_player').invokeMethod<Uint8List>('captureTimeshiftFrame').timeout(const Duration(milliseconds:1000));
+          debugPrint('[VisionTS] frame attempt ${attempt+1}: ${frame?.length??0} bytes');
+          if(frame!=null&&frame.isNotEmpty)break;
+        }catch(e){debugPrint('[VisionTS] frame attempt ${attempt+1}: ${e.runtimeType}');}
+        await Future<void>.delayed(const Duration(milliseconds:80));
+      }
       if(!mounted||_closing!=null||_tsBuffer!=session){await session.close();return;}
-      if(frame!=null&&frame.isNotEmpty)setState(()=>_tsFrozenFrame=frame);
+      if(frame==null||frame.isEmpty){
+        debugPrint('[VisionTS] capture unavailable; retaining paused image until retry');
+        await _tsClear();
+        await player.play();
+        _tsNotify('No se pudo congelar la imagen. Pulsa Pausa de nuevo.');
+        return;
+      }
+      setState(()=>_tsFrozenFrame=frame);
+      // Decode and paint the replacement before hiding the native video surface.
+      try{await precacheImage(MemoryImage(frame),context);}catch(_){}
+      await WidgetsBinding.instance.endOfFrame;
+      if(!mounted||_closing!=null||_tsBuffer!=session){await session.close();return;}
       await player.stop();
       if(!mounted||_closing!=null||_tsBuffer!=session){await session.close();return;}
       await session.start();
+      _tsShowPanel();
       _tsTimer?.cancel();
       _tsTimer=Timer.periodic(const Duration(seconds:1),(_){if(mounted&&_tsBuffer!=null)setState((){});});
     }catch(e){if(mounted){await _tsClear();if(_closing==null&&identical(player,_player)){try{await _openChannel(player);}catch(_){_sourceFailure();}}_tsNotify('No se pudo iniciar Timeshift');}}
@@ -5275,7 +5328,7 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
   }
   Future<void> _tsClear() async {
     final session=_tsBuffer;_tsBuffer=null;
-    _tsTimer?.cancel();_tsTimer=null;
+    _tsTimer?.cancel();_tsTimer=null;_tsHideTimer?.cancel();_tsHideTimer=null;
     _tsOpened=false;_tsPaused=true;_tsFrozenFrame=null;_tsStartedAt=null;
     if(session!=null)await session.close();
   }
@@ -5295,7 +5348,7 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
       }else if(_tsPaused){await player.play();_tsPaused=false;}
       else{await player.pause();_tsPaused=true;}
     }catch(_){_tsNotify('No se pudo reproducir el búfer');}
-    finally{_tsBusy=false;if(mounted)setState(()=>_tsPanel=true);}
+    finally{_tsBusy=false;if(mounted&&_tsBuffer!=null){if(_tsPaused){_tsFocus=1;_tsShowPanel();}else{_tsHidePanel();}}}
   }
   Future<void> _tsSeek(int delta) async {
     final player=_player,session=_tsBuffer;
@@ -5334,7 +5387,7 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
     final current=(_guide[widget.epgId(_channel)]??const <_Programme>[]).where((p)=>!viewing.isBefore(p.start)&&viewing.isBefore(p.stop)).firstOrNull;
     final poster=current?.poster??'',logo=_logo(_channel);
     final source=_playingSource;
-    Widget button(int id,IconData icon,String name)=>GestureDetector(onTap:(){setState(()=>_tsFocus=id);unawaited(_tsAction(id));},child:Container(width:110,height:52,margin:const EdgeInsets.symmetric(horizontal:5),decoration:BoxDecoration(color:_tsFocus==id?const Color(0xFF90CAF9):const Color(0xFF242A36),borderRadius:BorderRadius.circular(8)),child:Row(mainAxisAlignment:MainAxisAlignment.center,children:[Icon(icon,size:22,color:_tsFocus==id?Colors.black:Colors.white),const SizedBox(width:5),Flexible(child:Text(name,maxLines:1,overflow:TextOverflow.ellipsis,style:TextStyle(color:_tsFocus==id?Colors.black:Colors.white,fontSize:13)))])));
+    Widget button(int id,IconData icon,String name)=>GestureDetector(onTap:(){setState(()=>_tsFocus=id);unawaited(_tsAction(id));},child:Container(width:88,height:32,margin:const EdgeInsets.symmetric(horizontal:4),decoration:BoxDecoration(color:_tsFocus==id?const Color(0xFF90CAF9):const Color(0xFF242A36),borderRadius:BorderRadius.circular(8)),child:Row(mainAxisAlignment:MainAxisAlignment.center,children:[Icon(icon,size:17,color:_tsFocus==id?Colors.black:Colors.white),const SizedBox(width:5),Flexible(child:Text(name,maxLines:1,overflow:TextOverflow.ellipsis,style:TextStyle(color:_tsFocus==id?Colors.black:Colors.white,fontSize:13)))])));
     return Container(padding:const EdgeInsets.all(16),decoration:BoxDecoration(color:const Color(0xFF10151D).withAlpha((_bannerOpacity*255/100).round()),borderRadius:BorderRadius.circular(14)),child:Column(mainAxisSize:MainAxisSize.min,crossAxisAlignment:CrossAxisAlignment.start,children:[
       Row(crossAxisAlignment:CrossAxisAlignment.start,children:[
         if(_showBannerPoster&&poster.startsWith('http'))...[
@@ -5372,18 +5425,25 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
     final media=k==LogicalKeyboardKey.mediaPlayPause||k==LogicalKeyboardKey.mediaPause||k==LogicalKeyboardKey.mediaPlay;
     final active=_tsBuffer!=null;
     if(!active&&!media)return null;
-    if(!active&&media){if(event is KeyUpEvent)unawaited(_tsStart());return KeyEventResult.handled;}
-    if(_tsBusy)return KeyEventResult.handled;
+    if(!active&&media){if(event is KeyUpEvent&&k!=LogicalKeyboardKey.mediaPlay)unawaited(_tsStart());return KeyEventResult.handled;}
+    if(_tsBusy||_tsConfirming)return KeyEventResult.handled;
     if(event is! KeyUpEvent)return KeyEventResult.handled;
-    if(media){if(k==LogicalKeyboardKey.mediaPause&&!_tsPaused||k==LogicalKeyboardKey.mediaPlay&&_tsPaused||k==LogicalKeyboardKey.mediaPlayPause)unawaited(_tsToggle());}
-    else if(k==LogicalKeyboardKey.mediaStop){unawaited(_tsLive());}
-    else if(k==LogicalKeyboardKey.mediaRewind||k==LogicalKeyboardKey.mediaFastForward){unawaited(_tsSeek(k==LogicalKeyboardKey.mediaRewind?-30:30));}
-    else if(k==LogicalKeyboardKey.goBack||k==LogicalKeyboardKey.escape||k==LogicalKeyboardKey.browserBack){if(_tsPanel&&!_tsPaused)setState(()=>_tsPanel=false);else unawaited(_tsLive());}
-    else if(k==LogicalKeyboardKey.select||k==LogicalKeyboardKey.enter){if(!_tsPanel)setState(()=>_tsPanel=true);else unawaited(_tsAction(_tsFocus));}
-    else if(k==LogicalKeyboardKey.arrowLeft||k==LogicalKeyboardKey.arrowRight){setState((){_tsPanel=true;_tsFocus=(_tsFocus+(k==LogicalKeyboardKey.arrowLeft?-1:1)+4)%4;});}
-    else if(k==LogicalKeyboardKey.arrowUp||k==LogicalKeyboardKey.arrowDown){
-      if(_tsPanel){setState(()=>_tsPanel=false);}
-      else{final rows=_visibleIndices;if(rows.isNotEmpty){final pos=rows.indexOf(_channelIndex);unawaited(_switchChannel(rows[(pos+(k==LogicalKeyboardKey.arrowUp?1:-1)+rows.length)%rows.length]));}}
+    if(media){
+      if(k==LogicalKeyboardKey.mediaPause&&!_tsPaused||k==LogicalKeyboardKey.mediaPlay&&_tsPaused||k==LogicalKeyboardKey.mediaPlayPause)unawaited(_tsToggle());
+    }else if(k==LogicalKeyboardKey.mediaStop){
+      unawaited(_tsEndForOtherPlayback());
+    }else if(k==LogicalKeyboardKey.mediaRewind||k==LogicalKeyboardKey.mediaFastForward){
+      unawaited(_tsSeek(k==LogicalKeyboardKey.mediaRewind?-30:30));
+    }else if(k==LogicalKeyboardKey.goBack||k==LogicalKeyboardKey.escape||k==LogicalKeyboardKey.browserBack){
+      if(_tsPanel)_tsHidePanel();else _previewMode(true);
+    }else if(k==LogicalKeyboardKey.select||k==LogicalKeyboardKey.enter){
+      if(!_tsPanel){if(_tsPaused)unawaited(_tsToggle());else _tsShowPanel();}
+      else unawaited(_tsAction(_tsFocus));
+    }else if(k==LogicalKeyboardKey.arrowLeft||k==LogicalKeyboardKey.arrowRight){
+      if(_tsPanel){setState(()=>_tsFocus=(_tsFocus+(k==LogicalKeyboardKey.arrowLeft?-1:1)+4)%4);_tsShowPanel();}
+      else if(!_tsPaused)unawaited(_tsSeek(k==LogicalKeyboardKey.arrowLeft?-30:30));
+    }else if(k==LogicalKeyboardKey.arrowUp||k==LogicalKeyboardKey.arrowDown){
+      if(!_tsPaused&&!_tsPanel){final rows=_visibleIndices;if(rows.isNotEmpty){final pos=rows.indexOf(_channelIndex);unawaited(_switchChannel(rows[(pos+(k==LogicalKeyboardKey.arrowUp?1:-1)+rows.length)%rows.length]));}}
     }
     return KeyEventResult.handled;
   }
@@ -5416,7 +5476,7 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
     final next = (index % widget.channels.length + widget.channels.length) % widget.channels.length;
     if (next == _channelIndex && !_failed) return;
     if(!await _allowLiveConnection(widget.channels[next])||!mounted||_closing!=null||_switching)return;
-    if(_tsBuffer!=null){try{await player?.stop();}catch(_){}await _tsClear();if(!mounted||_closing!=null)return;}
+    if(_tsBuffer!=null){if(!await _tsConfirmEnd())return;if(!mounted||_closing!=null)return;try{await player?.stop();}catch(_){}await _tsClear();if(!mounted||_closing!=null)return;}
     _timer?.cancel();
     setState(() {
       _switching = true;
@@ -5557,6 +5617,8 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.paused && (_afrSwitching || _externalPicker)) return;
+    if(_tsBuffer!=null&&state==AppLifecycleState.paused){_tsLifecyclePaused=true;return;}
+    if(_tsLifecyclePaused&&state==AppLifecycleState.resumed){_tsLifecyclePaused=false;if(mounted&&_tsBuffer!=null)unawaited(_tsResumePrompt());return;}
     if (state == AppLifecycleState.paused || state == AppLifecycleState.detached) {
       if(_editingGroupOrder)_finishGroupOrder();
       if(_editingChannelOrder)_finishChannelOrder();
@@ -6329,7 +6391,12 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
           left: _verticalGuide ? verticalVideo.left : _zoomRect?.left ?? (_preview ? 20 : 0), bottom: _zoomRect != null || _smallVideo ? null : 0,
           width: _verticalGuide ? verticalVideo.width : _zoomRect?.width ?? (_preview ? 288 : null), height: _verticalGuide ? verticalVideo.height : _zoomRect?.height ?? (_preview ? 162 : null),
           child: SizedBox(key: _videoKey, child: Opacity(opacity: !_showGuidePreview && _smallVideo && !_zooming ? 0 : 1, child: Video(player: _player!)))),
-        if(_tsFrozenFrame!=null&&!_preview&&!_verticalGuide)Positioned.fill(child:IgnorePointer(child:ColoredBox(color:Colors.black,child:Image.memory(_tsFrozenFrame!,fit:BoxFit.contain,gaplessPlayback:true)))),
+        if(_tsFrozenFrame!=null&&(!_smallVideo||_showGuidePreview))Positioned(
+          top:_verticalGuide?verticalVideo.top:(_preview?16:0),left:_verticalGuide?verticalVideo.left:(_preview?20:0),
+          width:_verticalGuide?verticalVideo.width:(_preview?288:null),height:_verticalGuide?verticalVideo.height:(_preview?162:null),
+          right:_smallVideo?null:0,bottom:_smallVideo?null:0,
+          child:IgnorePointer(child:ColoredBox(color:Colors.black,child:Image.memory(_tsFrozenFrame!,fit:BoxFit.contain,gaplessPlayback:true)))),
+        if(_tsBuffer!=null&&_tsPaused&&!_tsPanel&&!_preview&&!_verticalGuide)const Center(child:IgnorePointer(child:Icon(Icons.pause_circle_filled,size:68,color:Colors.white70))),
         if (_preview && _showGuidePreview && !_zooming) const Positioned(left: 20, top: 16, width: 288, height: 162, child: IgnorePointer(child: CustomPaint(painter: _PreviewCornerMask()))),
         if (_verticalGuide && _showGuidePreview) Positioned.fromRect(rect:verticalVideo,child:const IgnorePointer(child:CustomPaint(painter:_PreviewCornerMask()))),
         if ((_showGuidePreview || !_smallVideo) && _showLoadingIndicator && _tuned && !_ready && !_failed && (_smallVideo || _autoFirstReady!=null)) Positioned(
