@@ -20,6 +20,9 @@ import android.util.Log
 import io.flutter.plugin.common.BinaryMessenger
 import io.flutter.plugin.common.MethodChannel
 import org.json.JSONObject
+import org.json.JSONArray
+import java.io.RandomAccessFile
+import java.util.concurrent.atomic.AtomicBoolean
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
@@ -34,6 +37,19 @@ import java.util.concurrent.TimeUnit
 internal object VisionRecordingStore {
     private const val TAG = "VisionREC"
     private const val PREFS = "vision_native_recordings"
+    const val RESERVE = 500L * 1024 * 1024
+    val owned = ConcurrentHashMap.newKeySet<String>()
+    @Volatile var running = false
+    @Volatile var lastAlarm = 0L
+    @Synchronized fun event(c:Context,message:String) {
+        Log.i(TAG,message)
+        try {
+            val file=File(c.filesDir,"vision_recording_diagnostics.log")
+            if(file.length()>128*1024){val tail=file.readLines().takeLast(300);file.writeText(tail.joinToString("\n")+"\n")}
+            file.appendText(java.text.SimpleDateFormat("yyyy-MM-dd HH:mm:ss.SSS",java.util.Locale.US).format(java.util.Date())+" "+message+"\n")
+        }catch(_:Exception){}
+    }
+    fun diagnostic(c:Context):String=try{File(c.filesDir,"vision_recording_diagnostics.log").readLines().takeLast(60).joinToString("\n")}catch(_:Exception){"Sin registros"}
     private fun prefs(c: Context) = c.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
     @Synchronized fun read(c: Context): JSONObject = JSONObject(prefs(c).getString("jobs", "{}") ?: "{}")
     @Synchronized private fun write(c: Context, jobs: JSONObject) {
@@ -53,6 +69,7 @@ internal object VisionRecordingStore {
             check(prefs(c).edit().putBoolean("migrated", true).commit())
         }
         check(prefs(c).edit().putString("directory", directory).putInt("total", total.coerceIn(1,4)).putInt("provider", provider.coerceIn(1,4)).commit())
+        reconcile(c)
         arm(c)
     }
     fun directory(c: Context) = File(prefs(c).getString("directory", File(c.filesDir, "Recordings").absolutePath)!!)
@@ -67,6 +84,7 @@ internal object VisionRecordingStore {
         val all = read(c)
         require(!all.has(key))
         require(job.optLong("stop") > System.currentTimeMillis())
+        require(directory(c).let{(if(it.exists())it else c.filesDir).usableSpace}>RESERVE){"Espacio insuficiente para grabar"}
         val from = maxOf(System.currentTimeMillis(),job.optLong("start"))
         val end = job.optLong("stop")
         val overlaps = entries(all).map { it.second }.filter {
@@ -107,22 +125,66 @@ internal object VisionRecordingStore {
         val all=read(c);val job=all.optJSONObject(key) ?: return
         edit(job);write(c,all)
     }
-    @Synchronized fun recover(c: Context) {
-        val all=read(c);var changed=false
-        for((_,j) in entries(all)) {
-            if(j.optString("state") in listOf("recording","stopping")) {
-                val partial=j.optString("partial")
-                if(partial.isNotEmpty()) {
-                    val f=File(partial)
-                    if(f.exists() && f.length()>0 && f.canonicalFile.parentFile==directory(c).canonicalFile) {
-                        val target=File(f.path.removeSuffix(".part"))
-                        if(f.renameTo(target)){j.put("path",target.path);j.put("bytes",target.length())}
-                    }
+    private fun safeFile(c:Context,path:String):File?=try {
+        File(path).canonicalFile.takeIf{it.parentFile==directory(c).canonicalFile && (it.name.endsWith(".ts")||it.name.endsWith(".ts.part"))}
+    }catch(_:Exception){null}
+    private fun validTs(f:File):Boolean=try{if(f.length()<377)false else RandomAccessFile(f,"r").use{r->listOf(0L,188L,376L).all{r.seek(it);r.read()==0x47}}}catch(_:Exception){false}
+    @Synchronized fun reconcile(c:Context):JSONObject {
+        val all=read(c);var changed=false;val now=System.currentTimeMillis()
+        for((key,j) in entries(all)){
+            val state=j.optString("state")
+            if(state=="scheduled"&&j.optLong("stop")<=now){
+                j.put("state","missed");j.put("writing",false);j.put("reason","La hora de finalización ya pasó");changed=true
+                event(c,"Expired schedule")
+            }else if(state in listOf("recording","stopping")&&!owned.contains(key)){
+                val f=safeFile(c,j.optString("partial"))
+                val existing=safeFile(c,j.optString("path"))
+                val target=if(f!=null)File(f.path.removeSuffix(".part")) else existing
+                val recovered=when{
+                    target!=null&&target.exists()&&validTs(target)->target
+                    f!=null&&f.exists()&&validTs(f)&&target!=null&&f.renameTo(target)->target
+                    else->null
                 }
-                j.put("state","interrupted");j.put("writing",false);j.put("captureEnd",System.currentTimeMillis());changed=true
-            }
+                if(recovered!=null){j.put("path",recovered.path);j.put("bytes",recovered.length());j.remove("partial")}
+                j.put("state","interrupted");j.put("writing",false);j.put("captureEnd",now);j.put("reason","Servicio interrumpido");changed=true
+                event(c,"Recovered orphan; bytes="+(recovered?.length()?:0))
+            }else if(state !in listOf("recording","stopping")&&j.optBoolean("writing")){j.put("writing",false);changed=true}
         }
         if(changed)write(c,all)
+        return all
+    }
+    @Synchronized fun storage(c:Context):String {
+        val all=reconcile(c);val dir=directory(c);val files=JSONArray()
+        val known=entries(all)
+        val items=dir.listFiles()?.filter{it.isFile&&(it.name.endsWith(".ts")||it.name.endsWith(".ts.part"))}?.sortedByDescending{it.lastModified()}?:emptyList()
+        for(f in items){
+            val refs=known.filter{(_,j)->j.optString("path")==f.path||j.optString("partial")==f.path}
+            files.put(JSONObject().put("name",f.name).put("bytes",f.length()).put("active",refs.any{owned.contains(it.first)}).put("orphan",refs.isEmpty()).put("title",refs.firstOrNull()?.second?.optString("title")?:f.name))
+        }
+        val disk=if(dir.exists())dir else c.filesDir
+        return JSONObject().put("total",disk.totalSpace).put("free",disk.usableSpace).put("recordings",items.sumOf{it.length()}).put("files",files).put("service",running).put("nextAlarm",lastAlarm).toString()
+    }
+    @Synchronized fun removeFile(c:Context,name:String){
+        val all=reconcile(c);val f=safeFile(c,File(directory(c),name).path)?:throw IOException("Archivo no válido")
+        require(f.name==name)
+        val refs=entries(all).filter{(_,j)->j.optString("path")==f.path||j.optString("partial")==f.path}
+        require(refs.none{owned.contains(it.first)}){"Grabación en curso"}
+        if(f.exists())check(f.delete()){"No se pudo eliminar"}
+        for((_,j) in refs){j.remove("path");j.remove("partial");j.put("bytes",0);j.put("reason","Archivo eliminado")}
+        write(c,all);event(c,"Recording file deleted")
+    }
+    @Synchronized fun recoverFile(c:Context,name:String){
+        val all=reconcile(c);val f=safeFile(c,File(directory(c),name).path)?:throw IOException("Archivo no válido")
+        require(f.name==name&&f.exists()&&validTs(f)){"No es un archivo MPEG-TS válido"}
+        val refs=entries(all).filter{(_,j)->j.optString("path")==f.path||j.optString("partial")==f.path}
+        require(refs.none{owned.contains(it.first)}){"Grabación en curso"}
+        val target=if(f.name.endsWith(".part"))File(f.path.removeSuffix(".part"))else f
+        if(target!=f){require(!target.exists());check(f.renameTo(target))}
+        val now=System.currentTimeMillis()
+        val j=refs.firstOrNull()?.second?:JSONObject().put("title",f.name).put("name","Recuperada").put("start",f.lastModified()).put("stop",now)
+        j.put("path",target.path);j.put("bytes",target.length());j.put("state","interrupted");j.put("writing",false);j.remove("partial");j.put("reason","Archivo recuperado")
+        all.put(refs.firstOrNull()?.first?:"recovered-"+UUID.randomUUID(),j);write(c,all)
+        event(c,"Recovered file; bytes="+target.length())
     }
     fun exact(c: Context): Boolean = Build.VERSION.SDK_INT < 31 || (c.getSystemService(Context.ALARM_SERVICE) as AlarmManager).canScheduleExactAlarms()
     private fun pending(c: Context) = PendingIntent.getBroadcast(c, 4317,
@@ -130,25 +192,30 @@ internal object VisionRecordingStore {
     @Synchronized fun arm(c: Context) {
         val am=c.getSystemService(Context.ALARM_SERVICE) as AlarmManager
         val pi=pending(c)
-        am.cancel(pi)
-        val next=entries(read(c)).map { it.second }.filter { it.optString("state")=="scheduled" }.minOfOrNull { it.optLong("start") } ?: return
+        am.cancel(pi);lastAlarm=0
+        val next=entries(reconcile(c)).map { it.second }.filter { it.optString("state")=="scheduled" }.minOfOrNull { it.optLong("start") } ?: return
         val whenAt=maxOf(next,System.currentTimeMillis()+1000)
         try {
             if(exact(c)) am.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP,whenAt,pi)
             else am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP,whenAt,pi)
-            Log.i(TAG,"Alarm armed; exact="+exact(c))
-        } catch(e: Exception){ Log.w(TAG,"Unable to arm recording alarm",e) }
+            lastAlarm=whenAt
+            event(c,"Alarm armed epoch=$whenAt exact="+exact(c))
+        } catch(e: Exception){ event(c,"Alarm error: "+e.javaClass.simpleName) }
     }
     fun start(c: Context) {
+        val now=System.currentTimeMillis()
+        if(entries(reconcile(c)).none{(_,j)->j.optString("state")=="scheduled"&&j.optLong("start")<=now&&j.optLong("stop")>now}){arm(c);return}
         try {
+            event(c,"Request foreground service")
             val intent=Intent(c,VisionRecordingService::class.java)
             if(Build.VERSION.SDK_INT>=26)c.startForegroundService(intent) else c.startService(intent)
-        } catch(e: Exception){Log.w(TAG,"Recording service start denied",e);arm(c)}
+        } catch(e: Exception){event(c,"Service start denied: "+e.javaClass.simpleName);arm(c)}
     }
 }
 
 class VisionRecordingAlarm : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
+        VisionRecordingStore.event(context,"Receiver: "+intent.action)
         if(intent.action=="com.guatifo.plezy.RECORD_ALARM") VisionRecordingStore.start(context)
         else VisionRecordingStore.arm(context)
     }
@@ -165,7 +232,11 @@ internal object VisionRecordingChannel {
                         result.success(VisionRecordingStore.read(c).toString())
                         if(VisionRecordingStore.entries(VisionRecordingStore.read(c)).any { it.second.optString("state")=="scheduled" && it.second.optLong("start")<=System.currentTimeMillis() }) VisionRecordingStore.start(c)
                     }
-                    "snapshot" -> result.success(VisionRecordingStore.read(c).toString())
+                    "snapshot" -> result.success(VisionRecordingStore.reconcile(c).toString())
+                    "storage" -> result.success(VisionRecordingStore.storage(c))
+                    "removeFile" -> {VisionRecordingStore.removeFile(c,call.argument<String>("name")!!);result.success(VisionRecordingStore.reconcile(c).toString())}
+                    "recoverFile" -> {VisionRecordingStore.recoverFile(c,call.argument<String>("name")!!);result.success(VisionRecordingStore.reconcile(c).toString())}
+                    "diagnostics" -> result.success(VisionRecordingStore.diagnostic(c))
                     "schedule" -> {
                         val job=JSONObject(call.argument<String>("job")!!)
                         VisionRecordingStore.schedule(c,call.argument<String>("key")!!,job)
@@ -193,17 +264,23 @@ class VisionRecordingService : Service() {
     private val deadlines=Executors.newScheduledThreadPool(1)
     private val active=ConcurrentHashMap<String,Capture>()
     private var wake:PowerManager.WakeLock?=null
-    private var destroyed=false
+    @Volatile private var destroyed=false
+    private val closers=Executors.newCachedThreadPool()
+    private val ioLock=Any()
     private class Capture(val job:JSONObject) {
         @Volatile var connection:HttpURLConnection?=null
         @Volatile var stopped=false
         @Volatile var completed=false
-        fun stop(end:Boolean){if(end)completed=true else stopped=true;connection?.disconnect()}
+        val closing=AtomicBoolean(false)
+        @Volatile var stopAt=0L
+        fun stop(end:Boolean,closers:java.util.concurrent.ExecutorService){if(end)completed=true else stopped=true;if(closing.compareAndSet(false,true)){stopAt=System.currentTimeMillis();try{closers.execute{try{connection?.disconnect()}catch(_:Exception){}}}catch(_:Exception){}}}
     }
     override fun onBind(intent:Intent?):IBinder?=null
     override fun onCreate(){
         super.onCreate()
-        VisionRecordingStore.recover(this)
+        VisionRecordingStore.running=true
+        VisionRecordingStore.reconcile(this)
+        VisionRecordingStore.event(this,"Service created")
     }
     private fun notification():Notification {
         val nm=getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
@@ -214,6 +291,7 @@ class VisionRecordingService : Service() {
     }
     override fun onStartCommand(intent:Intent?,flags:Int,startId:Int):Int{
         startForeground(4317,notification())
+        VisionRecordingStore.event(this,"Service foreground")
         if(wake?.isHeld!=true) {
             wake=(getSystemService(Context.POWER_SERVICE) as PowerManager).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK,"PlezyVision:Recording").apply { setReferenceCounted(false);acquire() }
         }
@@ -225,25 +303,31 @@ class VisionRecordingService : Service() {
             if(destroyed)return
             try {
                 val now=System.currentTimeMillis()
-                val all=VisionRecordingStore.entries(VisionRecordingStore.read(this@VisionRecordingService))
+                val all=VisionRecordingStore.entries(VisionRecordingStore.reconcile(this@VisionRecordingService))
                 for((key,job) in all){
                     val state=job.optString("state")
                     val running=active[key]
                     if(running!=null){
-                        if(state=="stopping")running.stop(false)
-                        else if(now>=job.optLong("stop"))running.stop(true)
+                        if(state=="stopping")running.stop(false,closers)
+                        else if(now>=job.optLong("stop"))running.stop(true,closers)
+                        if(running.stopAt>0&&now-running.stopAt>45000){VisionRecordingStore.event(this@VisionRecordingService,"Capture stop timeout; waiting for worker");running.stopAt=now}
                         continue
                     }
                     if(state!="scheduled")continue
                     if(now>=job.optLong("stop")){VisionRecordingStore.patch(this@VisionRecordingService,key){it.put("state","missed")};continue}
                     if(now<job.optLong("start"))continue
                     if(active.size>=VisionRecordingStore.total(this@VisionRecordingService)||active.values.count{VisionRecordingStore.provider(it.job)==VisionRecordingStore.provider(job)}>=VisionRecordingStore.providerLimit(this@VisionRecordingService))continue
+                    val disk=VisionRecordingStore.directory(this@VisionRecordingService).let{if(it.exists())it else filesDir}
+                    if(disk.usableSpace<=VisionRecordingStore.RESERVE){VisionRecordingStore.patch(this@VisionRecordingService,key){it.put("state","failed");it.put("reason","Espacio insuficiente (reserva 500 MB)")};VisionRecordingStore.event(this@VisionRecordingService,"Low storage before capture");continue}
                     val capture=Capture(job)
+                    VisionRecordingStore.owned.add(key)
                     active[key]=capture
                     VisionRecordingStore.patch(this@VisionRecordingService,key){it.put("state","recording");it.put("captureStart",now);it.put("writing",false)}
+                    VisionRecordingStore.event(this@VisionRecordingService,"Capture scheduled to worker")
                     workers.execute{record(key,capture)}
                 }
                 if(active.isEmpty()){
+                    VisionRecordingStore.event(this@VisionRecordingService,"Service idle")
                     VisionRecordingStore.arm(this@VisionRecordingService)
                     stopSelf()
                     return
@@ -257,11 +341,15 @@ class VisionRecordingService : Service() {
         var partial:File?=null
         var bytes=0L
         var failure=false
+        var reason=""
+        var lastSpaceCheck=0L
         val end=j.optLong("stop")
-        val timeout=deadlines.schedule({capture.stop(true)},maxOf(1,end-System.currentTimeMillis()),TimeUnit.MILLISECONDS)
+        val timeout=deadlines.schedule({capture.stop(true,closers)},maxOf(1,end-System.currentTimeMillis()),TimeUnit.MILLISECONDS)
         try {
+            if(System.currentTimeMillis()>=end)throw IOException("Expired")
             val dir=VisionRecordingStore.directory(this)
             check(dir.exists()||dir.mkdirs())
+            if(dir.usableSpace<=VisionRecordingStore.RESERVE)throw IOException("Low storage")
             val name=j.optString("title").replace(Regex("[^a-zA-Z0-9 _-]"),"_").take(90).ifBlank{"Programa"}
             val file=File(dir,"${System.currentTimeMillis()}_${UUID.randomUUID()}_${name}.ts.part")
             partial=file
@@ -280,36 +368,46 @@ class VisionRecordingService : Service() {
                 while(n<probe.size){val count=input.read(probe,n,probe.size-n);if(count<0)throw IOException("Short stream");n+=count}
                 if(listOf(0,188,376).any{(probe[it].toInt() and 255)!=0x47})throw IOException("Not MPEG-TS")
                 FileOutputStream(file).use { output ->
-                    output.write(probe);bytes=probe.size.toLong()
+                    synchronized(ioLock){if(dir.usableSpace<=VisionRecordingStore.RESERVE)throw IOException("Low storage");output.write(probe);bytes=probe.size.toLong()}
+                    VisionRecordingStore.event(this,"First MPEG-TS bytes written")
                     VisionRecordingStore.patch(this,key){it.put("writing",true)}
                     val buffer=ByteArray(64*1024)
                     while(!capture.stopped&&!capture.completed&&System.currentTimeMillis()<end){
                         val count=input.read(buffer)
                         if(count<0)throw IOException("Stream ended")
-                        if(!capture.stopped&&!capture.completed){output.write(buffer,0,count);bytes+=count}
+                        if(!capture.stopped&&!capture.completed){
+                            synchronized(ioLock){
+                                val now=android.os.SystemClock.elapsedRealtime()
+                                if(now-lastSpaceCheck>=500){lastSpaceCheck=now;if(dir.usableSpace<=VisionRecordingStore.RESERVE+4*1024*1024)throw IOException("Low storage")}
+                                output.write(buffer,0,count);bytes+=count
+                            }
+                        }
                     }
                 }
             }
-        } catch(e:Exception){if(!capture.stopped&&!capture.completed&&System.currentTimeMillis()<end){failure=true;Log.w("VisionREC","Capture failed: "+e.javaClass.simpleName)}}
+        } catch(e:Exception){if(!capture.stopped&&!capture.completed&&System.currentTimeMillis()<end){failure=true;reason=if(e.message=="Low storage"||e.message?.contains("ENOSPC")==true)"Espacio insuficiente (reserva 500 MB)" else "Error de captura: "+e.javaClass.simpleName;VisionRecordingStore.event(this,reason)}}
         finally{
-            timeout.cancel(false);capture.connection?.disconnect()
+            timeout.cancel(false);try{closers.execute{try{capture.connection?.disconnect()}catch(_:Exception){}}}catch(_:Exception){}
             val f=partial
             var finalPath:String?=null
             if(f!=null&&bytes>0){val target=File(f.path.removeSuffix(".part"));if(f.renameTo(target))finalPath=target.path else failure=true}
             else f?.delete()
-            VisionRecordingStore.patch(this,key){
+            try{VisionRecordingStore.patch(this,key){
                 it.put("writing",false);it.put("captureEnd",System.currentTimeMillis())
                 if(finalPath!=null){it.put("path",finalPath);it.put("bytes",bytes);it.remove("partial")}
                 it.put("state",when{failure||bytes==0L->"failed";capture.stopped->"stopped";capture.completed||System.currentTimeMillis()>=end->"completed";else->"interrupted"})
-            }
-            active.remove(key)
+                if(reason.isNotEmpty())it.put("reason",reason)
+            }}catch(e:Exception){VisionRecordingStore.event(this,"Final state write failed: "+e.javaClass.simpleName)}finally{VisionRecordingStore.owned.remove(key);active.remove(key)}
+            VisionRecordingStore.event(this,"Capture ended; bytes=$bytes failure=$failure")
             if(!destroyed)handler.post { if(!destroyed){handler.removeCallbacks(tick);handler.post(tick)} }
         }
     }
     override fun onDestroy(){
         destroyed=true;handler.removeCallbacksAndMessages(null)
-        active.values.forEach{it.stop(false)}
-        workers.shutdown();deadlines.shutdownNow()
+        active.values.forEach{it.stop(false,closers)}
+        workers.shutdown();deadlines.shutdownNow();closers.shutdown()
+        VisionRecordingStore.running=false
+        VisionRecordingStore.event(this,"Service destroyed")
         if(wake?.isHeld==true)wake?.release()
         wake=null
         super.onDestroy()
