@@ -29,6 +29,149 @@ import '../video_player/wakelock_controller.dart';
 
 final _visionRecorder = _VisionRecorder();
 
+// Read-only HLS EVENT view of a growing recording. No additional capture or disk copy.
+class _VisionChasePlayback {
+  _VisionChasePlayback(this.key,this.partial);
+  final String key,partial;
+  HttpServer? _server;
+  Timer? _timer;
+  bool _closed=false,_scanning=false,ended=false;
+  String? error;
+  int _offset=0,_start=0;
+  int? _firstPcr,_lastPcr,_pcrPid,_pmtPid;
+  Uint8List? _pat,_pmt;
+  final List<(int,int,double,Uint8List?,Uint8List?)> _segments=[];
+  double get seconds=>_segments.fold<double>(0,(n,s)=>n+s.$3);
+  String get url=>'http://127.0.0.1:${_server!.port}/recording.m3u8';
+  bool get available=>_segments.isNotEmpty;
+  bool get recording=>!ended&&error==null;
+  File get _file {
+    final path=_visionRecorder.jobs[key]?['path'];
+    if(path is String&&File(path).existsSync())return File(path);
+    final f=File(partial);
+    if(f.existsSync())return f;
+    return File(partial.endsWith('.part')?partial.substring(0,partial.length-5):partial);
+  }
+  Future<void> start() async {
+    _server=await HttpServer.bind(InternetAddress.loopbackIPv4,0);
+    _server!.listen((r)=>unawaited(_serve(r)));
+    await _scan();
+    if(_closed)return;
+    _timer=Timer.periodic(const Duration(milliseconds:700),(_)=>unawaited(_scan()));
+    final wait=Stopwatch()..start();
+    while(!available&&!ended&&error==null&&!_closed&&wait.elapsedMilliseconds<20000){
+      await Future<void>.delayed(const Duration(milliseconds:200));
+    }
+    if(!available)throw StateError(error??'Aún no hay suficiente vídeo grabado');
+  }
+  double _duration(){
+    if(_firstPcr!=null&&_lastPcr!=null){
+      final ticks=(_lastPcr!-_firstPcr!+(1<<33))%(1<<33);
+      if(ticks>0&&ticks<20*90000)return ticks/90000;
+    }
+    return 0;
+  }
+  void _publish(int end,double duration){
+    if(end-_start<188)return;
+    _segments.add((_start,end,duration.clamp(0.1,15.0).toDouble(),_pat,_pmt));
+    _start=end;_firstPcr=_lastPcr;
+  }
+  Future<void> _scan() async {
+    if(_closed||_scanning||ended||error!=null)return;
+    _scanning=true;
+    RandomAccessFile? reader;
+    try{
+      final j=_visionRecorder.jobs[key];
+      final finished=j!=null&&!['recording','stopping','scheduled'].contains(j['state']);
+      final f=_file;
+      if(!await f.exists()){if(finished)throw StateError('Archivo no disponible');return;}
+      reader=await f.open();
+      final length=await reader.length();
+      // Bound each pass, even when opening a long recording on low-RAM devices.
+      final limit=(_offset+16*1024*1024).clamp(0,length).toInt();
+      await reader.setPosition(_offset);
+      while(!_closed&&_offset+188<=limit){
+        final count=((limit-_offset).clamp(0,188*1024).toInt()~/188)*188;
+        if(count==0)break;
+        final data=await reader.read(count);
+        if(data.length<188)break;
+        var at=0;
+        while(at+188<=data.length){
+          if(data[at]!=0x47)throw StateError('MPEG-TS no sincronizado');
+          final pid=((data[at+1]&31)<<8)|data[at+2];
+          final payloadStart=(data[at+1]&64)!=0;
+          final af=(data[at+3]>>4)&3;
+          final flags=(af==2||af==3)&&data[at+4]>0?data[at+5]:0;
+          if((af==2||af==3)&&data[at+4]>=7&&(flags&16)!=0){
+            _pcrPid??=pid;
+            if(pid==_pcrPid){
+              final pcr=(data[at+6]<<25)|(data[at+7]<<17)|(data[at+8]<<9)|(data[at+9]<<1)|(data[at+10]>>7);
+              _firstPcr??=pcr;_lastPcr=pcr;
+            }
+          }
+          if(payloadStart&&(af==1||af==3)){
+            final payload=at+(af==3?5+data[at+4]:4);
+            if(payload<at+188){
+              final table=payload+1+data[payload];
+              if(pid==0&&table+12<=at+188&&data[table]==0){
+                _pat=Uint8List.fromList(data.sublist(at,at+188));
+                final end=(table+3+(((data[table+1]&15)<<8)|data[table+2])-4).clamp(at,at+188).toInt();
+                for(var pos=table+8;pos+4<=end;pos+=4){
+                  if(data[pos]!=0||data[pos+1]!=0){_pmtPid=((data[pos+2]&31)<<8)|data[pos+3];break;}
+                }
+              }else if(pid==_pmtPid){_pmt=Uint8List.fromList(data.sublist(at,at+188));}
+            }
+          }
+          final pos=_offset+at,elapsed=_duration();
+          if(pos-_start>=377&&((elapsed>=4&&(flags&64)!=0&&payloadStart)||elapsed>=8||pos-_start>=12*1024*1024)){
+            if(elapsed<=0)throw StateError('No se pudo determinar el tiempo MPEG-TS');
+            _publish(pos,elapsed);
+          }
+          at+=188;
+        }
+        _offset+=at;
+        // Yield regularly so the TV interface and recorder polling stay responsive.
+        await Future<void>.delayed(Duration.zero);
+      }
+      if(finished&&_offset+188>length){
+        if(_offset>_start)_publish(_offset,_duration()>0?_duration():0.1);
+        ended=true;_timer?.cancel();
+      }
+    }catch(e){
+      if(!_closed){error='No se pudo indexar la grabación: ${e.runtimeType}';ended=true;_timer?.cancel();debugPrint('[VisionChase] $e');}
+    }finally{try{await reader?.close();}catch(_){}_scanning=false;}
+  }
+  Future<void> _serve(HttpRequest request) async {
+    final response=request.response;
+    try{
+      if(_closed||request.method!='GET'){response.statusCode=404;return;}
+      response.headers.set('Cache-Control','no-store');
+      if(request.uri.path=='/recording.m3u8'){
+        response.headers.contentType=ContentType('application','vnd.apple.mpegurl');
+        final lines=['#EXTM3U','#EXT-X-VERSION:3','#EXT-X-TARGETDURATION:15','#EXT-X-MEDIA-SEQUENCE:0','#EXT-X-PLAYLIST-TYPE:EVENT','#EXT-X-START:TIME-OFFSET=0.0,PRECISE=YES'];
+        for(var i=0;i<_segments.length;i++){lines.add('#EXTINF:${_segments[i].$3.toStringAsFixed(3)},');lines.add('segment_$i.ts');}
+        if(ended)lines.add('#EXT-X-ENDLIST');
+        response.write(lines.join('\n')+'\n');
+      }else{
+        final match=RegExp(r'^/segment_(\d+)\.ts$').firstMatch(request.uri.path);
+        final i=match==null?-1:int.parse(match.group(1)!);
+        if(i<0||i>=_segments.length){response.statusCode=404;return;}
+        final seg=_segments[i];
+        final file=_file;
+        response.headers.contentType=ContentType('video','mp2t');
+        response.contentLength=seg.$2-seg.$1+(seg.$4?.length??0)+(seg.$5?.length??0);
+        if(seg.$4!=null)response.add(seg.$4!);
+        if(seg.$5!=null)response.add(seg.$5!);
+        await response.addStream(file.openRead(seg.$1,seg.$2));
+      }
+    }catch(_){}finally{try{await response.close();}catch(_){}}
+  }
+  Future<void> close() async {
+    _closed=true;_timer?.cancel();
+    try{await _server?.close(force:true);}catch(_){}
+  }
+}
+
 class _VisionTimeshiftBuffer {
   static const int maxBytes=512*1024*1024;
   static const int reserveBytes=500*1024*1024;
@@ -278,7 +421,7 @@ class _VisionRecorder {
     return null;
   }
   Future<int> fileSize(Map j) async {
-    final path=j['path'];if(path is! String)return 0;
+    final path=j['path']??j['partial'];if(path is! String)return 0;
     try{return await File(path).length();}catch(_){return 0;}
   }
   Future<void> delete(String key) async {
@@ -4478,13 +4621,13 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
       final bytes=await _visionRecorder.fileSize(j);
       if(!mounted)return;
       final result=await _consultationDialog<int>(builder:(_)=>_VisionReminderMenu(title:j['title'] as String,subtitle:details(j,bytes),programmeAlert:true,recordingInfo:true,logo:_recordingLogo(j),poster:j['poster'] as String? ??'',description:j['description'] as String? ??'',rows:[
-        if(!_visionRecorder.active(j)&&bytes>0)(2,'Reproducir','',Icons.play_arrow),
+        if(bytes>0&&(!_visionRecorder.active(j)||(widget.useExoPlayer&&['recording','stopping'].contains(j['state']))))(2,_visionRecorder.active(j)?'Reproducir desde el principio':'Reproducir','',Icons.play_arrow),
         if(!_visionRecorder.active(j))(3,'Eliminar','',Icons.delete_outline),
         if(j['state']=='scheduled'||j['state']=='recording')(1,j['state']=='scheduled'?'Cancelar grabación':'Detener grabación','',Icons.stop),
         (0,'Volver','',Icons.arrow_back)]));
       if(!mounted)return;
       if(result==1)await _visionRecorder.cancel(entry.key);
-      if(result==2)await _playRecording(j);
+      if(result==2)await _playRecording(_visionRecorder.jobs[entry.key]??j,key:entry.key);
       if(result==3){
         final confirm=await _consultationDialog<int>(builder:(_)=>_VisionReminderMenu(title:'¿Eliminar grabación?',subtitle:j['title'] as String,rows:const [(0,'Cancelar','',Icons.arrow_back),(1,'Eliminar archivo','',Icons.delete_outline)]));
         if(confirm==1){
@@ -4493,10 +4636,12 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
       }
     }
   }
-  Future<void> _playRecording(Map j) async {
+  Future<void> _playRecording(Map j,{required String key}) async {
     if(_switching||_sourceOpening||_closing!=null||!mounted)return;
-    final path=j['path'] as String?;
+    final growing=['recording','stopping'].contains(j['state']);
+    final path=(growing?j['partial']:j['path']) as String?;
     if(path==null||await _visionRecorder.fileSize(j)==0||!mounted)return;
+    if(growing&&!widget.useExoPlayer)return;
     if(!await _tsEndForOtherPlayback())return;
     // Resolve the original channel and programme for recordings made before rich metadata was stored.
     _Channel? recordedChannel;
@@ -4520,6 +4665,7 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
     final resolvedName=recordedChannel==null?(j['name'] as String? ??''):_name(recordedChannel);
     final start=DateTime.fromMillisecondsSinceEpoch((j['programmeStart']??j['start']) as int);
     final stop=DateTime.fromMillisecondsSinceEpoch((j['programmeStop']??j['stop']) as int);
+    final chase=growing?_VisionChasePlayback(key,path):null;
     _associationTesting=true;_associationWasTuned=_tuned&&_player!=null;
     setState(()=>_recordingPlayback=true);
     _sourceGeneration++;_sourceDeadline?.cancel();_sourceRetry?.cancel();_sourceFailurePending=false;_statsRetry?.cancel();_afrGeneration++;
@@ -4542,7 +4688,8 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
       _associationFrames=p.streams.playbackRestart.listen((_){status.value='';unawaited(fullBounds());});
       try{
         await p.setAudioPassthrough(widget.passthrough);
-        await p.open(Media(Uri.file(path).toString()),isLive:false).timeout(const Duration(seconds:15));
+        if(chase!=null)await chase.start();
+        await p.open(Media(chase?.url??Uri.file(path).toString()),isLive:chase!=null).timeout(const Duration(seconds:15));
         await fullBounds();
       }catch(_){status.value='No se pudo reproducir el archivo';}
       if(!mounted){await _releaseAssociationPlayer();status.dispose();return;}
@@ -4552,10 +4699,10 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
             if(!mounted||_associationPlayer!=p)return;
             unawaited(fullBounds());
           });
-          return _VisionRecordingPlayback(player:p,title:resolvedTitle,status:status,poster:resolvedPoster,logo:resolvedLogo,description:resolvedDescription,channel:resolvedName,date:'${_dateLabel(start)} · ${_clock(start)} – ${_clock(stop)}',subtitle:resolvedSubtitle,source:resolvedSource,seconds:_bannerSeconds,opacity:_bannerOpacity,showPoster:_showBannerPoster,showTechnical:_showBannerTechnical);
+          return _VisionRecordingPlayback(chase:chase,player:p,title:resolvedTitle,status:status,poster:resolvedPoster,logo:resolvedLogo,description:resolvedDescription,channel:resolvedName,date:'${_dateLabel(start)} · ${_clock(start)} – ${_clock(stop)}',subtitle:resolvedSubtitle,source:resolvedSource,seconds:_bannerSeconds,opacity:_bannerOpacity,showPoster:_showBannerPoster,showTechnical:_showBannerTechnical);
         });
       }finally{await _releaseAssociationPlayer();status.dispose();}
-    }finally{if(mounted)setState(()=>_recordingPlayback=false);await _finishAssociationPreview();}
+    }finally{await chase?.close();if(mounted)setState(()=>_recordingPlayback=false);await _finishAssociationPreview();}
   }
   Future<void> _programmeRecordAction(_Channel c,_Programme p) async {
     await _visionRecorder.initialize();if(!mounted)return;
@@ -7217,12 +7364,13 @@ class _ChannelOrderDialogState extends State<_ChannelOrderDialog> {
       ]))));
 }
 class _VisionRecordingPlayback extends StatefulWidget {
-  const _VisionRecordingPlayback({required this.player,required this.title,required this.status,required this.poster,required this.logo,required this.description,required this.channel,required this.date,required this.subtitle,required this.source,required this.seconds,required this.opacity,required this.showPoster,required this.showTechnical});
+  const _VisionRecordingPlayback({this.chase,required this.player,required this.title,required this.status,required this.poster,required this.logo,required this.description,required this.channel,required this.date,required this.subtitle,required this.source,required this.seconds,required this.opacity,required this.showPoster,required this.showTechnical});
   final String poster,logo,description,channel,date,subtitle,source,title;
   final int seconds,opacity;
   final bool showPoster,showTechnical;
   final Player player;
   final ValueNotifier<String> status;
+  final _VisionChasePlayback? chase;
   @override State<_VisionRecordingPlayback> createState()=>_VisionRecordingPlaybackState();
 }
 class _VisionRecordingPlaybackState extends State<_VisionRecordingPlayback> {
@@ -7231,6 +7379,7 @@ class _VisionRecordingPlaybackState extends State<_VisionRecordingPlayback> {
   StreamSubscription<bool>? _completed;
   bool _controls=true,_backDown=false,_returning=false,_selectDown=false,_openingControls=false,_statsReading=false;
   int _selected=1,_statsAttempts=0;
+  bool _initialHidePending=true;
   String _technical='';
   void _show(){
     if(!mounted||_returning)return;
@@ -7247,7 +7396,7 @@ class _VisionRecordingPlaybackState extends State<_VisionRecordingPlayback> {
   }
   void _checkEnd(){
     if(!mounted||_returning)return;
-    if(widget.player.state.completed)_exit();
+    if(widget.player.state.completed&&widget.chase?.recording!=true)_exit();
   }
   Future<void> _readTechnical() async {
     if(!widget.showTechnical||_statsReading||_statsAttempts>=8||_technical.isNotEmpty||!mounted||_returning||!widget.player.state.hasRenderedFrame)return;
@@ -7267,11 +7416,12 @@ class _VisionRecordingPlaybackState extends State<_VisionRecordingPlayback> {
   }
   @override void initState(){
     super.initState();
-    _completed=widget.player.streams.completed.listen((done){if(done)_exit();});
+    _completed=widget.player.streams.completed.listen((done){if(done)_checkEnd();});
     WidgetsBinding.instance.addPostFrameCallback((_) {if(mounted){_focus.requestFocus();_show();_checkEnd();}});
     _timer=Timer.periodic(const Duration(milliseconds:500),(_){
       if(!mounted||_returning)return;
       _checkEnd();
+      if(_initialHidePending&&widget.player.state.playing&&widget.player.state.hasRenderedFrame){_initialHidePending=false;if(_controls)_show();}
       if(!_returning){if(_controls)setState((){});unawaited(_readTechnical());}
     });
   }
@@ -7279,7 +7429,7 @@ class _VisionRecordingPlaybackState extends State<_VisionRecordingPlayback> {
   String clock(Duration d)=>d.toString().split('.').first;
   Future<void> _seek(int seconds)async{
     final p=widget.player;
-    final duration=p.state.duration.inMilliseconds;
+    final duration=widget.chase!=null?(widget.chase!.seconds*1000).round():p.state.duration.inMilliseconds;
     if(duration<=0)return;
     final ms=(p.state.position.inMilliseconds+seconds*1000).clamp(0,duration).toInt();
     await p.seek(Duration(milliseconds:ms));
@@ -7305,7 +7455,7 @@ class _VisionRecordingPlaybackState extends State<_VisionRecordingPlayback> {
   }
   @override Widget build(BuildContext context){
     final p=widget.player;
-    final duration=p.state.duration,position=p.state.position;
+    final duration=widget.chase!=null?Duration(milliseconds:(widget.chase!.seconds*1000).round()):p.state.duration,position=p.state.position;
     return Material(type:MaterialType.transparency,child:Focus(focusNode:_focus,autofocus:true,onKeyEvent:(_,event){
       final k=event.logicalKey;
       if(k==LogicalKeyboardKey.goBack||k==LogicalKeyboardKey.escape||k==LogicalKeyboardKey.browserBack){
@@ -7344,7 +7494,7 @@ class _VisionRecordingPlaybackState extends State<_VisionRecordingPlayback> {
             const SizedBox(height:5),
             EpgColorText(widget.title,maxLines:2,overflow:TextOverflow.ellipsis,style:const TextStyle(color:Colors.white,fontSize:19,fontWeight:FontWeight.bold)),
             const SizedBox(height:5),
-            Text('Grabación · ${p.state.playing?'En reproducción':'En pausa'}',style:const TextStyle(color:Colors.white70,fontSize:14)),
+            Text('${widget.chase?.recording==true?'● Grabando · ': 'Grabación · '}${p.state.playing?'En reproducción':'En pausa'}',style:const TextStyle(color:Colors.white70,fontSize:14)),
             Row(children:[Expanded(flex:3,child:EpgColorText(widget.subtitle,maxLines:2,overflow:TextOverflow.ellipsis,style:const TextStyle(color:Colors.white70,fontSize:13))),const SizedBox(width:12),Flexible(flex:2,child:Align(alignment:Alignment.centerRight,child:Text(widget.source,maxLines:1,overflow:TextOverflow.ellipsis,style:const TextStyle(color:Colors.white70,fontSize:12))))]),
             if(widget.description.isNotEmpty)...[const SizedBox(height:8),EpgColorText(widget.description,maxLines:4,overflow:TextOverflow.ellipsis,style:const TextStyle(color:Colors.white,fontSize:14))],
           ])),
@@ -7360,7 +7510,7 @@ class _VisionRecordingPlaybackState extends State<_VisionRecordingPlayback> {
           ])),
         ]),
         const SizedBox(height:12),
-        Row(mainAxisAlignment:MainAxisAlignment.center,children:[_control(0,Icons.fast_rewind,'−30 s'),_control(1,p.state.playing?Icons.pause:Icons.play_arrow,p.state.playing?'Pausa':'Reproducir'),_control(2,Icons.stop,'Detener'),_control(3,Icons.fast_forward,'+30 s')]),
+        Row(mainAxisAlignment:MainAxisAlignment.center,children:[_control(0,Icons.fast_rewind,'−30 s'),_control(1,p.state.playing?Icons.pause:Icons.play_arrow,p.state.playing?'Pausa':'Reproducir'),_control(2,Icons.stop,widget.chase!=null?'Salir':'Detener'),_control(3,Icons.fast_forward,'+30 s')]),
       ]))),
     ])));
   }
