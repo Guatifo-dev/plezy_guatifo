@@ -122,6 +122,12 @@ class _VisionRecorder {
     return uri!=null&&['http','https'].contains(uri.scheme)&&uri.host.isNotEmpty&&(c.drmType??'').isEmpty&&(c.drmLicense??'').isEmpty&&!uri.path.toLowerCase().endsWith('.m3u8')&&!uri.path.toLowerCase().endsWith('.mpd')&&!['hls','dash','mpd'].contains((c.manifestType??'').toLowerCase());
   }
   String provider(String url)=>Uri.tryParse(url)?.host.toLowerCase()??'';
+  List<String> connectionBlockers(_Channel channel,{bool reserveSoon=false}){
+    final now=DateTime.now().millisecondsSinceEpoch;
+    final same=jobs.entries.where((e)=>provider(e.value['url'] as String)==provider(channel.url)&&(['recording','stopping'].contains(e.value['state'])||(reserveSoon&&e.value['state']=='scheduled'&&(e.value['start'] as int)<=now+15000&&(e.value['stop'] as int)>now))).map((e)=>e.key).toList();
+    return same.length>=maxProvider?same.take(same.length-maxProvider+1).toList():<String>[];
+  }
+  Future<void> refreshConnections() async {await initialize();if(Platform.isAndroid)await _nativeSnapshot();}
   Future<void> limits({int? total,int? perProvider}) async{
     final prefs=await SharedPreferences.getInstance();
     if(total!=null){maxTotal=total;await prefs.setInt('vision_rec_max_total',total);}
@@ -1146,11 +1152,30 @@ class _VisionDiscoverPreviewState extends State<VisionDiscoverPreview> {
   Player? _player;
   StreamSubscription<void>? _frames;
   StreamSubscription<dynamic>? _previewErrors;
-  bool _ready = false, _failed = false, _cancelled = false;
-  Timer? _delay;
+  bool _ready = false, _failed = false, _cancelled = false, _recordingBlocked=false, _checkingConnections=false;
+  Timer? _delay,_connectionTimer;
+  Future<void> _releasePreview() async {
+    await _frames?.cancel();await _previewErrors?.cancel();_frames=null;_previewErrors=null;
+    final player=_player;_player=null;
+    if(mounted&&!_cancelled)setState(()=>_ready=false);
+    if(player!=null){try{await player.dispose();}catch(_){}}
+  }
+  Future<void> _checkConnections() async {
+    if(_cancelled||!mounted||_checkingConnections)return;
+    _checkingConnections=true;
+    try{
+      await _visionRecorder.refreshConnections();
+      if(_cancelled||!mounted)return;
+      final blocked=_visionRecorder.connectionBlockers(widget.channel._channel,reserveSoon:true).isNotEmpty;
+      if(blocked==_recordingBlocked)return;
+      setState(()=>_recordingBlocked=blocked);
+      _queue=_queue.then((_)async{if(_cancelled||!mounted)return;if(_recordingBlocked){await _releasePreview();}else if(_player==null){await _start();}}).catchError((Object _){});
+    }catch(_){}finally{_checkingConnections=false;}
+  }
   @override
   void initState() {
     super.initState();
+    _connectionTimer=Timer.periodic(const Duration(seconds:1),(_)=>unawaited(_checkConnections()));
     _delay = Timer(const Duration(milliseconds: 200), () {
       _queue = _queue.then((_) => _start()).catchError((Object _) {});
     });
@@ -1164,6 +1189,11 @@ class _VisionDiscoverPreviewState extends State<VisionDiscoverPreview> {
       if (_cancelled || !mounted) return;
       final useExo = prefs.getBool('vision_iptv_exo') ?? true;
       final c = widget.channel._channel;
+      await _visionRecorder.refreshConnections();
+      if(_cancelled||!mounted)return;
+      if(_visionRecorder.connectionBlockers(c,reserveSoon:true).isNotEmpty){setState(()=>_recordingBlocked=true);return;}
+      if(_recordingBlocked)setState(()=>_recordingBlocked=false);
+      if(_player!=null)return;
       final player = Player(useExoPlayer: useExo, hardwareDecoding: true);
       _player = player;
       _previewErrors = player.streams.error.listen((_) { if (mounted && !_cancelled) setState(() => _failed = true); });
@@ -1176,6 +1206,7 @@ class _VisionDiscoverPreviewState extends State<VisionDiscoverPreview> {
         await player.setProperty('hwdec', 'mediacodec,mediacodec-copy');
       } catch (_) {}
       if (_cancelled || !mounted) return;
+      if(_recordingBlocked||_visionRecorder.connectionBlockers(c,reserveSoon:true).isNotEmpty){setState(()=>_recordingBlocked=true);await _releasePreview();return;}
       await _openVisionIptvMedia(player, c, useExo, prefs.getBool('vision_iptv_force_hls') ?? false);
       if (!_cancelled && mounted) _resize();
     } catch (_) {
@@ -1195,7 +1226,7 @@ class _VisionDiscoverPreviewState extends State<VisionDiscoverPreview> {
   @override
   void dispose() {
     _cancelled = true;
-    _delay?.cancel();
+    _delay?.cancel();_connectionTimer?.cancel();
     _queue = _queue.then((_) async {
       await _frames?.cancel();
       await _previewErrors?.cancel();
@@ -1209,12 +1240,13 @@ class _VisionDiscoverPreviewState extends State<VisionDiscoverPreview> {
   Widget build(BuildContext context) {
     _resize();
     return ClipRRect(borderRadius: BorderRadius.circular(12), child: Stack(fit: StackFit.expand, children: [
-      if (_ready && !_failed) CustomPaint(painter: _DiscoverVideoHole(Theme.of(context).scaffoldBackgroundColor)),
+      if (_ready && !_failed && !_recordingBlocked) CustomPaint(painter: _DiscoverVideoHole(Theme.of(context).scaffoldBackgroundColor)),
       if (_player != null) SizedBox(key: _video, child: Opacity(
-        opacity: _ready && !_failed ? 1.0 : 0.0,
+        opacity: _ready && !_failed && !_recordingBlocked ? 1.0 : 0.0,
         child: Video(player: _player!),
       )),
       if (!_ready || _failed) VisionDiscoverPoster(channel: widget.channel),
+      if(_recordingBlocked)const ColoredBox(color:Color(0xFF10151D),child:Center(child:Column(mainAxisSize:MainAxisSize.min,children:[Icon(Icons.fiber_manual_record,color:Colors.redAccent,size:24),SizedBox(height:8),Text('Grabación en curso',style:TextStyle(color:Colors.white,fontWeight:FontWeight.bold)),SizedBox(height:4),Text('Vista previa no disponible',style:TextStyle(color:Colors.white70))]))),
     ]));
   }
 }
@@ -4587,7 +4619,7 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
     }
     _sourceFailurePending=false;
     _attemptedSources.add(_playingSource.favoriteId);
-    final candidates=_availableSources(_channel).where((c)=>!_attemptedSources.contains(c.favoriteId)).toList();
+    final candidates=_availableSources(_channel).where((c)=>!_attemptedSources.contains(c.favoriteId)&&_visionRecorder.connectionBlockers(c).isEmpty).toList();
     final last=widget.custom['lastWorkingSources'];
     if(_preferLastSource&&last is Map){
       final i=candidates.indexWhere((c)=>c.favoriteId==last[_channel.favoriteId]);
@@ -4598,6 +4630,7 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
   }
   Future<void> _selectPlaybackSource(_Channel source,{bool manual=false}) async {
     if(!mounted||_exiting||_closing!=null||_switching||_sourceOpening)return;
+    if(manual){if(!await _allowLiveConnection(source)||!mounted)return;}else if(_visionRecorder.connectionBlockers(source).isNotEmpty)return;
     _sourceGeneration++;_sourceDeadline?.cancel();_sourceRetry?.cancel();_sourceFailurePending=false;
     if(manual)_attemptedSources.clear();
     _attemptedSources.add(source.favoriteId);
@@ -4926,6 +4959,9 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
   }
 
   Future<void> _openChannel(Player player) async {
+      await _visionRecorder.refreshConnections();
+      if(!mounted||_closing!=null)return;
+      if(_visionRecorder.connectionBlockers(_playingSource).isNotEmpty){setState(()=>_failed=true);_beginCatalog();return;}
       _afrGeneration++;
       debugPrint('[VisionIPTV] opening: ${_startup.elapsedMilliseconds} ms');
       _attemptedSources.add(_playingSource.favoriteId);
@@ -4953,12 +4989,35 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
     } catch (_) { _afrSwitching = false; }
   }
 
+  bool _connectionPrompt=false;
+  Future<bool> _allowLiveConnection(_Channel channel) async {
+    if(_connectionPrompt)return false;
+    _connectionPrompt=true;
+    try{
+      await _visionRecorder.refreshConnections();
+      if(!mounted)return false;
+      final blockers=_visionRecorder.connectionBlockers(channel);
+      if(blockers.isEmpty)return true;
+      final titles=blockers.map((key)=>_visionRecorder.jobs[key]?['title']?.toString()??'Grabación').join(' · ');
+      final choice=await _consultationDialog<int>(builder:(_)=>_VisionReminderMenu(title:'Conflicto de conexiones',subtitle:'Grabación en curso: $titles. Para ver ${_name(channel)} debes detener la grabación.',rows:const [(0,'Mantener grabación','No cambiar de canal',Icons.videocam),(1,'Detener grabación y cambiar','',Icons.stop)]));
+      if(choice!=1||!mounted)return false;
+      for(final key in blockers){await _visionRecorder.cancel(key);}
+      for(var i=0;i<30&&mounted;i++){
+        await _visionRecorder.refreshConnections();
+        if(_visionRecorder.connectionBlockers(channel).isEmpty)return true;
+        await Future<void>.delayed(const Duration(milliseconds:250));
+      }
+      if(mounted)await _consultationDialog<int>(builder:(_)=>const _VisionReminderMenu(title:'Grabación todavía en curso',subtitle:'No se ha cambiado de canal.',rows:[(0,'Volver','',Icons.arrow_back)]));
+      return false;
+    }catch(_){return false;}finally{_connectionPrompt=false;}
+  }
   Future<void> _switchChannel(int index) async {
     final player = _player;
     if (!mounted || _closing != null || _switching || widget.channels.isEmpty) return;
     final recreate=_failed||player==null;
     final next = (index % widget.channels.length + widget.channels.length) % widget.channels.length;
     if (next == _channelIndex && !_failed) return;
+    if(!await _allowLiveConnection(widget.channels[next])||!mounted||_closing!=null||_switching)return;
     _timer?.cancel();
     setState(() {
       _switching = true;
@@ -6699,7 +6758,7 @@ class _VisionRecordingPlaybackState extends State<_VisionRecordingPlayback> {
       final k=event.logicalKey;
       if(k==LogicalKeyboardKey.goBack||k==LogicalKeyboardKey.escape||k==LogicalKeyboardKey.browserBack){
         if(event is KeyDownEvent)_backDown=true;
-        if(event is KeyUpEvent&&_backDown){_backDown=false;_exit();}
+        if(event is KeyUpEvent&&_backDown){_backDown=false;if(_controls){_hide?.cancel();setState(()=>_controls=false);}else{_exit();}}
         return KeyEventResult.handled;
       }
       if(k==LogicalKeyboardKey.select||k==LogicalKeyboardKey.enter||k==LogicalKeyboardKey.numpadEnter){
