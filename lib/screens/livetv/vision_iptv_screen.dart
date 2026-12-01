@@ -4501,8 +4501,77 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
       _advanceRecNotice();
     });
   }
+  _VisionChasePlayback? _sharedRecording;
+  Timer? _sharedRecordingTimer;
+  bool _sharedTransition=false,_sharedWaiting=false;
+  String? _sharedKey(_Channel channel,{bool reserve=false}){
+    if(!widget.useExoPlayer||widget.forceHls||_visionRecorder.maxProvider!=1)return null;
+    final now=DateTime.now().millisecondsSinceEpoch;
+    for(final e in _visionRecorder.jobs.entries){
+      final j=e.value;
+      if(j['url']!=channel.url)continue;
+      if(['recording','stopping'].contains(j['state']))return e.key;
+      if(reserve&&j['state']=='scheduled'&&(j['start'] as int)<=now+5000&&(j['stop'] as int)>now)return e.key;
+    }
+    return null;
+  }
+  Future<void> _clearSharedRecording()async{
+    final old=_sharedRecording;_sharedRecording=null;_sharedWaiting=false;
+    await old?.close();
+  }
+  Future<void> _openSharedRecording(Player player,String key)async{
+    _sharedTransition=true;_sharedWaiting=true;
+    _sourceGeneration++;_sourceDeadline?.cancel();_sourceRetry?.cancel();_sourceFailurePending=false;
+    try{
+      await player.stop();
+      final wait=Stopwatch()..start();
+      while(mounted&&_closing==null&&identical(player,_player)&&wait.elapsedMilliseconds<20000){
+        await _visionRecorder.refreshConnections();
+        final j=_visionRecorder.jobs[key];
+        if(j==null||!_visionRecorder.active(j))break;
+        final path=j['partial'];
+        if(path is String&&j['writing']==true){
+          final session=_VisionChasePlayback(key,path);
+          _sharedRecording=session;
+          try{
+            await session.start();
+            if(!mounted||_closing!=null||!identical(player,_player)||_sharedRecording!=session){await session.close();return;}
+            await player.open(Media(session.url),isLive:true,play:true);
+            if(!mounted||_closing!=null||!identical(player,_player))return;
+            final edge=(session.seconds*1000).round();
+            if(edge>6000)await player.seek(Duration(milliseconds:edge-5000));
+            _sharedWaiting=false;
+            debugPrint('[VisionChase] shared recording opened');
+            _scheduleResize();return;
+          }catch(e){debugPrint('[VisionChase] shared open: $e');await _clearSharedRecording();break;}
+        }
+        await Future<void>.delayed(const Duration(milliseconds:350));
+      }
+      if(mounted&&_closing==null&&identical(player,_player)){_sharedWaiting=true;setState(()=>_ready=false);}
+    }catch(e){debugPrint('[VisionChase] shared handoff: $e');}
+    finally{_sharedTransition=false;}
+  }
+  Future<void> _checkSharedRecording()async{
+    if(!mounted||_closing!=null||_exiting||_switching||_sourceOpening||_sharedTransition||_associationTesting||_recordingPlayback||_tsBuffer!=null||!_tuned)return;
+    final player=_player;if(player==null)return;
+    final session=_sharedRecording;
+    final key=_sharedKey(_playingSource,reserve:true);
+    if(session!=null){
+      if(_visionRecorder.active(_visionRecorder.jobs[session.key]??{}))return;
+      _sharedTransition=true;
+      try{await player.stop();await _clearSharedRecording();if(mounted&&_closing==null&&identical(player,_player)){setState((){_ready=false;_failed=false;});await _openChannel(player);}}catch(e){debugPrint('[VisionChase] return live: $e');}
+      finally{_sharedTransition=false;}
+      return;
+    }
+    if(key!=null){await _openSharedRecording(player,key);return;}
+    if(_sharedWaiting){
+      _sharedTransition=true;
+      try{await _clearSharedRecording();if(mounted&&_closing==null&&identical(player,_player))await _openChannel(player);}catch(e){debugPrint('[VisionChase] restore: $e');}finally{_sharedTransition=false;}
+    }
+  }
   void _recordingChanged(){
     if(!mounted)return;
+    unawaited(_checkSharedRecording());
     final newKeys=_visionRecorder.writing.difference(_seenWriting);
     _seenWriting..clear()..addAll(_visionRecorder.writing);
     setState((){
@@ -4637,7 +4706,7 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
     }
   }
   Future<void> _playRecording(Map j,{required String key}) async {
-    if(_switching||_sourceOpening||_closing!=null||!mounted)return;
+    if(_switching||_sourceOpening||_sharedTransition||_closing!=null||!mounted)return;
     final growing=['recording','stopping'].contains(j['state']);
     final path=(growing?j['partial']:j['path']) as String?;
     if(path==null||await _visionRecorder.fileSize(j)==0||!mounted)return;
@@ -4665,6 +4734,7 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
     final resolvedName=recordedChannel==null?(j['name'] as String? ??''):_name(recordedChannel);
     final start=DateTime.fromMillisecondsSinceEpoch((j['programmeStart']??j['start']) as int);
     final stop=DateTime.fromMillisecondsSinceEpoch((j['programmeStop']??j['stop']) as int);
+    await _clearSharedRecording();
     final chase=growing?_VisionChasePlayback(key,path):null;
     _associationTesting=true;_associationWasTuned=_tuned&&_player!=null;
     setState(()=>_recordingPlayback=true);
@@ -4719,7 +4789,15 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
           if(choice!=1||!mounted)return;
           for(final e in conflicts){await _visionRecorder.cancel(e.key);}
         }
-        try{await _visionRecorder.schedule(c,p,_name(c),displayLogo:_logo(c));}catch(e){if(mounted)await _consultationDialog<int>(builder:(_)=>_VisionReminderMenu(title:'No se pudo programar la grabación',subtitle:'Comprueba los límites y los permisos del sistema.',rows:const [(0,'Volver','',Icons.arrow_back)]));}
+        try{
+          final handoff=widget.useExoPlayer&&!widget.forceHls&&_visionRecorder.maxProvider==1&&_tuned&&_player!=null&&_tsBuffer==null&&_playingSource.url==c.url&&!p.start.subtract(Duration(minutes:_visionRecorder.before)).isAfter(DateTime.now());
+          if(handoff){_sharedTransition=true;_sharedWaiting=true;_sourceDeadline?.cancel();_sourceRetry?.cancel();_sourceFailurePending=false;}
+          try{
+            if(handoff)await _player!.stop();
+            await _visionRecorder.schedule(c,p,_name(c),displayLogo:_logo(c));
+          }finally{if(handoff)_sharedTransition=false;}
+          if(handoff)unawaited(_checkSharedRecording());
+        }catch(e){if(mounted)await _consultationDialog<int>(builder:(_)=>_VisionReminderMenu(title:'No se pudo programar la grabación',subtitle:'Comprueba los límites y los permisos del sistema.',rows:const [(0,'Volver','',Icons.arrow_back)]));}
       }
       if(mounted)setState((){});return;
     }
@@ -4984,7 +5062,7 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
     _finishPreview(true);
   }
   void _sourceFailure(){
-    if(_associationTesting)return;
+    if(_associationTesting||_sharedTransition||_sharedWaiting||_sharedRecording!=null)return;
     if(!mounted||_exiting||_closing!=null)return;
     if(_tsBuffer!=null){_tsNotify('Error de reproducción del búfer');return;}
     _sourceDeadline?.cancel();
@@ -5241,6 +5319,7 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
     }
     _seenWriting.addAll(_visionRecorder.writing);
     _visionRecorder.changes.addListener(_recordingChanged);
+    _sharedRecordingTimer=Timer.periodic(const Duration(seconds:1),(_)=>unawaited(_checkSharedRecording()));
     unawaited(_visionRecorder.initialize());
     unawaited(_loadReminders());
     _reminderTimer=Timer.periodic(const Duration(seconds:5),(_)=>unawaited(_checkReminders()));
@@ -5349,6 +5428,8 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
   Future<void> _openChannel(Player player) async {
       await _visionRecorder.refreshConnections();
       if(!mounted||_closing!=null)return;
+      final sharedKey=_sharedKey(_playingSource,reserve:true);
+      if(sharedKey!=null){await _openSharedRecording(player,sharedKey);return;}
       if(_visionRecorder.connectionBlockers(_playingSource).isNotEmpty){setState(()=>_failed=true);_beginCatalog();return;}
       _afrGeneration++;
       debugPrint('[VisionIPTV] opening: ${_startup.elapsedMilliseconds} ms');
@@ -5417,6 +5498,7 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
     return mounted&&_tsBuffer==null;
   }
   Future<void> _tsStart() async {
+    if(_sharedRecording!=null||_sharedWaiting||_sharedTransition)return;
     if(_tsBusy||_tsBuffer!=null||_switching||_sourceOpening||_closing!=null||!_ready||_player==null)return;
     _tsBusy=true;
     final player=_player!;
@@ -5653,7 +5735,7 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
       await _visionRecorder.refreshConnections();
       if(!mounted)return false;
       final blockers=_visionRecorder.connectionBlockers(channel);
-      if(blockers.isEmpty)return true;
+      if(blockers.isEmpty||_sharedKey(channel)!=null)return true;
       final titles=blockers.map((key)=>_visionRecorder.jobs[key]?['title']?.toString()??'Grabación').join(' · ');
       final choice=await _consultationDialog<int>(builder:(_)=>_VisionReminderMenu(title:'Conflicto de conexiones',subtitle:'Grabación en curso: $titles. Para ver ${_name(channel)} debes detener la grabación.',rows:const [(0,'Mantener grabación','No cambiar de canal',Icons.videocam),(1,'Detener grabación y cambiar','',Icons.stop)]));
       if(choice!=1||!mounted)return false;
@@ -5669,7 +5751,7 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
   }
   Future<void> _switchChannel(int index) async {
     final player = _player;
-    if (!mounted || _closing != null || _switching || widget.channels.isEmpty) return;
+    if (!mounted || _closing != null || _switching || _sharedTransition || widget.channels.isEmpty) return;
     final recreate=_failed||player==null;
     final next = (index % widget.channels.length + widget.channels.length) % widget.channels.length;
     if (next == _channelIndex && !_failed) return;
@@ -5694,6 +5776,7 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
       _technical = ''; _compactTechnical='';
       _technicalVisible = false;
     });
+    await _clearSharedRecording();
     _resetSourceSession();
     _scheduleGuidePage();
     _afrGeneration++;
@@ -5798,6 +5881,7 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
 
   Future<void> _close() => _closing ??= _release();
   Future<void> _release() async {
+    _sharedRecordingTimer?.cancel();await _clearSharedRecording();
     await _tsClear();
     _sourceGeneration++;_sourceDeadline?.cancel();_sourceRetry?.cancel();_sourceNoticeTimer?.cancel();await _sourceBuffering?.cancel();
     await _associationQueue;await _releaseAssociationPlayer();
@@ -5843,6 +5927,7 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
     _statsRetry?.cancel();
     _clockTimer?.cancel(); _guidePageTimer?.cancel(); _catalogFallback?.cancel(); _autoRefreshTimer?.cancel();
     _recNoticeTimer?.cancel();
+    _sharedRecordingTimer?.cancel();
     _visionRecorder.changes.removeListener(_recordingChanged);
     _reminderTimer?.cancel();
     _verticalChannelsScroll.dispose(); _verticalProgrammesScroll.dispose(); _verticalSynopsisScroll.dispose(); _verticalGroupsScroll.dispose();
@@ -6431,7 +6516,26 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
         _lastInteraction = DateTime.now();
         if (_zooming || _applyingLists) return KeyEventResult.handled;
         if (_dialogBusy) return KeyEventResult.ignored;
-        if(!_preview&&!_verticalGuide&&!_settingsOpen&&!_showChannels){final ts=_tsKey(event);if(ts!=null)return ts;}
+        if(!_preview&&!_verticalGuide&&!_settingsOpen&&!_showChannels){
+          final shared=_sharedRecording,player=_player;
+          if(shared!=null&&player!=null){
+            final media=key==LogicalKeyboardKey.mediaPlayPause||key==LogicalKeyboardKey.mediaPause||key==LogicalKeyboardKey.mediaPlay||key==LogicalKeyboardKey.mediaRewind||key==LogicalKeyboardKey.mediaFastForward;
+            if(media){
+              if(event is KeyUpEvent&&!_sharedTransition){
+                if(key==LogicalKeyboardKey.mediaPlayPause)unawaited(player.playOrPause());
+                else if(key==LogicalKeyboardKey.mediaPause)unawaited(player.pause());
+                else if(key==LogicalKeyboardKey.mediaPlay)unawaited(player.play());
+                else{
+                  final max=((shared.seconds*1000).round()-1000).clamp(0,1<<30).toInt();
+                  final pos=(player.state.position.inMilliseconds+(key==LogicalKeyboardKey.mediaRewind?-30000:30000)).clamp(0,max).toInt();
+                  unawaited(player.seek(Duration(milliseconds:pos)));
+                }
+              }
+              return KeyEventResult.handled;
+            }
+          }
+          final ts=_tsKey(event);if(ts!=null)return ts;
+        }
         if(_editingGroupOrder)return _groupOrderKey(event);
         if(_editingChannelOrder)return _channelOrderKey(event);
         if (event is KeyUpEvent && (key == LogicalKeyboardKey.goBack || key == LogicalKeyboardKey.escape || key == LogicalKeyboardKey.browserBack) && _backHold == null) return KeyEventResult.handled;
