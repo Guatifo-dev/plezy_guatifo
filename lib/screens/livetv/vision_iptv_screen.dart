@@ -3579,7 +3579,7 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
   KeyEventResult _guideOk(KeyEvent event, {required bool vertical}) {
     if(event is KeyDownEvent){
       _guideSelectDown=true;_favoriteLong=false;_favoriteHold?.cancel();
-      _favoriteHold=Timer(const Duration(milliseconds:600),(){
+      _favoriteHold=Timer(const Duration(milliseconds:400),(){
         if (!mounted || !_guideSelectDown || _dialogBusy || _settingsOpen || _exiting) return;
         final programme = _programmeHasFocus;
         final channel = vertical ? _verticalGuide && _verticalColumn == 0 && _verticalRows.isNotEmpty : _preview && !_groupFocus && _visibleIndices.isNotEmpty;
@@ -3604,7 +3604,7 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
     return KeyEventResult.handled;
   }
   Future<void> _confirmGuide() async {
-    if (_groupFocus) { if (_toggleGroupHeader()) return; if (_visibleIndices.isNotEmpty) setState(() { _groupFocus = false; _programmeIndex = -1; _stepProgramme(0); }); return; }
+    if (_groupFocus) { if (_toggleGroupHeader()) return; if (_visibleIndices.isNotEmpty) setState(() { _groupFocus = false; _inProgrammes=true; _programmeIndex = -1; _stepProgramme(0); }); return; }
     if (_visibleIndices.isEmpty || _switching) return;
     if (!_tuned) {
       setState(() { _channelIndex = _highlightIndex; _tuned = true; _switching = true; _pendingTuneBanner = true; _showName = false; });
@@ -3900,7 +3900,7 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
       _orderProgrammeCache.clear();_orderCacheWindow=null;
       _editingChannelOrder=true;_channelOrderPicked=true;_channelOrderOkDown=false;_channelOrderBackDown=false;_orderVertical=vertical;_fastScroll=false;
       if(vertical){_verticalColumn=0;_verticalChannelIndex=index;_syncVerticalProgramme(reset:true);}
-      else{_menuOpen=false;_groupFocus=false;_inProgrammes=false;_highlightIndex=index;}
+      else{_menuOpen=false;_groupFocus=false;_inProgrammes=true;_highlightIndex=index;_stepProgramme(0);}
     });
     _playerFocus.requestFocus();
     _scrollOrderRows();
@@ -4272,6 +4272,12 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
       }catch(e){if(mounted)await _consultationDialog<int>(builder:(_)=>_VisionReminderMenu(title:'No se pudo completar la operación',subtitle:e is PlatformException?e.message??'Error de almacenamiento':'Error de almacenamiento',rows:const [(0,'Volver','',Icons.arrow_back)]));return;}
     }
   }
+  String _recordingLogo(Map j){
+    final saved=(j['displayLogo'] as String? ?? j['logo'] as String? ?? '');
+    if(saved.isNotEmpty)return saved;
+    for(final c in widget.channels){if(c.url==j['url'])return _logo(c);}
+    return '';
+  }
   Future<void> _recordingCategory(int category) async {
     String? selectedKey;
     const labels={'scheduled':'Programada','recording':'Grabando','stopping':'Deteniendo','completed':'Finalizada','stopped':'Grabación parcial','failed':'Error','missed':'No realizada','interrupted':'Interrumpida'};
@@ -4294,7 +4300,7 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
       selectedKey=entry.key;
       final bytes=await _visionRecorder.fileSize(j);
       if(!mounted)return;
-      final result=await _consultationDialog<int>(builder:(_)=>_VisionReminderMenu(title:j['title'] as String,subtitle:details(j,bytes),programmeAlert:true,poster:j['poster'] as String? ??'',description:j['description'] as String? ??'',rows:[
+      final result=await _consultationDialog<int>(builder:(_)=>_VisionReminderMenu(title:j['title'] as String,subtitle:details(j,bytes),programmeAlert:true,recordingInfo:true,logo:_recordingLogo(j),poster:j['poster'] as String? ??'',description:j['description'] as String? ??'',rows:[
         if(!_visionRecorder.active(j)&&bytes>0)(2,'Reproducir','',Icons.play_arrow),
         if(!_visionRecorder.active(j))(3,'Eliminar','',Icons.delete_outline),
         if(j['state']=='scheduled'||j['state']=='recording')(1,j['state']=='scheduled'?'Cancelar grabación':'Detener grabación','',Icons.stop),
@@ -4373,6 +4379,26 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
       }finally{await _releaseAssociationPlayer();status.dispose();}
     }finally{if(mounted)setState(()=>_recordingPlayback=false);await _finishAssociationPreview();}
   }
+  Future<void> _programmeRecordAction(_Channel c,_Programme p) async {
+    await _visionRecorder.initialize();if(!mounted)return;
+    final activeRecording=_visionRecorder.activeId(c,p);
+    if(mounted){
+      if(activeRecording!=null){await _visionRecorder.cancel(activeRecording);}else{
+        final conflicts=_visionRecorder.conflicts(c,p);
+        if(conflicts.isNotEmpty){
+          final names=conflicts.map((e)=>e.value['title']).join(' · ');
+          final choice=await _consultationDialog<int>(builder:(_)=>_VisionReminderMenu(title:'Conflicto de grabaciones',subtitle:'Coincide con: $names',rows:[
+            (0,'Mantener grabaciones existentes','',Icons.check),
+            (1,'Sustituir por la nueva grabación',epgPlainText(p.title),Icons.swap_horiz),
+            (-1,'Cancelar','',Icons.arrow_back)]));
+          if(choice!=1||!mounted)return;
+          for(final e in conflicts){await _visionRecorder.cancel(e.key);}
+        }
+        try{await _visionRecorder.schedule(c,p,_name(c),displayLogo:_logo(c));}catch(e){if(mounted)await _consultationDialog<int>(builder:(_)=>_VisionReminderMenu(title:'No se pudo programar la grabación',subtitle:'Comprueba los límites y los permisos del sistema.',rows:const [(0,'Volver','',Icons.arrow_back)]));}
+      }
+      if(mounted)setState((){});return;
+    }
+  }
   Future<void> _programmeContext({bool direct = false}) async {
     final synopsis = direct && _verticalGuide && _verticalColumn == 2;
     if (!_programmeHasFocus && !synopsis) return;
@@ -4393,30 +4419,17 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
         const SizedBox(height:12),TextButton.icon(autofocus:true,style:_iptvDialogButtonStyle,icon:const Icon(Icons.info_outline),label:const Text('Información'),onPressed:()=>Navigator.pop(ctx,'info')),
         if(p.stop.isAfter(DateTime.now())&&_visionRecorder.supported(c))TextButton.icon(style:_iptvDialogButtonStyle,icon:const Icon(Icons.fiber_manual_record),label:Text(activeRecording==null?'Grabar programa':_visionRecorder.jobs[activeRecording]?['state']=='scheduled'?'Cancelar grabación':'Detener grabación'),onPressed:()=>Navigator.pop(ctx,'record')),
         if(p.start.isAfter(DateTime.now()))TextButton.icon(style:_iptvDialogButtonStyle,icon:const Icon(Icons.notifications),label:Text(_reminders.containsKey(_reminderId(c,p))?'Cancelar recordatorio':'Recordar programa'),onPressed:()=>Navigator.pop(ctx,'reminder')),
+        if(!vertical)Focus(onKeyEvent:(_,event){if(event.logicalKey!=LogicalKeyboardKey.arrowRight)return KeyEventResult.ignored;if(event is KeyUpEvent)Navigator.pop(ctx,'channel');return KeyEventResult.handled;},child:TextButton(style:_iptvDialogButtonStyle,onPressed:()=>Navigator.pop(ctx,'channel'),child:const Row(children:[Icon(Icons.settings),SizedBox(width:8),Expanded(child:Text('Opciones del canal')),Icon(Icons.chevron_right)]))),
       ]),
     ));
-    if(mounted&&action=='record'){
-      if(activeRecording!=null){await _visionRecorder.cancel(activeRecording);}else{
-        final conflicts=_visionRecorder.conflicts(c,p);
-        if(conflicts.isNotEmpty){
-          final names=conflicts.map((e)=>e.value['title']).join(' · ');
-          final choice=await _consultationDialog<int>(builder:(_)=>_VisionReminderMenu(title:'Conflicto de grabaciones',subtitle:'Coincide con: $names',rows:[
-            (0,'Mantener grabaciones existentes','',Icons.check),
-            (1,'Sustituir por la nueva grabación',epgPlainText(p.title),Icons.swap_horiz),
-            (-1,'Cancelar','',Icons.arrow_back)]));
-          if(choice!=1||!mounted)return;
-          for(final e in conflicts){await _visionRecorder.cancel(e.key);}
-        }
-        try{await _visionRecorder.schedule(c,p,_name(c),displayLogo:_logo(c));}catch(e){if(mounted)await _consultationDialog<int>(builder:(_)=>_VisionReminderMenu(title:'No se pudo programar la grabación',subtitle:'Comprueba los límites y los permisos del sistema.',rows:const [(0,'Volver','',Icons.arrow_back)]));}
-      }
-      if(mounted)setState((){});return;
-    }
+    if(mounted&&action=='record'){await _programmeRecordAction(c,p);return;}
+    if(mounted&&action=='channel'){await _channelContext();return;}
     if(mounted&&action=='reminder'){await _editReminder(c,p);return;}
     if(!mounted||action!='info')return;
     await Future<void>.delayed(const Duration(milliseconds:200));
     if(!mounted)return;
     var last=initial;
-    await _consultationDialog<void>(barrierColor:Colors.black54,builder:(_)=>_ProgrammeInfoDialog(entries:entries,initial:initial,channelName:_name(c),channelLogo:_logo(c),channelNumber:vertical?_verticalRows.indexOf(_verticalSelected)+1:_channelNumber(_highlightIndex),onSelected:(i)=>last=i));
+    await _consultationDialog<void>(barrierColor:Colors.black54,builder:(_)=>_ProgrammeInfoDialog(entries:entries,initial:initial,channelName:_name(c),channelLogo:_logo(c),channelNumber:vertical?_verticalRows.indexOf(_verticalSelected)+1:_channelNumber(_highlightIndex),onSelected:(i)=>last=i,canRecord:(p)=>_visionRecorder.supported(c)&&p.stop.isAfter(DateTime.now()),isRecorded:(p)=>_visionRecorder.activeId(c,p)!=null,isReminded:(p)=>_reminders.containsKey(_reminderId(c,p)),onRecord:(p)=>_programmeRecordAction(c,p),onReminder:(p)=>_editReminder(c,p)));
     if(!mounted)return;
     final target=entries[last];
     final index=_channelIndices[c.favoriteId];
@@ -5821,7 +5834,7 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
         if(_editingChannelOrder)return _channelOrderKey(event);
         if (event is KeyUpEvent && (key == LogicalKeyboardKey.goBack || key == LogicalKeyboardKey.escape || key == LogicalKeyboardKey.browserBack) && _backHold == null) return KeyEventResult.handled;
         if (key == LogicalKeyboardKey.goBack || key == LogicalKeyboardKey.escape || key == LogicalKeyboardKey.browserBack) {
-          if (event is KeyDownEvent) { _backLong = false; _backHold?.cancel(); _backHold = Timer(const Duration(milliseconds: 650), () { _backLong = true; unawaited(_exitIptv()); }); }
+          if (event is KeyDownEvent) { _backLong = false; _backHold?.cancel(); _backHold = Timer(const Duration(milliseconds: 450), () { _backLong = true; unawaited(_exitIptv()); }); }
           if (event is KeyUpEvent) { _backHold?.cancel(); _backHold = null; if (!_backLong) _backShort(); }
           return KeyEventResult.handled;
         }
@@ -5882,8 +5895,8 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
           return KeyEventResult.handled;
         }
         if (_preview && key == LogicalKeyboardKey.arrowLeft) {
-          if (event is KeyDownEvent) { _leftLong = false; _leftHold?.cancel(); _leftHold = Timer(const Duration(milliseconds: 600), () { if (mounted) setState(() { _leftLong = true; if (!_groupFocus) { _inProgrammes = true; _stepProgramme(-1); } }); }); }
-          if (event is KeyUpEvent) { _leftHold?.cancel(); _leftHold = null; if (!_leftLong) { if (_groupFocus) { setState(() { _menuOpen = true; _menuStatus = ''; }); } else if (!_inProgrammes) { setState(() => _groupFocus = true); _scrollGroup(); } else if (_onCurrentProgramme) { setState(() => _inProgrammes = false); } else { setState(() => _stepProgramme(-1)); } } }
+          if (event is KeyDownEvent) { _leftLong = false; _leftHold?.cancel(); _leftHold = Timer(const Duration(milliseconds: 400), () { if (mounted) setState(() { _leftLong = true; if (!_groupFocus) { _inProgrammes = true; _stepProgramme(-1); } }); }); }
+          if (event is KeyUpEvent) { _leftHold?.cancel(); _leftHold = null; if (!_leftLong) { if (_groupFocus) { setState(() { _menuOpen = true; _menuStatus = ''; }); } else if (!_inProgrammes) { setState(() => _groupFocus = true); _scrollGroup(); } else if (_onCurrentProgramme) { setState(() => _groupFocus = true); _scrollGroup(); } else { setState(() => _stepProgramme(-1)); } } }
           return KeyEventResult.handled;
         }
         if (_preview && (key == LogicalKeyboardKey.select || key == LogicalKeyboardKey.enter)) return _guideOk(event,vertical:false);
@@ -6170,6 +6183,11 @@ class _IptvBatchDialogState extends State<_IptvBatchDialog>{
   late final List<int> _order=List.generate(widget.names.length,(i)=>i);
   late final Set<int> _selected={...?widget.selected};
   late int _index=widget.initial;
+  int _action=-1;
+  bool _actionBusy=false;
+  List<int> get _actions {final p=widget.entries[_index];return [if(widget.canRecord(p)||widget.isRecorded(p))0,if(p.start.isAfter(DateTime.now())||widget.isReminded(p))1];}
+  Future<void> _runAction(int action) async {if(_actionBusy||!_actions.contains(action))return;setState((){_action=-1;_actionBusy=true;});try{final p=widget.entries[_index];if(action==0){await widget.onRecord(p);}else{await widget.onReminder(p);}}finally{if(mounted){setState(()=>_actionBusy=false);_focus.requestFocus();}}}
+  Widget _actionButton(int id,bool marked)=>GestureDetector(onTap:()=>unawaited(_runAction(id)),child:Container(width:34,height:30,decoration:BoxDecoration(color:_action==id?const Color(0xFF90CAF9):const Color(0xFF303948),borderRadius:BorderRadius.circular(6)),child:Icon(id==0?Icons.fiber_manual_record:marked?Icons.notifications_active:Icons.notifications_none,size:20,color:id==0?(marked?Colors.red:Colors.redAccent):_action==id?Colors.black:marked?const Color(0xFF90CAF9):Colors.white)));
   final _scroll=ScrollController();
   bool _moving=false,_actions=false;
   int _action=0;
@@ -6301,7 +6319,7 @@ class _IptvSearchDialogState extends State<_IptvSearchDialog>{
   KeyEventResult _key(FocusNode n,KeyEvent e){
     if(_editing||_contextOpen||ModalRoute.of(context)?.isCurrent!=true)return KeyEventResult.ignored;
     final k=e.logicalKey,ok=k==LogicalKeyboardKey.select||k==LogicalKeyboardKey.enter||k==LogicalKeyboardKey.numpadEnter||k==LogicalKeyboardKey.space;
-    if(ok){if(e is KeyDownEvent){_long=false;_hold?.cancel();if(_zone==2&&!_busy&&_hits.isNotEmpty)_hold=Timer(const Duration(milliseconds:600),(){if(!mounted||_long)return;_long=true;widget.blockRelease(e.physicalKey);unawaited(_context());});}if(e is KeyRepeatEvent&&_zone==2&&!_long&&!_busy&&_hits.isNotEmpty){_hold?.cancel();_long=true;widget.blockRelease(e.physicalKey);unawaited(_context());}if(e is KeyUpEvent){_hold?.cancel();if(!_long)unawaited(_activate());}return KeyEventResult.handled;}
+    if(ok){if(e is KeyDownEvent){_long=false;_hold?.cancel();if(_zone==2&&!_busy&&_hits.isNotEmpty)_hold=Timer(const Duration(milliseconds:400),(){if(!mounted||_long)return;_long=true;widget.blockRelease(e.physicalKey);unawaited(_context());});}if(e is KeyRepeatEvent&&_zone==2&&!_long&&!_busy&&_hits.isNotEmpty){_hold?.cancel();_long=true;widget.blockRelease(e.physicalKey);unawaited(_context());}if(e is KeyUpEvent){_hold?.cancel();if(!_long)unawaited(_activate());}return KeyEventResult.handled;}
     if(k==LogicalKeyboardKey.goBack||k==LogicalKeyboardKey.escape||k==LogicalKeyboardKey.browserBack){if(e is KeyDownEvent)_searchBackDown=true;if(e is KeyUpEvent&&_searchBackDown){_searchBackDown=false;Navigator.pop(context);}return KeyEventResult.handled;}
     if(k==LogicalKeyboardKey.contextMenu){if(e is KeyUpEvent&&_zone==2)unawaited(_context());return KeyEventResult.handled;}
     if(k==LogicalKeyboardKey.arrowUp||k==LogicalKeyboardKey.arrowDown){if(e is! KeyUpEvent)_move(k==LogicalKeyboardKey.arrowDown?1:-1);return KeyEventResult.handled;}
@@ -6469,7 +6487,7 @@ class _SourceAssociationDialogState extends State<_SourceAssociationDialog> {
     if(_isOk(k)&&(zone==1||zone==2)){
       String? selected()=>zone==1?(_results.isEmpty?null:_results[_result]):_ids[_source];
       void test(){final id=selected();if(id==null||_testLong||!mounted)return;_testLong=true;widget.blockRelease(e.physicalKey);widget.onTest(id);}
-      if(e is KeyDownEvent){_testLong=false;_testHold?.cancel();_testHold=Timer(const Duration(milliseconds:600),test);}
+      if(e is KeyDownEvent){_testLong=false;_testHold?.cancel();_testHold=Timer(const Duration(milliseconds:400),test);}
       if(e is KeyRepeatEvent){_testHold?.cancel();test();}
       if(e is KeyUpEvent){_testHold?.cancel();if(!_testLong){if(zone==1)_selectResult(_result);else setState(()=>_reorder=!_reorder);}}
       return KeyEventResult.handled;
@@ -6591,11 +6609,13 @@ Map<String, dynamic> _readIptvMap(String? value) {
 }
 
 class _ProgrammeInfoDialog extends StatefulWidget {
-  const _ProgrammeInfoDialog({required this.entries,required this.initial,required this.channelName,required this.channelLogo,required this.channelNumber,required this.onSelected});
+  const _ProgrammeInfoDialog({required this.entries,required this.initial,required this.channelName,required this.channelLogo,required this.channelNumber,required this.onSelected,required this.canRecord,required this.isRecorded,required this.isReminded,required this.onRecord,required this.onReminder});
   final List<_Programme> entries;
   final int initial,channelNumber;
   final String channelName,channelLogo;
   final ValueChanged<int> onSelected;
+  final bool Function(_Programme) canRecord,isRecorded,isReminded;
+  final Future<void> Function(_Programme) onRecord,onReminder;
   @override State<_ProgrammeInfoDialog> createState()=>_ProgrammeInfoDialogState();
 }
 class _ProgrammeInfoDialogState extends State<_ProgrammeInfoDialog>{
@@ -6613,11 +6633,28 @@ class _ProgrammeInfoDialogState extends State<_ProgrammeInfoDialog>{
     const blue=Color(0xFF90CAF9);
     return Dialog(backgroundColor:const Color(0xFF1B202A),insetPadding:const EdgeInsets.symmetric(horizontal:28,vertical:24),shape:RoundedRectangleBorder(borderRadius:BorderRadius.circular(14)),child:Focus(focusNode:_focus,autofocus:true,onKeyEvent:(_,event){
       final k=event.logicalKey;
+      final actions=_actions;
+      if(_actionBusy)return KeyEventResult.handled;
+      if(k==LogicalKeyboardKey.goBack||k==LogicalKeyboardKey.escape||k==LogicalKeyboardKey.browserBack||k==LogicalKeyboardKey.select||k==LogicalKeyboardKey.enter||k==LogicalKeyboardKey.numpadEnter){
+        if(event is KeyUpEvent){
+          final back=k==LogicalKeyboardKey.goBack||k==LogicalKeyboardKey.escape||k==LogicalKeyboardKey.browserBack;
+          if(_action>=0){if(back){setState(()=>_action=-1);}else{unawaited(_runAction(_action));}}
+          else{Navigator.pop(context);}
+        }
+        return KeyEventResult.handled;
+      }
       if(event is KeyDownEvent||event is KeyRepeatEvent){
-        if(k==LogicalKeyboardKey.arrowLeft){_move(-1);return KeyEventResult.handled;}
-        if(k==LogicalKeyboardKey.arrowRight){_move(1);return KeyEventResult.handled;}
-        if(k==LogicalKeyboardKey.arrowUp||k==LogicalKeyboardKey.arrowDown){if(_scroll.hasClients){final pos=_scroll.position;_scroll.jumpTo((pos.pixels+(k==LogicalKeyboardKey.arrowDown?48:-48)).clamp(0.0,pos.maxScrollExtent).toDouble());}return KeyEventResult.handled;}
-        if(event is KeyDownEvent&&(k==LogicalKeyboardKey.goBack||k==LogicalKeyboardKey.escape||k==LogicalKeyboardKey.browserBack||k==LogicalKeyboardKey.select||k==LogicalKeyboardKey.enter)){Navigator.pop(context);return KeyEventResult.handled;}
+        if(k==LogicalKeyboardKey.arrowLeft||k==LogicalKeyboardKey.arrowRight){
+          final delta=k==LogicalKeyboardKey.arrowLeft?-1:1;
+          if(_action>=0&&actions.isNotEmpty){setState(()=>_action=actions[(actions.indexOf(_action)+delta).clamp(0,actions.length-1).toInt()]);}
+          else{_move(delta);}
+          return KeyEventResult.handled;
+        }
+        if(k==LogicalKeyboardKey.arrowUp||k==LogicalKeyboardKey.arrowDown){
+          if(actions.isNotEmpty&&_action<0){if(event is KeyDownEvent)setState(()=>_action=actions.first);}
+          else if(_scroll.hasClients){final pos=_scroll.position;_scroll.jumpTo((pos.pixels+(k==LogicalKeyboardKey.arrowDown?48:-48)).clamp(0.0,pos.maxScrollExtent).toDouble());}
+          return KeyEventResult.handled;
+        }
       }return KeyEventResult.ignored;
     },child:ConstrainedBox(constraints:const BoxConstraints(maxWidth:900,maxHeight:490),child:Padding(padding:const EdgeInsets.all(20),child:Column(crossAxisAlignment:CrossAxisAlignment.stretch,children:[
       Row(children:[const Expanded(child:Text('Información del programa',style:TextStyle(color:Colors.white70,fontSize:14))),Text(_time(now),style:const TextStyle(color:blue,fontSize:15))]),
@@ -6627,13 +6664,14 @@ class _ProgrammeInfoDialogState extends State<_ProgrammeInfoDialog>{
         SizedBox(width:30,child:Center(child:Icon(Icons.chevron_left,size:30,color:_index>0?blue:Colors.white24))),
         Flexible(flex:3,child:LayoutBuilder(builder:(_,constraints){
           final h=constraints.maxHeight;
-          final posterHeight=(h*.575).clamp(0.0,212.75).toDouble();
+          final posterHeight=(h*(_actions.isEmpty?.575:.50)).clamp(0.0,212.75).toDouble();
           return Column(mainAxisAlignment:MainAxisAlignment.center,children:[
             if(p.poster.startsWith('http'))...[
               SizedBox(height:posterHeight,width:posterHeight*2/3,child:ClipRRect(borderRadius:BorderRadius.circular(10),child:Image.network(p.poster,key:ValueKey(p.poster),fit:BoxFit.cover,cacheHeight:480,errorBuilder:(_,__,___)=>const Icon(Icons.image_not_supported_outlined,color:Colors.white38,size:42)))),
               SizedBox(height:h*.025),
             ],
             SizedBox(height:(h*.15).clamp(0.0,62.0).toDouble(),width:112,child:widget.channelLogo.isNotEmpty?Image.network(widget.channelLogo,fit:BoxFit.contain,cacheWidth:256,errorBuilder:(_,__,___)=>const Icon(Icons.tv,color:Colors.white54)):const Icon(Icons.tv,color:Colors.white54)),
+            if(_actions.isNotEmpty)...[SizedBox(height:h*.045),Row(mainAxisAlignment:MainAxisAlignment.center,children:[for(final id in _actions)...[if(id!=_actions.first)const SizedBox(width:8),_actionButton(id,id==0?widget.isRecorded(p):widget.isReminded(p))]])],
             const SizedBox(height:8),
           ]);
         })),const SizedBox(width:18),
@@ -6865,22 +6903,24 @@ class _VisionRecordingPlaybackState extends State<_VisionRecordingPlayback> {
 }
 
 class _VisionReminderMenu extends StatefulWidget {
-  const _VisionReminderMenu({required this.title,required this.rows,this.subtitle='',this.programmeAlert=false,this.poster='',this.logo='',this.description='',this.automatic=false,this.initialIndex=0,this.submenuIds=const <int>{}});
+  const _VisionReminderMenu({required this.title,required this.rows,this.subtitle='',this.programmeAlert=false,this.poster='',this.logo='',this.description='',this.automatic=false,this.initialIndex=0,this.submenuIds=const <int>{},this.recordingInfo=false});
   final String title,subtitle,poster,logo,description;
-  final bool programmeAlert,automatic;
+  final bool programmeAlert,automatic,recordingInfo;
   final int initialIndex;
   final Set<int> submenuIds;
   final List<(int,String,String,IconData)> rows;
   @override State<_VisionReminderMenu> createState()=>_VisionReminderMenuState();
 }
 class _VisionReminderMenuState extends State<_VisionReminderMenu>{
-  late int _index=widget.initialIndex.clamp(0,widget.rows.length-1).toInt();
+  List<(int,String,String,IconData)> get _rows=>widget.rows.where((row)=>row.$2!='Volver').toList();
+  late int _index=_rows.isEmpty?0:widget.initialIndex.clamp(0,_rows.length-1).toInt();
   @override void initState(){super.initState();WidgetsBinding.instance.addPostFrameCallback((_){if(mounted&&_index>0&&_scroll.hasClients){final p=_scroll.position;_scroll.jumpTo((_index*58.0-p.viewportDimension/2+29).clamp(0.0,p.maxScrollExtent).toDouble());}});}
   final _focus=FocusNode();
   final _scroll=ScrollController();
   bool _selectDown=false;
   void _move(int delta){
-    setState(()=>_index=(_index+delta+widget.rows.length)%widget.rows.length);
+    if(_rows.isEmpty)return;
+    setState(()=>_index=(_index+delta+_rows.length)%_rows.length);
     WidgetsBinding.instance.addPostFrameCallback((_){if(mounted&&_scroll.hasClients){final p=_scroll.position;_scroll.jumpTo((_index*58.0-p.viewportDimension/2+29).clamp(0.0,p.maxScrollExtent).toDouble());}});
   }
   @override void dispose(){_focus.dispose();_scroll.dispose();super.dispose();}
@@ -6888,21 +6928,21 @@ class _VisionReminderMenuState extends State<_VisionReminderMenu>{
     backgroundColor:const Color(0xFF1B202A),shape:RoundedRectangleBorder(borderRadius:BorderRadius.circular(10)),
     child:Focus(focusNode:_focus,autofocus:true,onKeyEvent:(_,event){
       final k=event.logicalKey;
-      if(k==LogicalKeyboardKey.arrowRight){if(event is KeyUpEvent&&widget.submenuIds.contains(widget.rows[_index].$1))Navigator.pop(context,widget.rows[_index].$1);return KeyEventResult.handled;}
+      if(k==LogicalKeyboardKey.arrowRight){if(event is KeyUpEvent&&_rows.isNotEmpty&&widget.submenuIds.contains(_rows[_index].$1))Navigator.pop(context,_rows[_index].$1);return KeyEventResult.handled;}
       if(k==LogicalKeyboardKey.arrowLeft){if(event is KeyUpEvent)Navigator.pop(context);return KeyEventResult.handled;}
       if(k==LogicalKeyboardKey.select||k==LogicalKeyboardKey.enter||k==LogicalKeyboardKey.numpadEnter){
         if(event is KeyDownEvent)_selectDown=true;
-        if(event is KeyUpEvent&&_selectDown){_selectDown=false;Navigator.pop(context,widget.rows[_index].$1);}
+        if(event is KeyUpEvent&&_selectDown){_selectDown=false;if(_rows.isNotEmpty)Navigator.pop(context,_rows[_index].$1);}
         return KeyEventResult.handled;
       }
+      if(k==LogicalKeyboardKey.goBack||k==LogicalKeyboardKey.escape||k==LogicalKeyboardKey.browserBack){if(event is KeyUpEvent)Navigator.pop(context);return KeyEventResult.handled;}
       if(event is KeyDownEvent||event is KeyRepeatEvent){
         if(k==LogicalKeyboardKey.arrowUp||k==LogicalKeyboardKey.arrowDown){_move(k==LogicalKeyboardKey.arrowUp?-1:1);return KeyEventResult.handled;}
-        if(k==LogicalKeyboardKey.goBack||k==LogicalKeyboardKey.escape||k==LogicalKeyboardKey.browserBack){Navigator.pop(context);return KeyEventResult.handled;}
       }
       return KeyEventResult.ignored;
     },child:ConstrainedBox(constraints:BoxConstraints(maxWidth:widget.programmeAlert?790:570,maxHeight:widget.programmeAlert?540:440),child:Padding(padding:const EdgeInsets.all(16),child:Column(mainAxisSize:MainAxisSize.min,crossAxisAlignment:CrossAxisAlignment.stretch,children:[
       if(widget.programmeAlert)...[
-        const Row(children:[Icon(Icons.notifications_active,color:Color(0xFF90CAF9),size:22),SizedBox(width:8),Text('Recordatorio de programa',style:TextStyle(color:Color(0xFF90CAF9),fontSize:15,fontWeight:FontWeight.w600))]),
+        Row(children:[Icon(widget.recordingInfo?Icons.fiber_manual_record:Icons.notifications_active,color:const Color(0xFF90CAF9),size:22),const SizedBox(width:8),Text(widget.recordingInfo?'Información de la grabación':'Recordatorio de programa',style:const TextStyle(color:Color(0xFF90CAF9),fontSize:15,fontWeight:FontWeight.w600))]),
         const SizedBox(height:12),
         Row(crossAxisAlignment:CrossAxisAlignment.start,children:[
           if(widget.poster.startsWith('http'))...[
@@ -6928,8 +6968,8 @@ class _VisionReminderMenuState extends State<_VisionReminderMenu>{
         if(widget.subtitle.isNotEmpty)Text(widget.subtitle,style:const TextStyle(color:Colors.white70,fontSize:13)),
       ],
       const SizedBox(height:12),
-      Flexible(child:ListView.builder(shrinkWrap:true,controller:_scroll,itemExtent:58,itemCount:widget.rows.length,itemBuilder:(_,i){
-        final row=widget.rows[i],focused=i==_index,fg=focused?Colors.black:Colors.white;
+      Flexible(child:ListView.builder(shrinkWrap:true,controller:_scroll,itemExtent:58,itemCount:_rows.length,itemBuilder:(_,i){
+        final row=_rows[i],focused=i==_index,fg=focused?Colors.black:Colors.white;
         return GestureDetector(onTap:()=>Navigator.pop(context,row.$1),child:Container(margin:const EdgeInsets.only(bottom:4),padding:const EdgeInsets.symmetric(horizontal:12),decoration:BoxDecoration(color:focused?const Color(0xFF90CAF9):const Color(0xFF242A36),borderRadius:BorderRadius.circular(7)),child:Row(children:[
           Icon(row.$4,color:fg,size:19),const SizedBox(width:10),Expanded(child:Column(mainAxisAlignment:MainAxisAlignment.center,crossAxisAlignment:CrossAxisAlignment.start,children:[Text(row.$2,maxLines:1,overflow:TextOverflow.ellipsis,style:TextStyle(color:fg,fontSize:14)),if(row.$3.isNotEmpty)Text(row.$3,maxLines:1,overflow:TextOverflow.ellipsis,style:TextStyle(color:focused?Colors.black87:Colors.white70,fontSize:12))])),if(widget.submenuIds.contains(row.$1))Icon(Icons.chevron_right,color:fg,size:18) else const SizedBox(width:18),
         ])));
