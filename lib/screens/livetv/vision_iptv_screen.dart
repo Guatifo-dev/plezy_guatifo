@@ -5222,7 +5222,7 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
       try{
         await p.setAudioPassthrough(widget.passthrough);
         if(chase!=null)await chase.start();
-        if(smb!=null)await smb.start();
+        await smb?.start();
         await p.open(Media(smb?.url??chase?.url??Uri.file(path).toString()),isLive:chase!=null).timeout(const Duration(seconds:15));
         await fullBounds();
       }catch(_){status.value='No se pudo reproducir el archivo';}
