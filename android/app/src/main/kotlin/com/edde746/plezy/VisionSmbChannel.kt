@@ -278,7 +278,7 @@ object VisionSmbChannel {
     require(share.isNotBlank()&&share.none{it in "/\\"})
     val remote=recordingPath(path(target["dir"].orEmpty()),name)
     val password=decrypt(prefs.getString("password","").orEmpty()).toCharArray()
-    val config=SmbConfig.builder().withAuthenticators(NtlmAuthenticator.Factory()).withTimeout(15,TimeUnit.SECONDS).withSoTimeout(15,TimeUnit.SECONDS).withSigningRequired(true).build()
+    val config=SmbConfig.builder().withAuthenticators(NtlmAuthenticator.Factory()).withTimeout(15,TimeUnit.SECONDS).withSoTimeout(0,TimeUnit.SECONDS).withSigningRequired(true).build()
     val client=SMBClient(config)
     var connection:com.hierynomus.smbj.connection.Connection?=null
     var disk:DiskShare?=null
@@ -399,7 +399,11 @@ object VisionSmbChannel {
               else->{readers.remove(call.argument<String>("id")!!)?.close();null}
             }
             main.post{result.success(answer)}
-          }catch(e:Throwable){Log.w(TAG,"Recording read: "+e.javaClass.simpleName);main.post{result.error("SMB_READ","No se pudo leer la grabación SMB",null)}}
+          }catch(e:Throwable){val chain=generateSequence(e){it.cause?.takeUnless{cause->cause===it}}.take(8).joinToString(" <- "){cause->
+              cause.javaClass.simpleName+if(cause is com.hierynomus.mssmb2.SMBApiException)" NTSTATUS=0x"+java.lang.Long.toHexString(cause.statusCode) else ""
+            }
+            Log.w(TAG,"Recording ${call.method}: "+chain)
+            main.post{result.error("SMB_READ","No se pudo leer la grabación SMB",null)}}
         }
         return@setMethodCallHandler
       }
