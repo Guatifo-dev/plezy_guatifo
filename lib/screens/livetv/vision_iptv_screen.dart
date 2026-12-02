@@ -37,54 +37,114 @@ class _VisionTrick {
   double? _volume;
   Timer? _reverse;
   bool busy=false;
+  bool _changedPassthrough=false;
   int _generation=0;
+  double? _pendingRate;
+  double get requestedRate=>_pendingRate??rate;
+  Future<void> _settle(Player p,{int maxMs=1800})async{
+    await Future<void>.delayed(const Duration(milliseconds:200));
+    final wait=Stopwatch()..start();
+    while(p.state.buffering&&wait.elapsedMilliseconds<maxMs){
+      await Future<void>.delayed(const Duration(milliseconds:100));
+    }
+  }
+  Future<void> _restore(Player p,bool passthrough)async{
+    await p.setRate(1.0);
+    if(_changedPassthrough){
+      await p.setAudioPassthrough(passthrough);
+      _changedPassthrough=false;
+      await _settle(p);
+    }
+    if(_volume!=null){await p.setVolume(_volume!);_volume=null;}
+    await p.play();
+  }
   Future<void> set(Player p,double next,{required bool passthrough,required VoidCallback changed})async{
-    if(busy)return;busy=true;
-    final generation=++_generation;
+    _pendingRate=next;
     _reverse?.cancel();_reverse=null;
+    if(busy)return;
+    await _drain(p,passthrough,changed);
+  }
+  Future<void> _drain(Player p,bool passthrough,VoidCallback changed)async{
+    if(busy)return;
+    busy=true;
+    final generation=_generation;
     try{
-      if(next!=1.0){
-        _volume??=p.state.volume;
-        // Leave bitstream mode before muting, so hardware passthrough cannot bypass volume.
-        await p.setAudioPassthrough(false);await p.setVolume(0);
-        await p.setRate(next<0?1.0:next);
-        if(next<0){await p.pause();}else{await p.play();}
-      }else{
-        await p.setRate(1.0);
-        if(_volume!=null){await p.setVolume(_volume!);_volume=null;}
-        await p.setAudioPassthrough(passthrough);
-        await p.play();
+      while(_pendingRate!=null&&generation==_generation){
+        final next=_pendingRate!;_pendingRate=null;
+        if(next==1.0){
+          await _restore(p,passthrough);
+        }else{
+          if(_volume==null){
+            _volume=p.state.volume;
+            await p.setVolume(0);
+            if(passthrough){
+              _changedPassthrough=true;
+              await p.setAudioPassthrough(false);
+              await _settle(p);
+            }
+          }
+          // Reverse is a sequence of short forward previews at successively
+          // earlier positions. Never hold the decoder paused while seeking.
+          await p.setRate(next<0?1.0:next);
+          await p.play();
+          await _settle(p);
+        }
+        if(generation!=_generation)return;
+        rate=next;
+        debugPrint('[VisionTrick] rate=$rate');
+        changed();
       }
+    }catch(e){
+      debugPrint('[VisionTrick] speed: ${e.runtimeType}');
+      _pendingRate=null;
+      try{await _restore(p,passthrough);}catch(_){}
+      rate=1.0;changed();
+    }finally{
+      busy=false;
+    }
+    if(generation==_generation&&rate<0&&_pendingRate==null){
+      _scheduleReverse(p,passthrough,changed,generation);
+    }
+  }
+  void _scheduleReverse(Player p,bool passthrough,VoidCallback changed,int generation){
+    _reverse?.cancel();
+    _reverse=Timer(const Duration(milliseconds:1200),()async{
+      if(generation!=_generation||rate>=0||busy)return;
+      busy=true;
+      try{
+        final pos=p.state.position.inMilliseconds;
+        final target=(pos-((rate.abs()+1)*1200).round()).clamp(0,pos).toInt();
+        await p.seek(Duration(milliseconds:target));
+        await _settle(p,maxMs:2500);
+        if(generation==_generation){
+          changed();
+          if(target==0)_pendingRate??=1.0;
+        }
+      }catch(e){
+        debugPrint('[VisionTrick] reverse: ${e.runtimeType}');
+        if(generation==_generation)_pendingRate??=1.0;
+      }finally{busy=false;}
       if(generation!=_generation)return;
-      rate=next;changed();
-      if(next<0){
-        _reverse=Timer.periodic(const Duration(milliseconds:700),(_)async{
-          if(busy||generation!=_generation)return;
-          busy=true;
-          try{
-            final pos=p.state.position.inMilliseconds;
-            final target=(pos-(next.abs()*700).round()).clamp(0,pos).toInt();
-            await p.seek(Duration(milliseconds:target));
-            if(target==0){_reverse?.cancel();_reverse=null;}
-            changed();
-          }catch(_){_reverse?.cancel();_reverse=null;}
-          finally{busy=false;}
-        });
-      }
-    }catch(_){
-      rate=1.0;try{await p.setRate(1.0);if(_volume!=null)await p.setVolume(_volume!);await p.setAudioPassthrough(passthrough);}catch(_){}_volume=null;changed();rethrow;
-    }finally{busy=false;}
+      if(_pendingRate!=null){await _drain(p,passthrough,changed);}
+      else if(rate<0){_scheduleReverse(p,passthrough,changed,generation);}
+    });
   }
   double step(int direction){
-    final r=rate*direction;
+    final r=requestedRate*direction;
     return direction*(r<2?2.0:r<3?3.0:r<5?5.0:2.0);
   }
-  void cancel(){_generation++;_reverse?.cancel();_reverse=null;}
+  void cancel(){_generation++;_pendingRate=null;_reverse?.cancel();_reverse=null;}
   Future<void> reset(Player? p,bool passthrough)async{
     cancel();
     while(busy){await Future<void>.delayed(const Duration(milliseconds:25));}
-    if(p!=null&&(rate!=1.0||_volume!=null)){try{await p.setRate(1.0);if(_volume!=null)await p.setVolume(_volume!);await p.setAudioPassthrough(passthrough);}catch(_){}}
-    _volume=null;rate=1.0;
+    if(p!=null&&(rate!=1.0||_volume!=null||_changedPassthrough)){
+      try{
+        await p.setRate(1.0);
+        if(_changedPassthrough)await p.setAudioPassthrough(passthrough);
+        if(_volume!=null)await p.setVolume(_volume!);
+      }catch(_){}
+    }
+    _volume=null;_changedPassthrough=false;rate=1.0;
   }
 }
 Widget _visionSpeedBadge(double rate)=>Material(color:_iptvColors.panel,borderRadius:BorderRadius.circular(8),child:Padding(padding:const EdgeInsets.symmetric(horizontal:16,vertical:8),child:Text('${_visionRateLabel(rate)} · Sin sonido',style:TextStyle(color:_iptvColors.text,fontSize:18))));
@@ -5948,13 +6008,14 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
   }
 
   _VisionTimeshiftBuffer? _tsBuffer;
-  bool _tsBusy=false,_tsPaused=true,_tsOpened=false,_tsPanel=true;
+  bool _tsBusy=false,_tsPaused=true,_tsOpened=false,_tsPanel=true,_tsPlayPending=false;
   int _tsFocus=1;
   final _tsTrick=_VisionTrick();
   double get _tsRate=>_tsTrick.rate;
   Future<void> _tsSpeed([double? rate])async{
     final player=_player;if(player==null||!_tsOpened||_tsBusy||_tsSeeking)return;
-    final next=rate??_visionRates[(_visionRates.indexOf(_tsRate)+1)%_visionRates.length];
+    final next=rate??_visionRates[(_visionRates.indexOf(_tsTrick.requestedRate)+1)%_visionRates.length];
+    _tsSeekTimer?.cancel();_tsSeekTarget=null;
     try{await _tsTrick.set(player,next,passthrough:widget.passthrough,changed:(){if(mounted)setState(()=>_tsPaused=false);});}catch(_){_tsNotify('Velocidad no disponible');}
   }
   Future<void> _tsDirection(int direction)async{
@@ -6040,7 +6101,14 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
       debugPrint('[VisionTS] split buffer attached; native frame retained');
       _tsShowPanel();
       _tsTimer?.cancel();
-      _tsTimer=Timer.periodic(const Duration(seconds:1),(_){if(mounted&&_tsBuffer!=null)setState((){});});
+      _tsTimer=Timer.periodic(const Duration(milliseconds:300),(_){
+        if(!mounted||_tsBuffer!=session)return;
+        if(_tsPlayPending&&!_tsBusy&&(session.available||session.ended)){
+          _tsPlayPending=false;
+          if(session.available){unawaited(_tsToggle());}else{_tsNotify('No hay vídeo almacenado');}
+        }
+        setState((){});
+      });
     }catch(e){if(mounted){await _tsClear();if(_closing==null&&identical(player,_player)){try{await _openChannel(player);}catch(_){_sourceFailure();}}_tsNotify('No se pudo iniciar Timeshift');}}
     finally{_tsBusy=false;if(mounted)setState((){});}
   }
@@ -6053,7 +6121,7 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
     final session=_tsBuffer;_tsBuffer=null;
     _tsTimer?.cancel();_tsTimer=null;_tsHideTimer?.cancel();_tsHideTimer=null;
     _tsSeekTimer?.cancel();_tsProgressTimer?.cancel();_tsSeekTarget=null;_tsProgress=false;_tsSeekDelta=0;_tsElapsed..stop()..reset();
-    _tsOpened=false;_tsPaused=true;_tsFrozenFrame=null;_tsStartedAt=null;
+    _tsOpened=false;_tsPaused=true;_tsPlayPending=false;_tsFrozenFrame=null;_tsStartedAt=null;
     await _tsTrick.reset(_player,widget.passthrough);
     if(closeBuffer&&session!=null)await session.close();
   }
@@ -6066,7 +6134,8 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
     _tsBusy=true;
     try{
       if(!_tsOpened){
-        if(!session.available){_tsNotify(session.ended?'No hay vídeo almacenado':'Preparando búfer…');return;}
+        if(!session.available){_tsPlayPending=!session.ended;_tsNotify(session.ended?'No hay vídeo almacenado':'Preparando búfer…');return;}
+        _tsPlayPending=false;_tsMessage='';
         _tsPaused=false;
         try{await player.open(Media(session.url),isLive:true,play:true);}catch(_){_tsPaused=true;rethrow;}
         if(!mounted||_tsBuffer!=session)return;
@@ -6201,10 +6270,13 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
     final active=_tsBuffer!=null;
     if(!active&&!media)return null;
     if(!active&&media){if(event is KeyUpEvent&&k!=LogicalKeyboardKey.mediaPlay)unawaited(_tsStart());return KeyEventResult.handled;}
-    if(_tsBusy||_tsConfirming)return KeyEventResult.handled;
+    if(_tsBusy||_tsConfirming){
+      if(_tsBusy&&!_tsConfirming&&active&&!_tsOpened&&event is KeyUpEvent&&(k==LogicalKeyboardKey.mediaPlay||k==LogicalKeyboardKey.mediaPlayPause))_tsPlayPending=true;
+      return KeyEventResult.handled;
+    }
     if(event is! KeyUpEvent)return KeyEventResult.handled;
     if(media){
-      if(_tsRate!=1.0){unawaited(_tsSpeed(1.0));return KeyEventResult.handled;}
+      if(_tsTrick.requestedRate!=1.0){unawaited(_tsSpeed(1.0));return KeyEventResult.handled;}
       if(k==LogicalKeyboardKey.mediaPause&&!_tsPaused||k==LogicalKeyboardKey.mediaPlay&&_tsPaused||k==LogicalKeyboardKey.mediaPlayPause)unawaited(_tsToggle());
     }else if(k==LogicalKeyboardKey.mediaStop){
       unawaited(_tsEndForOtherPlayback());
@@ -6213,7 +6285,8 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
     }else if(k==LogicalKeyboardKey.goBack||k==LogicalKeyboardKey.escape||k==LogicalKeyboardKey.browserBack){
       if(_tsPanel)_tsHidePanel();else _previewMode(true);
     }else if(k==LogicalKeyboardKey.select||k==LogicalKeyboardKey.enter){
-      if(_tsRate!=1.0){unawaited(_tsSpeed(1.0));return KeyEventResult.handled;}
+      if(_tsPanel&&_tsFocus==4){unawaited(_tsSpeed());return KeyEventResult.handled;}
+      if(_tsTrick.requestedRate!=1.0){unawaited(_tsSpeed(1.0));return KeyEventResult.handled;}
       if(!_tsPanel){if(_tsPaused)unawaited(_tsToggle());else _tsShowPanel();}
       else unawaited(_tsAction(_tsFocus));
     }else if(k==LogicalKeyboardKey.arrowLeft||k==LogicalKeyboardKey.arrowRight){
@@ -8018,6 +8091,7 @@ class _VisionRecordingPlaybackState extends State<_VisionRecordingPlayback> {
   }
   Future<void> _speed(double rate)async{
     if(_returning||_recovering||_seeking)return;
+    _seekTimer?.cancel();_seekTarget=null;
     try{await _trick.set(widget.player,rate,passthrough:widget.passthrough,changed:(){if(mounted)setState(()=>_paused=false);});}catch(_){}
   }
   bool _initialHidePending=true, _seeking=false, _progress=false, _recovering=false, _paused=false;
@@ -8107,7 +8181,7 @@ class _VisionRecordingPlaybackState extends State<_VisionRecordingPlayback> {
     return (known-1000).clamp(0,known).toInt();
   }
   Future<void> _seek(int seconds)async{
-    if(_returning||_recovering)return;
+    if(_returning||_recovering||_trick.busy||_trick.requestedRate!=1.0)return;
     final p=widget.player,limit=_seekLimit;
     if(limit<=0)return;
     _seekTarget=((_seekTarget??p.state.position.inMilliseconds)+seconds*1000).clamp(0,limit).toInt();
@@ -8118,10 +8192,10 @@ class _VisionRecordingPlaybackState extends State<_VisionRecordingPlayback> {
       _progressTimer=Timer(const Duration(seconds:3),(){if(mounted)setState(()=>_progress=false);});
     }else if(mounted){_show();}
     _seekTimer?.cancel();
-    _seekTimer=Timer(const Duration(milliseconds:180),()=>unawaited(_drainSeek()));
+    _seekTimer=Timer(const Duration(milliseconds:300),()=>unawaited(_drainSeek()));
   }
   Future<void> _drainSeek()async{
-    if(_seeking||_returning||_recovering)return;
+    if(_seeking||_returning||_recovering||_trick.busy||_trick.requestedRate!=1.0)return;
     _seeking=true;
     try{
       while(mounted&&!_returning&&_seekTarget!=null){
@@ -8129,7 +8203,7 @@ class _VisionRecordingPlaybackState extends State<_VisionRecordingPlayback> {
         final p=widget.player;
         await p.seek(Duration(milliseconds:target.clamp(0,_seekLimit).toInt()));
         if(!_paused&&widget.chase!=null&&!p.state.playing)await p.play();
-        await Future<void>.delayed(const Duration(milliseconds:350));
+        await Future<void>.delayed(const Duration(milliseconds:700));
         if(_seekTarget==target)_seekTarget=null;
       }
     }catch(e){_seekTarget=null;debugPrint('[VisionChase] seek: $e');}
@@ -8142,7 +8216,7 @@ class _VisionRecordingPlaybackState extends State<_VisionRecordingPlayback> {
       if(index==0){await _direction(-1);return;}
       if(index==2){await _direction(1);return;}
       if(index==3){_exit();return;}
-      if(index==4){await _speed(_visionRates[(_visionRates.indexOf(_rate)+1)%_visionRates.length]);return;}
+      if(index==4){await _speed(_visionRates[(_visionRates.indexOf(_trick.requestedRate)+1)%_visionRates.length]);return;}
       if(_rate!=1.0){await _speed(1.0);return;}
       if(_seeking||_recovering)return;
       _paused=p.state.playing;
@@ -8179,7 +8253,8 @@ class _VisionRecordingPlaybackState extends State<_VisionRecordingPlayback> {
         return KeyEventResult.handled;
       }
       if(k==LogicalKeyboardKey.select||k==LogicalKeyboardKey.enter||k==LogicalKeyboardKey.numpadEnter){
-        if(_rate!=1.0){if(event is KeyUpEvent)unawaited(_speed(1.0));return KeyEventResult.handled;}
+        if(_controls&&_selected==4){if(event is KeyUpEvent)unawaited(_action(4));return KeyEventResult.handled;}
+        if(_trick.requestedRate!=1.0){if(event is KeyUpEvent)unawaited(_speed(1.0));return KeyEventResult.handled;}
         if(event is KeyDownEvent){_selectDown=true;_openingControls=!_controls;if(_openingControls){if(!_paused)_show();}else _hide?.cancel();}
         if(event is KeyUpEvent&&_selectDown){_selectDown=false;if(_openingControls){_openingControls=false;if(_paused){unawaited(_action(1));}else{_show();}}else{unawaited(_action(_selected));}}
         return KeyEventResult.handled;
