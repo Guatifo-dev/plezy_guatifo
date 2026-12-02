@@ -2986,6 +2986,8 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
   String _technical = '';
   bool _readingStats = false;
   Future<void>? _closing;
+  Future<void>? _backgroundRelease;
+  bool _backgrounded=false,_resumingLive=false;
   late int _channelIndex;
   late int _highlightIndex;
   bool _switching = false, _showChannels = false, _preview = true, _tuned = false;
@@ -6059,7 +6061,7 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
       });
       _sourceBuffering=player.streams.buffering.listen((buffering){if(!mounted||!identical(player,_player))return;if(_sharedRecording!=null||_sharedTransition){debugPrint('[VisionChase] shared buffering=$buffering pos=${player.state.position.inMilliseconds} indexed=${_sharedRecording?.seconds}');return;}if(_switching||!_ready||_tsBuffer!=null)return;if(buffering){_armSourceDeadline();}else{_sourceDeadline?.cancel();}});
       _frames = player.streams.playbackRestart.listen((_) {
-        if (mounted) {
+        if (mounted&&identical(player,_player)&&_closing==null) {
           if (!_ready) {
             debugPrint('[VisionIPTV] playback restart: ${_startup.elapsedMilliseconds} ms');
           }
@@ -6102,6 +6104,7 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
       }
       if (!mounted || _closing != null) return;
       try { await player.setAudioPassthrough(widget.passthrough); } catch (_) {}
+      if(!mounted||_closing!=null||!identical(player,_player))return;
       await _openChannel(player);
     } catch (error) {
       _beginCatalog();
@@ -6115,7 +6118,7 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
 
   Future<void> _openChannel(Player player) async {
       await _visionRecorder.refreshConnections();
-      if(!mounted||_closing!=null)return;
+      if(!mounted||_closing!=null||!identical(player,_player))return;
       final sharedKey=_sharedKey(_playingSource,reserve:true);
       final split=_visionSplitEligible(_playingSource,widget.useExoPlayer,widget.forceHls);
       if(sharedKey!=null&&!split){await _openSharedRecording(player,sharedKey);return;}
@@ -6580,7 +6583,14 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
     });
   }
 
-  Future<void> _close() => _closing ??= _release();
+  Future<void> _close(){
+    final background=_backgroundRelease;
+    if(background!=null&&identical(_closing,background)){
+      _backgroundRelease=null;
+      return _closing=background.then((_)=>_release());
+    }
+    return _closing??=_release();
+  }
   Future<void> _release() async {
     _sharedRecordingTimer?.cancel();await _clearSharedRecording();
     await _tsClear();
@@ -6597,16 +6607,75 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
     }
   }
 
+  Future<void> _releaseLiveForBackground() async {
+    _sourceGeneration++;_afrGeneration++;
+    _sourceDeadline?.cancel();_sourceRetry?.cancel();_statsRetry?.cancel();
+    _sourceFailurePending=false;
+    await _errors?.cancel();await _frames?.cancel();await _sourceBuffering?.cancel();
+    _errors=null;_frames=null;_sourceBuffering=null;
+    final old=_player;_player=null;
+    if(old!=null){
+      if(widget.afr){try{await old.clearVideoFrameRate();}catch(_){}}
+      try{await old.dispose();}catch(_){}
+    }
+    await _clearSharedRecording();
+    unawaited(_wakelock.setEnabled(false));
+    if(mounted)setState(()=>_ready=false);
+  }
+  Future<void> _resumeLiveFromBackground() async {
+    if(_resumingLive)return;
+    final pending=_backgroundRelease;
+    if(pending==null)return;
+    _resumingLive=true;
+    try{
+      await pending;
+      if(!mounted||_exiting||_backgrounded||!identical(_closing,pending))return;
+      // Let an interrupted start or channel switch unwind before reopening.
+      for(var i=0;i<40&&(_switching||_sourceOpening||_sharedTransition);i++){
+        await Future<void>.delayed(const Duration(milliseconds:100));
+        if(!mounted||_exiting||_backgrounded||!identical(_closing,pending))return;
+      }
+      if(!mounted||_exiting||_backgrounded||!identical(_closing,pending))return;
+      _backgroundRelease=null;_closing=null;
+      _switching=false;_sourceOpening=false;_sourceFailurePending=false;
+      _sharedTransition=false;_sharedWaiting=false;
+      _attemptedSources.clear();_sourceCycleAfterSuccess=false;
+      _lastInteraction=DateTime.now();
+      setState((){_ready=false;_failed=false;_technical='';_compactTechnical='';_statsAttempts=0;});
+      if(_tuned&&!_liveReleasedForRecording){
+        _switching=true;
+        _startup..reset()..start();
+        debugPrint('[VisionIPTV] restoring live playback after HOME');
+        await _start();
+      }
+      if(mounted&&!_backgrounded&&!_exiting&&_closing==null){
+        _scheduleResize();
+        if(ModalRoute.of(context)?.isCurrent==true)_playerFocus.requestFocus();
+      }
+    }finally{
+      _resumingLive=false;
+      if(mounted&&!_backgrounded&&!_exiting&&_backgroundRelease!=null&&identical(_closing,_backgroundRelease))unawaited(_resumeLiveFromBackground());
+    }
+  }
+
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.paused && (_afrSwitching || _externalPicker)) return;
     if(_tsBuffer!=null&&state==AppLifecycleState.paused){_tsLifecyclePaused=true;return;}
     if(_tsLifecyclePaused&&state==AppLifecycleState.resumed){_tsLifecyclePaused=false;if(mounted&&_tsBuffer!=null)unawaited(_tsResumePrompt());return;}
-    if (state == AppLifecycleState.paused || state == AppLifecycleState.detached) {
+    if(state==AppLifecycleState.detached){unawaited(_close());return;}
+    if(state==AppLifecycleState.paused){
+      if(_exiting||_closing!=null)return;
       if(_editingGroupOrder)_finishGroupOrder();
       if(_editingChannelOrder)_finishChannelOrder();
-      unawaited(_close());
-      if (mounted) Navigator.of(context).maybePop();
+      if(_recordingPlayback||_associationTesting)return;
+      _backgrounded=true;
+      final release=Future<void>.microtask(_releaseLiveForBackground);
+      _backgroundRelease=release;_closing=release;
+      debugPrint('[VisionIPTV] suspend live playback for HOME');
+    }else if(state==AppLifecycleState.resumed){
+      _backgrounded=false;
+      if(_backgroundRelease!=null)unawaited(_resumeLiveFromBackground());
     }
   }
 
@@ -7215,7 +7284,7 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
       body: Focus(focusNode: _playerFocus, autofocus: true, onKeyEvent: (_, event) {
         final key = event.logicalKey;
         _lastInteraction = DateTime.now();
-        if (_zooming || _applyingLists) return KeyEventResult.handled;
+        if (_zooming || _applyingLists || _backgrounded || _backgroundRelease!=null) return KeyEventResult.handled;
         if (_dialogBusy) return KeyEventResult.ignored;
         if(!_preview&&!_verticalGuide&&!_settingsOpen&&!_showChannels){
           final shared=_sharedRecording,player=_player;
