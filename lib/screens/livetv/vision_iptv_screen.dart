@@ -5182,11 +5182,13 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
     }finally{_recordConflictBusy=false;}
   }
   Future<void> _checkScheduledLiveConflicts()async{
-    if(!mounted||_recordConflictBusy||_closing!=null||_switching||_associationTesting||_settingsOpen||ModalRoute.of(context)?.isCurrent!=true)return;
+    if(!mounted||!_tuned||_player==null||_failed||_recordingPlayback||_liveReleasedForRecording||_recordConflictBusy||_closing!=null||_switching||_associationTesting||_settingsOpen||ModalRoute.of(context)?.isCurrent!=true)return;
+    final liveUrl=_playingSource.url;
+    final liveProvider=_visionRecorder.provider(liveUrl);
     final now=DateTime.now().millisecondsSinceEpoch;
     for(final e in _visionRecorder.jobs.entries.toList()){
       final j=e.value,url=j['url']?.toString()??'';
-      if(j['state']!='scheduled'||(j['start'] as int)>now+15000||(j['start'] as int)<=now||_checkedScheduledLiveConflicts.contains(e.key)||!_liveRecordingConflict(url))continue;
+      if(j['state']!='scheduled'||url==liveUrl||_visionRecorder.provider(url)!=liveProvider||(j['start'] as int)>now+15000||(j['start'] as int)<=now||_checkedScheduledLiveConflicts.contains(e.key)||!_liveRecordingConflict(url))continue;
       _checkedScheduledLiveConflicts.add(e.key);
       if(!await _resolveLiveRecordingConflict(url,j['title']?.toString()??'Grabación'))await _visionRecorder.cancel(e.key);
       break;
@@ -5452,7 +5454,11 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
           for(final e in conflicts){await _visionRecorder.cancel(e.key);}
         }
         try{
-          if(!p.start.subtract(Duration(minutes:_visionRecorder.before)).isAfter(DateTime.now())&&!await _resolveLiveRecordingConflict(c.url,epgPlainText(p.title)))return;
+          // Independent providers and the currently playing URL keep the original capture path.
+          final sameProviderConflict=_tuned&&_player!=null&&c.url!=_playingSource.url&&_visionRecorder.provider(c.url)==_visionRecorder.provider(_playingSource.url);
+          if(sameProviderConflict&&!p.start.subtract(Duration(minutes:_visionRecorder.before)).isAfter(DateTime.now())&&_liveRecordingConflict(c.url)){
+            if(!await _resolveLiveRecordingConflict(c.url,epgPlainText(p.title)))return;
+          }
           final handoff=!_visionSplitEligible(c,widget.useExoPlayer,widget.forceHls)&&widget.useExoPlayer&&!widget.forceHls&&_visionRecorder.maxProvider==1&&_tuned&&_player!=null&&_tsBuffer==null&&_playingSource.url==c.url&&!p.start.subtract(Duration(minutes:_visionRecorder.before)).isAfter(DateTime.now());
           if(handoff){_sharedTransition=true;_sharedWaiting=true;_sourceDeadline?.cancel();_sourceRetry?.cancel();_sourceFailurePending=false;}
           try{
