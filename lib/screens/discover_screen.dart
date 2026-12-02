@@ -461,7 +461,7 @@ class _DiscoverScreenState extends State<DiscoverScreen>
       setState((){
         _recordings=records;
         if(_recordingSelected!=null){for(final r in records){if(r.id==_recordingSelected!.id){_recordingSelected=r;break;}}}
-        _recordingItems=[for(final r in records)MediaItem.plex(id:'recording:${r.id}',kind:MediaKind.movie,title:epgPlainText(r.title),thumbPath:r.poster,summary:epgPlainText(r.description),tagline:r.growing?'REC':null,durationMs:r.durationMs,viewOffsetMs:r.positionMs)];
+        _recordingItems=[for(final r in records)MediaItem.plex(id:'recording:${r.id}',kind:MediaKind.movie,title:epgPlainText(r.title),thumbPath:r.poster,year:r.year,summary:epgPlainText(r.description),tagline:r.growing?'REC':null,durationMs:r.durationMs,viewOffsetMs:r.positionMs)];
         _tvBrowseHubsCache=null;
       });
     }catch(_){}finally{_recordingLoading=false;if(_recordingReload&&!_liveDisposed){_recordingReload=false;unawaited(_loadRecordingRow());}}
