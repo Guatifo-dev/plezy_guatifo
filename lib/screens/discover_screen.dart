@@ -444,6 +444,65 @@ class _DiscoverScreenState extends State<DiscoverScreen>
   // _hubs with fresh instances on change, never mutates in place) so unrelated
   // rebuilds hand TvBrowseRail the same hubs list and its didUpdateWidget
   // fast path — and the cached rail widget below — kick in.
+
+  List<VisionDiscoverRecording> _recordings=[];
+  List<MediaItem> _recordingItems=[];
+  VisionDiscoverRecording? _recordingSelected;
+  bool _recordingLoading=false,_recordingReload=false;
+  Future<void> _loadRecordingRow({bool network=false})async{
+    if(_liveDisposed||!mounted)return;
+    if(_recordingLoading){_recordingReload=true;return;}
+    _recordingLoading=true;
+    try{
+      final records=await loadVisionDiscoverRecordings(refreshNetwork:network);
+      if(!mounted||_liveDisposed)return;
+      if(records.map((r)=>r.signature).join('|')==_recordings.map((r)=>r.signature).join('|'))return;
+      if(_recordingSelected!=null&&!records.any((r)=>r.id==_recordingSelected!.id))_leaveLiveRow();
+      setState((){
+        _recordings=records;
+        if(_recordingSelected!=null){for(final r in records){if(r.id==_recordingSelected!.id){_recordingSelected=r;break;}}}
+        _recordingItems=[for(final r in records)MediaItem.plex(id:'recording:${r.id}',kind:MediaKind.movie,title:epgPlainText(r.title),thumbPath:r.poster,summary:epgPlainText(r.description),tagline:r.growing?'REC':null,durationMs:r.durationMs,viewOffsetMs:r.positionMs)];
+        _tvBrowseHubsCache=null;
+      });
+    }catch(_){}finally{_recordingLoading=false;if(_recordingReload&&!_liveDisposed){_recordingReload=false;unawaited(_loadRecordingRow());}}
+  }
+  void _recordingRowChanged(){if(_isTabVisible)unawaited(_loadRecordingRow());}
+  Future<bool> _activateRecordingItem(MediaHub hub,MediaItem item)async{
+    final i=_recordingItems.indexWhere((v)=>v.id==item.id);if(i<0)return true;
+    if(_openingLive)return true;
+    final r=_recordings[i];
+    if(!_liveAuto&&(!_livePlaying||_recordingSelected?.id!=r.id)){setState((){_recordingSelected=r;_livePlaying=true;});return true;}
+    _openingLive=true;_leaveLiveRow();await WidgetsBinding.instance.endOfFrame;await waitVisionDiscoverPreviewClosed();
+    try{if(mounted)await openVisionDiscoverRecording(context,r);}finally{_openingLive=false;}
+    if(mounted&&!_liveDisposed){await _loadRecordingRow(network:true);WidgetsBinding.instance.addPostFrameCallback((_){if(mounted)_tvBrowseRailKey.currentState?.restoreMovieFocus(hub,item);});}
+    return true;
+  }
+  Future<void> _manageRecordingItem(MediaItem item)async{
+    final i=_recordingItems.indexWhere((v)=>v.id==item.id);if(i<0)return;
+    final r=_recordings[i];_leaveLiveRow();await WidgetsBinding.instance.endOfFrame;await waitVisionDiscoverPreviewClosed();
+    if(mounted)await manageVisionDiscoverRecording(context,r);
+    if(mounted){await _loadRecordingRow(network:true);_tvBrowseRailKey.currentState?.requestFocus();}
+  }
+  Widget _recordingSpotlight(VisionDiscoverRecording r){
+    final art=r.poster.isNotEmpty?r.poster:r.logo;
+    return AmbientSpotlightTint(item:MediaItem.plex(id:'recording-art:${r.id}:$art',kind:MediaKind.movie,thumbPath:art,artPath:art),client:null,allowNetwork:true,localArtworkPathResolver:null,childBuilder:(context)=>LayoutBuilder(builder:(context,constraints){
+      final width=constraints.maxWidth,height=constraints.maxHeight;
+      final videoWidth=math.min(width*.40,height*.345*16/9),videoHeight=videoWidth*9/16;
+      final infoLeft=MainScreenFocusScope.foregroundLeftOf(context)+width*.022,videoRight=width*.025;
+      final infoWidth=(width-videoRight-videoWidth-infoLeft-width*.025).clamp(0.0,double.infinity).toDouble();
+      return Stack(children:[
+        Positioned(top:height*.035,left:infoLeft,width:infoWidth,height:height*.415,child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
+          SizedBox(height:math.min(65.0,height*.12),child:r.logo.startsWith('http')?Image.network(r.logo,fit:BoxFit.contain,errorBuilder:(_,__,___)=>Text(r.name,style:const TextStyle(color:Colors.white,fontSize:24))):Text(r.name,style:const TextStyle(color:Colors.white,fontSize:24))),
+          const SizedBox(height:8),EpgColorText(r.title,maxLines:2,overflow:TextOverflow.ellipsis,style:const TextStyle(color:Colors.white,fontSize:20,fontWeight:FontWeight.bold)),
+          Text(r.schedule,style:TextStyle(color:r.growing?Colors.redAccent:const Color(0xFF90CAF9),fontSize:13)),
+          if(r.subtitle.isNotEmpty)EpgColorText(r.subtitle,maxLines:1,overflow:TextOverflow.ellipsis,style:const TextStyle(color:Colors.white70,fontSize:12)),
+          const SizedBox(height:8),Flexible(child:LayoutBuilder(builder:(context,bounds)=>EpgColorText(r.description,maxLines:(bounds.maxHeight/19).floor().clamp(1,5).toInt(),overflow:TextOverflow.ellipsis,style:const TextStyle(color:Colors.white70,fontSize:14,height:19/14)))),
+        ])),
+        Positioned(top:height*.105,right:videoRight,width:videoWidth,height:videoHeight,child:_livePlaying?VisionDiscoverRecordingPreview(key:ValueKey(r.id),recording:r):VisionDiscoverRecordingPoster(recording:r)),
+      ]);
+    }));
+  }
+
   List<VisionDiscoverChannel> _liveChannels = [];
   List<MediaItem> _liveItems = [];
   VisionDiscoverChannel? _liveSelected;
@@ -475,24 +534,26 @@ class _DiscoverScreenState extends State<DiscoverScreen>
       });
     } catch (_) {}
   }
-  void _liveRowChanged() { if (PlatformDetector.isTV()) unawaited(_loadLiveRow()); }
+  void _liveRowChanged() { if (PlatformDetector.isTV()) {unawaited(_loadLiveRow());unawaited(_loadRecordingRow(network:true));} }
   void _leaveLiveRow() {
-    if (_liveDisposed || !mounted || (_liveSelected == null && !_liveTransition)) return;
+    if (_liveDisposed || !mounted || (_liveSelected == null && _recordingSelected==null && !_liveTransition)) return;
     final generation = ++_liveFocusGeneration;
-    setState(() { _liveSelected = null; _livePlaying = false; _liveTransition = true; });
+    setState(() { _liveSelected = null; _recordingSelected=null; _livePlaying = false; _liveTransition = true; });
     WidgetsBinding.instance.addPostFrameCallback((_) async {
       await waitVisionDiscoverPreviewClosed();
       if (mounted && !_liveDisposed && generation == _liveFocusGeneration) setState(() => _liveTransition = false);
     });
   }
   void _focusLiveOrMedia(MediaItem item) {
+    final ri=_recordingItems.indexWhere((i)=>i.id==item.id);
+    if(ri>=0){if(_openingLive||!_isTabVisible||_liveDisposed||_tvBrowseRailKey.currentState?.hasRailFocus!=true||ModalRoute.of(context)?.isCurrent!=true)return;final r=_recordings[ri];if(_recordingSelected?.id==r.id)return;++_liveFocusGeneration;setState((){_liveSelected=null;_recordingSelected=r;_livePlaying=_liveAuto;_liveTransition=false;});unawaited(PlexTrailerPreview.stop());return;}
     final index = _liveItems.indexWhere((i) => i.id == item.id);
     if (index < 0) { _leaveLiveRow(); _setSpotlightItem(item); return; }
     if (_openingLive || !_isTabVisible || _liveDisposed || _tvBrowseRailKey.currentState?.hasRailFocus != true || ModalRoute.of(context)?.isCurrent != true) return;
     final channel = _liveChannels[index];
     if (_liveSelected?.id == channel.id) return;
     ++_liveFocusGeneration;
-    setState(() { _liveSelected = channel; _livePlaying = _liveAuto; _liveTransition = false; });
+    setState(() { _liveSelected = channel; _recordingSelected=null; _livePlaying = _liveAuto; _liveTransition = false; });
     unawaited(PlexTrailerPreview.stop());
   }
   Future<bool> _activateLiveItem(MediaItem item) async {
@@ -559,6 +620,7 @@ class _DiscoverScreenState extends State<DiscoverScreen>
     }
     hubs.addAll(_hubs.where((hub) => hub.items.isNotEmpty));
     if (_liveItems.isNotEmpty) hubs.add(MediaHub(id: 'discover.iptv', title: 'TV en vivo (Favoritos)', type: 'episode', size: _liveItems.length, more: false, items: _liveItems));
+    if(_recordingItems.isNotEmpty)hubs.add(MediaHub(id:'discover.recordings',title:'Grabaciones',type:'movie',size:_recordingItems.length,more:false,items:_recordingItems));
     _tvBrowseHubsCache = hubs;
     _tvBrowseHubsCacheKey = key;
     return hubs;
@@ -1163,8 +1225,10 @@ class _DiscoverScreenState extends State<DiscoverScreen>
     WidgetsBinding.instance.addObserver(this);
     if (PlatformDetector.isTV()) {
       visionDiscoverIptvChanged.addListener(_liveRowChanged);
+      visionDiscoverRecordingsChanged.addListener(_recordingRowChanged);
+      unawaited(_loadRecordingRow(network:true));
       unawaited(_loadLiveRow());
-      _liveRefreshTimer = Timer.periodic(const Duration(minutes: 1), (_) { if (_isTabVisible) unawaited(_loadLiveRow()); });
+      _liveRefreshTimer = Timer.periodic(const Duration(minutes: 1), (_) { if (_isTabVisible) {unawaited(_loadLiveRow());unawaited(_loadRecordingRow(network:true));} });
     }
     _heroFocusNode = FocusNode(debugLabel: 'hero_section');
     _heroFocusNode.addListener(_onHeroFocusChanged);
@@ -1297,6 +1361,7 @@ class _DiscoverScreenState extends State<DiscoverScreen>
   void dispose() {
     _liveDisposed = true;
     visionDiscoverIptvChanged.removeListener(_liveRowChanged);
+    visionDiscoverRecordingsChanged.removeListener(_recordingRowChanged);
     _liveRefreshTimer?.cancel();
     HardwareKeyboard.instance.removeHandler(_onContinueCycleRemoteKey);
     _continueCycleTimer?.cancel();
@@ -1955,12 +2020,13 @@ class _DiscoverScreenState extends State<DiscoverScreen>
       continueCycleInterval: Duration(seconds: _continueCycleSeconds),
       focusMemory: _hubFocusMemory,
       showServerName: showServerName,
-      iconForHub: (hub, _) => hub.id == 'discover.iptv' ? Icons.tv : hubIconFor(hub),
+      iconForHub: (hub, _) => hub.id == 'discover.iptv' ? Icons.tv : hub.id=='discover.recordings'?Icons.video_library:hubIconFor(hub),
       onFocusedItemChanged: _focusLiveOrMedia,
       onRailFocusLost: _leaveLiveRow,
-      onLongPressItem: _openSynopsisPanel,
+      onLongPressItem: (item){if(item.id.startsWith('recording:')){unawaited(_manageRecordingItem(item));}else{_openSynopsisPanel(item);}},
       onActivateItem: (hub, item) async {
         if (hub.id == 'discover.iptv') return _activateLiveItem(item);
+        if(hub.id=='discover.recordings')return _activateRecordingItem(hub,item);
         // Recently-added Plex seasons are sparse season records, not full shows.
         // Open the canonical show while retaining the selected season ID.
         // This also lets the TV detail rail initialize its episode focus.
@@ -2069,8 +2135,8 @@ class _DiscoverScreenState extends State<DiscoverScreen>
       metadataBelowBuilder: _buildTvSpotlightFormatMetadata,
       resolveClient: _getMediaClientForItem,
       hideSpoilers: hideSpoilers,
-      allowTrailerPreview: !_continueCycleActive && _liveSelected == null && !_liveTransition && !_openingLive,
-      customSpotlight: _liveSelected == null ? null : _liveSpotlight(_liveSelected!),
+      allowTrailerPreview: !_continueCycleActive && _liveSelected == null && _recordingSelected==null && !_liveTransition && !_openingLive,
+      customSpotlight: _recordingSelected!=null?_recordingSpotlight(_recordingSelected!):_liveSelected == null ? null : _liveSpotlight(_liveSelected!),
       foreground: Stack(
         fit: StackFit.expand,
         clipBehavior: Clip.none,
