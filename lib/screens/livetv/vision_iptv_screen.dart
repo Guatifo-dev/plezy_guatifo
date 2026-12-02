@@ -5590,6 +5590,7 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
   _Channel? _sourceOverride;
   String? _sourceSessionId;
   final Set<String> _attemptedSources={};
+  bool _sourceCycleAfterSuccess=false;
   Timer? _sourceDeadline, _sourceRetry;
   StreamSubscription<bool>? _sourceBuffering;
   bool _sourceFailurePending=false, _sourceOpening=false;
@@ -5620,7 +5621,8 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
     _rememberTuneContext();
     _sourceGeneration++;_sourceDeadline?.cancel();_sourceRetry?.cancel();
     _sourceFailurePending=false;_sourceOpening=false;_sourceOverride=null;
-    _sourceSessionId=_channel.favoriteId;_attemptedSources.clear();
+    _sourceSessionId=_channel.favoriteId;_attemptedSources.clear();_sourceCycleAfterSuccess=false;
+    if(_failoverEnabled){final sources=_availableSources(_channel);if(sources.isNotEmpty&&sources.first.favoriteId!=_channel.favoriteId)_sourceOverride=sources.first;}
     _sourceNoticeTimer?.cancel();_sourceNotice='';
   }
   List<_Channel> _availableSources(_Channel c){
@@ -5683,10 +5685,19 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
     }
     _sourceFailurePending=false;
     if(!_failoverEnabled){await _exhaustedSources();return;}
-    _attemptedSources.add(_playingSource.favoriteId);
-    final candidates=_availableSources(_channel).where((c)=>!_attemptedSources.contains(c.favoriteId)&&_visionRecorder.connectionBlockers(c).isEmpty).toList();
+    final current=_playingSource.favoriteId;
+    final sources=_availableSources(_channel);
+    final currentIndex=sources.indexWhere((c)=>c.favoriteId==current);
+    final freshAfterSuccess=_sourceCycleAfterSuccess;
+    final firstFailure=_attemptedSources.length<=1&&!freshAfterSuccess;
+    // A working source gets one more attempt at the end of the next cycle.
+    if(freshAfterSuccess){_attemptedSources.clear();_sourceCycleAfterSuccess=false;}
+    else {_attemptedSources.add(current);}
+    final ordered=currentIndex<0?sources:[...sources.skip(currentIndex+1),...sources.take(currentIndex+1)];
+    final candidates=ordered.where((c)=>!_attemptedSources.contains(c.favoriteId)&&_visionRecorder.connectionBlockers(c).isEmpty).toList();
     final last=widget.custom['lastWorkingSources'];
-    if(_preferLastSource&&last is Map){
+    // Prefer the remembered source only on the first failure of a fresh tune.
+    if(firstFailure&&_preferLastSource&&last is Map){
       final i=candidates.indexWhere((c)=>c.favoriteId==last[_channel.favoriteId]);
       if(i>0)candidates.insert(0,candidates.removeAt(i));
     }
@@ -5698,7 +5709,7 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
     if(manual){if(!await _allowLiveConnection(source)||!mounted)return;}else if(_visionRecorder.connectionBlockers(source).isNotEmpty)return;
     if(_tsBuffer!=null){if(!await _tsConfirmEnd())return;try{await _player?.stop();}catch(_){}await _tsClear();if(!mounted||_closing!=null)return;}
     _sourceGeneration++;_sourceDeadline?.cancel();_sourceRetry?.cancel();_sourceFailurePending=false;
-    if(manual)_attemptedSources.clear();
+    if(manual){_attemptedSources.clear();_sourceCycleAfterSuccess=false;}
     _attemptedSources.add(source.favoriteId);
     _sourceSessionId=_channel.favoriteId;
     final old=_player;
@@ -5715,8 +5726,9 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
     } finally {_switching=false;}
   }
   void _rememberWorkingSource(){
+    _attemptedSources.clear();_sourceCycleAfterSuccess=true;
     unawaited(_saveTuneContext());
-    if(!_preferLastSource||_associatedIds(_channel.favoriteId).length<2)return;
+    if(_associatedIds(_channel.favoriteId).length<2)return;
     final raw=widget.custom['lastWorkingSources'];
     final values=raw is Map?Map<String,dynamic>.from(raw):<String,dynamic>{};
     values[_channel.favoriteId]=_playingSource.favoriteId;
@@ -5957,8 +5969,7 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
           final saved=_readIptvMap(prefs.getString('vision_iptv_tune_context'));
           if(saved['id']==_channel.favoriteId){
             _tunedGroup=saved['group'] as String?;_tunedRecent=saved['recent']==true;_restoreTuneContext();
-            final source=_Channel.fromResumeJson(jsonEncode(saved['source']));
-            if(_failoverEnabled&&_preferLastSource&&source!=null&&_associatedIds(_channel.favoriteId).contains(source.favoriteId)&&_iptvLists(prefs).any((l)=>l['id']==source.source&&l['active']=='true'))_sourceOverride=source;
+            // Always start on the primary; remembered sources are fallback only.
           }
         }
       }
@@ -6034,7 +6045,7 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
       final sharedKey=_sharedKey(_playingSource,reserve:true);
       final split=_visionSplitEligible(_playingSource,widget.useExoPlayer,widget.forceHls);
       if(sharedKey!=null&&!split){await _openSharedRecording(player,sharedKey);return;}
-      if(sharedKey==null&&_visionRecorder.connectionBlockers(_playingSource).isNotEmpty){setState(()=>_failed=true);_beginCatalog();return;}
+      if(sharedKey==null&&_visionRecorder.connectionBlockers(_playingSource).isNotEmpty){_attemptedSources.add(_playingSource.favoriteId);_sourceFailure();return;}
       _afrGeneration++;
       debugPrint('[VisionIPTV] opening: ${_startup.elapsedMilliseconds} ms');
       _attemptedSources.add(_playingSource.favoriteId);
