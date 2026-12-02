@@ -1915,7 +1915,7 @@ class TvBrowseRailState extends State<TvBrowseRail> with TickerProviderStateMixi
         showGlow: focus.$2,
         // The card draws the border itself (poster rect for
         // standard cards, whole card when full-bleed).
-        delegateFocusBorder: hub.id != 'discover.iptv'&&hub.id!='discover.recordings',
+        delegateFocusBorder: hub.id != 'discover.iptv',
         glowSize: fullCardLayout ? Size(metrics.cardWidth, metrics.posterHeight) : null,
         onTap: () {
           _selectHubItem(_liveHub(hub, hubIndex), hubIndex, itemIndex);
@@ -2003,12 +2003,12 @@ class TvBrowseRailState extends State<TvBrowseRail> with TickerProviderStateMixi
       final total=item.durationMs??0,pos=item.viewOffsetMs??0;
       final decodeWidth=(metrics.posterWidth*MediaQuery.devicePixelRatioOf(context)).round().clamp(128,512).toInt();
       return SizedBox(width:metrics.cardWidth,height:metrics.containerHeight,child:Column(children:[
-        SizedBox(width:metrics.posterWidth,height:metrics.posterHeight,child:ClipRRect(borderRadius:BorderRadius.circular(8),child:Stack(fit:StackFit.expand,children:[
+        SizedBox(width:metrics.posterWidth,height:metrics.posterHeight,child:Stack(fit:StackFit.expand,children:[ClipRRect(borderRadius:BorderRadius.circular(8),child:Stack(fit:StackFit.expand,children:[
           ColoredBox(color:const Color(0xFF242A36),child:poster.startsWith('http')?Image.network(poster,fit:BoxFit.cover,cacheWidth:decodeWidth,errorBuilder:(_,__,___)=>const Icon(Icons.video_library,color:Colors.white70)):const Icon(Icons.video_library,color:Colors.white70)),
           if(item.tagline=='REC')const Positioned(top:6,right:6,child:Icon(Icons.fiber_manual_record,color:Colors.redAccent,size:16)),
           if(total>0&&pos>0)Positioned(bottom:0,left:0,right:0,child:LinearProgressIndicator(value:(pos/total).clamp(0.0,1.0).toDouble(),minHeight:4,color:Colors.orange,backgroundColor:Colors.black54)),
-        ]))),
-        if(metrics.containerHeight>metrics.posterHeight)Expanded(child:Text(item.title??'Grabación',maxLines:1,overflow:TextOverflow.ellipsis,style:TextStyle(color:Colors.white,fontSize:12*scale))),
+        ])),ListenableSelector<bool>(listenable:_focusModel,selector:()=>_focusModel.railHasFocus&&_focusModel.position==(hubIndex,itemIndex),builder:(context,focused,child)=>IgnorePointer(child:DecoratedBox(decoration:BoxDecoration(borderRadius:BorderRadius.circular(8),border:Border.all(color:focused?Colors.white:Colors.transparent,width:FocusTheme.focusBorderWidth)))))])),
+        if(metrics.containerHeight>metrics.posterHeight)Expanded(child:Column(mainAxisAlignment:MainAxisAlignment.center,children:[Text(item.title??'Grabación',maxLines:1,overflow:TextOverflow.ellipsis,style:TextStyle(color:Colors.white,fontSize:12*scale)),if(item.year!=null)Text(item.year.toString(),maxLines:1,style:TextStyle(color:Colors.white70,fontSize:11*scale))])),
       ]));
     }
     if (hub.id == 'discover.iptv') {
