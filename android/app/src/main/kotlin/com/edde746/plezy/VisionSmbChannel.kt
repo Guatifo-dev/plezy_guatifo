@@ -203,11 +203,12 @@ object VisionSmbChannel {
     }
   }
   private class RemoteReader(val client:SMBClient,val connection:com.hierynomus.smbj.connection.Connection,
-    val disk:DiskShare,val file:com.hierynomus.smbj.share.File,val size:Long){
+    val disk:DiskShare,val file:com.hierynomus.smbj.share.File,val size:Long,val growing:Boolean){
+    fun length():Long=if(growing)file.getFileInformation().standardInformation.endOfFile else size
     fun close(){try{file.close()}finally{try{disk.close()}finally{try{connection.close()}finally{client.close()}}}}
   }
-  private fun openReader(context:Context,target:Map<String,String>,name:String):Map<String,Any>{
-    require(name.endsWith(".ts"))
+  private fun openReader(context:Context,target:Map<String,String>,name:String,growing:Boolean=false):Map<String,Any>{
+    require(name.endsWith(".ts")||(growing&&name.endsWith(".ts.part")))
     val prefs=context.getSharedPreferences("vision_smb",Context.MODE_PRIVATE)
     val host=prefs.getString("host","").orEmpty()
     val user=prefs.getString("user","").orEmpty()
@@ -226,11 +227,12 @@ object VisionSmbChannel {
       val conn=client.connect(host);connection=conn
       val session=conn.authenticate(AuthenticationContext(user,password,domain))
       val shared=session.connectShare(share) as DiskShare;disk=shared
-      val size=shared.getFileInformation(remote).standardInformation.endOfFile
-      require(size>0)
-      val opened=shared.openFile(remote,EnumSet.of(AccessMask.GENERIC_READ),null,SMB2ShareAccess.ALL,SMB2CreateDisposition.FILE_OPEN,null);file=opened
+      val actual=if(growing&&name.endsWith(".part")&&!shared.fileExists(remote))remote.removeSuffix(".part") else remote
+      val opened=shared.openFile(actual,EnumSet.of(AccessMask.GENERIC_READ),null,SMB2ShareAccess.ALL,SMB2CreateDisposition.FILE_OPEN,null);file=opened
+      val size=opened.getFileInformation().standardInformation.endOfFile
+      require(size>0||growing)
       val id=UUID.randomUUID().toString()
-      readers[id]=RemoteReader(client,conn,shared,opened,size)
+      readers[id]=RemoteReader(client,conn,shared,opened,size,growing)
       return mapOf("id" to id,"size" to size)
     }catch(e:Throwable){
       try{file?.close()}catch(_:Exception){}
@@ -285,17 +287,18 @@ object VisionSmbChannel {
   fun register(context: Context, messenger: BinaryMessenger) {
     val app = context.applicationContext
     MethodChannel(messenger,"plezy/vision_smb").setMethodCallHandler { call,result ->
-      if(call.method in listOf("recordingOpen","recordingRead","recordingClose")){
+      if(call.method in listOf("recordingOpen","recordingRead","recordingLength","recordingClose")){
         videoWorker.execute{
           try{
             val answer:Any?=when(call.method){
-              "recordingOpen"->openReader(app,targetFrom(app,call.argument<String>("target")),call.argument<String>("name")!!)
+              "recordingOpen"->openReader(app,targetFrom(app,call.argument<String>("target")),call.argument<String>("name")!!,call.argument<Boolean>("growing")==true)
+              "recordingLength"->(readers[call.argument<String>("id")!!]?:error("Sesión SMB cerrada")).length()
               "recordingRead"->{
                 val reader=readers[call.argument<String>("id")!!]?:error("Sesión SMB cerrada")
                 val offset=call.argument<Number>("offset")!!.toLong()
                 val count=call.argument<Int>("count")!!
                 require(offset>=0&&count in 1..524288)
-                val size=minOf(count.toLong(),(reader.size-offset).coerceAtLeast(0)).toInt()
+                val size=if(reader.growing)count else minOf(count.toLong(),(reader.size-offset).coerceAtLeast(0)).toInt()
                 if(size==0)ByteArray(0)else{
                   val bytes=ByteArray(size)
                   val got=reader.file.read(bytes,offset,0,size)
