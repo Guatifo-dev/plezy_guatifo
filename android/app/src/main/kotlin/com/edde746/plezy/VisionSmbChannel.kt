@@ -93,11 +93,13 @@ object VisionSmbChannel {
     require(parts.none { it == "." || it == ".." || it.any { c -> c in ":*?\"<>|" || c.code < 32 } })
     return parts.joinToString("\\")
   }
-  private fun <T> withSession(context: Context, action: (Session) -> T): T {
+  private fun <T> withSession(context: Context, expected: Map<String,String>? = null, action: (Session) -> T): T {
     val prefs = context.getSharedPreferences("vision_smb", Context.MODE_PRIVATE)
     val host = prefs.getString("host","").orEmpty()
     require(host.isNotBlank())
     val user = prefs.getString("user","").orEmpty()
+    val domain = prefs.getString("domain","").orEmpty()
+    if(expected!=null)require(host==expected["host"]&&user==expected["user"]&&domain==expected["domain"]){"Ha cambiado el servidor o usuario SMB"}
     trace("Decrypt stored credential")
     val password = decrypt(prefs.getString("password","").orEmpty()).toCharArray()
     trace("Build SMB2/SMB3 configuration")
@@ -108,13 +110,33 @@ object VisionSmbChannel {
         trace("TCP 445 and SMB negotiation")
         client.connect(host).use { connection ->
           trace("SMB negotiation OK; authenticate NTLM")
-          val session = connection.authenticate(AuthenticationContext(user,password,prefs.getString("domain","").orEmpty()))
+          val session = connection.authenticate(AuthenticationContext(user,password,domain))
           trace("SMB authentication OK")
           return action(session)
         }
       }
     } finally { password.fill('\u0000') }
   }
+  internal fun recordingTarget(context: Context): Map<String,String> {
+    val p=context.getSharedPreferences("vision_smb",Context.MODE_PRIVATE)
+    val host=p.getString("host","").orEmpty()
+    val share=p.getString("recShare",p.getString("share","")).orEmpty()
+    require(host.isNotBlank()&&share.isNotBlank()&&share.none{it in "/\\"}){"Configura la carpeta de grabaciones SMB"}
+    return mapOf("host" to host,"share" to share,"dir" to path(p.getString("rec","REC").orEmpty()),
+      "user" to p.getString("user","").orEmpty(),"domain" to p.getString("domain","").orEmpty())
+  }
+  internal fun <T> withRecordingShare(context:Context,target:Map<String,String>,action:(DiskShare,String)->T):T {
+    val share=target["share"].orEmpty()
+    require(share.isNotBlank()&&share.none{it in "/\\"})
+    return withSession(context,target){session->
+      (session.connectShare(share) as DiskShare).use{disk->action(disk,path(target["dir"].orEmpty()))}
+    }
+  }
+  internal fun recordingPath(dir:String,name:String):String{
+    require(name.matches(Regex("[A-Za-z0-9 _-]{1,200}\\.ts(?:\\.part)?")))
+    return join(dir,name)
+  }
+  internal fun prepareRecordingFolder(disk:DiskShare,dir:String){ensureDirectory(disk,dir)}
   private fun <T> withShare(context: Context, action: (DiskShare, String) -> T): T {
     val prefs = context.getSharedPreferences("vision_smb", Context.MODE_PRIVATE)
     val share = prefs.getString("backupShare",prefs.getString("share","")).orEmpty()
@@ -213,6 +235,17 @@ object VisionSmbChannel {
               val dir = path(call.argument<String>("path").orEmpty())
               require(kind in listOf("backup","rec","timeshift") && share.isNotBlank() && share.none { it in "/\\" })
               check(prefs.edit().putString(kind+"Share",share).putString(kind,dir).commit())
+              true
+            }
+            "testRecording" -> withRecordingShare(app,recordingTarget(app)){disk,dir->
+              ensureDirectory(disk,dir)
+              require(disk.shareInformation.freeSpace>500L*1024*1024){"Espacio insuficiente en SMB"}
+              val probe=join(dir,".vision-rec-test-"+UUID.randomUUID())
+              try{
+                val data=byteArrayOf(86,82,69,67)
+                write(disk,probe,data)
+                check(read(disk,probe).contentEquals(data))
+              }finally{if(disk.fileExists(probe))disk.rm(probe)}
               true
             }
             "test" -> withShare(app) { disk,dir ->
