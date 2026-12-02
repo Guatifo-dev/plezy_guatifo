@@ -793,7 +793,7 @@ class _VisionRecorder {
     final base=id(c,p),key=jsonEncode([base,DateTime.now().microsecondsSinceEpoch]);
     final start=p.start.subtract(Duration(minutes:before)).millisecondsSinceEpoch;
     final stop=p.stop.add(Duration(minutes:after)).millisecondsSinceEpoch;
-    final job=<String,dynamic>{'programmeId':base,'poster':p.poster,'logo':displayLogo,'displayLogo':displayLogo,'coloredTitle':p.title,'subtitle':p.subtitle,'sourceLabel':'Fuente: ${c.sourceName} / ${c.group}','programmeStart':p.start.millisecondsSinceEpoch,'programmeStop':p.stop.millisecondsSinceEpoch,'description':p.displayDescription,'title':epgPlainText(p.title),'name':name,'url':c.url,'start':start,'stop':stop,'state':'scheduled','storage':useSmb?'smb':'local'};
+    final job=<String,dynamic>{'programmeId':base,'year':p.year,'poster':p.poster,'logo':displayLogo,'displayLogo':displayLogo,'coloredTitle':p.title,'subtitle':p.subtitle,'sourceLabel':'Fuente: ${c.sourceName} / ${c.group}','programmeStart':p.start.millisecondsSinceEpoch,'programmeStop':p.stop.millisecondsSinceEpoch,'description':p.displayDescription,'title':epgPlainText(p.title),'name':name,'url':c.url,'start':start,'stop':stop,'state':'scheduled','storage':useSmb?'smb':'local'};
     if(Platform.isAndroid){final raw=await _native.invokeMethod<String>('schedule',{'key':key,'job':jsonEncode(job)});if(raw!=null)_applyNative(raw);return;}
     jobs[key]=job;await _save();unawaited(_tick());
   }
@@ -1082,7 +1082,7 @@ Map<String,String> _iptvAssociationPrincipals(Map<String,dynamic> custom){
   final raw=custom['sourceAssociations'];
   if(raw is List){for(final group in raw.whereType<List>()){
     final ids=group.whereType<String>().toList();
-    if(ids.length>1){for(final id in ids){result.putIfAbsent(id,()=>ids.first);}}
+    if(ids.length>1){final anchors=custom['sourceIdentityAnchors'];final saved=anchors is Map?anchors[ids.first]:null;final anchor=saved is String&&ids.contains(saved)?saved:ids.first;for(final id in ids){result.putIfAbsent(id,()=>anchor);}}
   }}
   return result;
 }
@@ -1291,8 +1291,11 @@ class EpgColorText extends StatelessWidget {
 String epgDescriptionWithEpisode(String episode, String description) =>
     episode.isEmpty ? description : description.isEmpty ? episode : '$episode\n$description';
 
+int? _visionProgrammeYear(String value){final match=RegExp(r'^\s*(\d{4})(?:\D|\d{2}|$)').firstMatch(value);final year=int.tryParse(match?.group(1)??'');return year!=null&&year>=1880&&year<=DateTime.now().year+1?year:null;}
+
 class _Programme {
-  const _Programme(this.rawTitle, this.start, this.stop, this.description, {this.poster = '', this.subtitle = ''});
+  const _Programme(this.rawTitle, this.start, this.stop, this.description, {this.poster = '', this.subtitle = '',this.year});
+  final int? year;
   final String poster, subtitle;
   final String rawTitle, description;
   String get title => _splitEpgTitle(rawTitle).$1;
@@ -1324,9 +1327,9 @@ Future<int> _indexGuide((String, String) input) async {
   final db = sqlite3.open(input.$2);
   try {
     db.execute('CREATE TABLE channels(id TEXT PRIMARY KEY, name TEXT NOT NULL, logo TEXT NOT NULL)');
-    db.execute('CREATE TABLE programmes(channel TEXT, start INTEGER, stop INTEGER, title TEXT, description TEXT, poster TEXT, subtitle TEXT)');
+    db.execute('CREATE TABLE programmes(channel TEXT, start INTEGER, stop INTEGER, title TEXT, description TEXT, poster TEXT, subtitle TEXT, year INTEGER)');
     final channel = db.prepare('INSERT OR REPLACE INTO channels VALUES (?, ?, ?)');
-    final programme = db.prepare('INSERT INTO programmes VALUES (?, ?, ?, ?, ?, ?, ?)');
+    final programme = db.prepare('INSERT INTO programmes VALUES (?, ?, ?, ?, ?, ?, ?, ?)');
     final now = DateTime.now();
     final earliest = now.subtract(const Duration(days: 1));
     final latest = now.add(const Duration(days: 3));
@@ -1351,7 +1354,7 @@ Future<int> _indexGuide((String, String) input) async {
             final desc = node.getElement('desc')?.innerText ?? '';
             final subtitle = node.getElement('sub-title')?.innerText ?? '';
             programme.execute([id, start.millisecondsSinceEpoch, stop.millisecondsSinceEpoch,
-              title, desc, node.getElement('icon')?.getAttribute('src') ?? '', subtitle]);
+              title, desc, node.getElement('icon')?.getAttribute('src') ?? '', subtitle,_visionProgrammeYear(node.getElement('date')?.innerText??'')]);
             count++;
           }
         }
@@ -1374,13 +1377,14 @@ _GuideData _readIndexedGuide((String, List<String>, bool) input) {
     final result = <String, List<_Programme>>{};
     final hasSubtitle = db.select('PRAGMA table_info(programmes)').any((row) => row['name'] == 'subtitle');
     final subtitleColumn = hasSubtitle ? 'subtitle' : "'' AS subtitle";
-    final query = db.prepare('SELECT start,stop,title,description,poster,$subtitleColumn FROM programmes WHERE channel=? ORDER BY start');
+    final yearColumn=db.select('PRAGMA table_info(programmes)').any((r)=>r['name']=='year')?'year':'NULL AS year';
+    final query = db.prepare('SELECT start,stop,title,description,poster,$subtitleColumn,$yearColumn FROM programmes WHERE channel=? ORDER BY start');
     try {
       for (final id in input.$2.toSet()) {
         if (id.isEmpty) continue;
         result[id] = [for (final p in query.select([id])) _Programme(p['title'] as String,
           DateTime.fromMillisecondsSinceEpoch(p['start'] as int, isUtc: true),
-          DateTime.fromMillisecondsSinceEpoch(p['stop'] as int, isUtc: true), p['description'] as String, poster: p['poster'] as String, subtitle: p['subtitle'] as String? ?? '')];
+          DateTime.fromMillisecondsSinceEpoch(p['stop'] as int, isUtc: true), p['description'] as String, poster: p['poster'] as String, subtitle: p['subtitle'] as String? ?? '',year:p['year'] as int?)];
       }
     } finally { query.dispose(); }
     return _GuideData(result, names, logos);
@@ -1407,7 +1411,8 @@ List<(String,_Programme)> _searchIptvGuide((String,String) input){
     final terms=_normalizeIptvSearch(input.$2).trim().split(RegExp(r'\s+')).where((t)=>t.isNotEmpty).toList();
     if(terms.isEmpty)return [];
     final result=<(String,_Programme)>[];
-    final stmt=db.prepare('SELECT channel,start,stop,title,description,poster,$subtitle FROM programmes WHERE stop>=? ORDER BY start');
+    final yearColumn=db.select('PRAGMA table_info(programmes)').any((r)=>r['name']=='year')?'year':'NULL AS year';
+    final stmt=db.prepare('SELECT channel,start,stop,title,description,poster,$subtitle,$yearColumn FROM programmes WHERE stop>=? ORDER BY start');
     try{
       final cursor=stmt.selectCursor([DateTime.now().millisecondsSinceEpoch]);
       while(cursor.moveNext()){
@@ -1415,7 +1420,7 @@ List<(String,_Programme)> _searchIptvGuide((String,String) input){
         final title=p['title'] as String;
         final normalized=_normalizeIptvSearch(epgPlainText(title));
         if(!terms.every(normalized.contains))continue;
-        result.add((p['channel'] as String,_Programme(title,DateTime.fromMillisecondsSinceEpoch(p['start'] as int,isUtc:true),DateTime.fromMillisecondsSinceEpoch(p['stop'] as int,isUtc:true),p['description'] as String,poster:p['poster'] as String,subtitle:p['subtitle'] as String? ?? '')));
+        result.add((p['channel'] as String,_Programme(title,DateTime.fromMillisecondsSinceEpoch(p['start'] as int,isUtc:true),DateTime.fromMillisecondsSinceEpoch(p['stop'] as int,isUtc:true),p['description'] as String,poster:p['poster'] as String,subtitle:p['subtitle'] as String? ?? '',year:p['year'] as int?)));
         if(result.length>=1500)break;
       }
     }finally{stmt.dispose();}
@@ -1596,6 +1601,7 @@ class VisionDiscoverRecording {
   final String id;
   final Map<String,dynamic> job;
   final int positionMs,durationMs;
+  int? get year=>_visionProgrammeYear(job['year']?.toString()??'');
   String get title=>job['coloredTitle']?.toString()??job['title']?.toString()??'Grabación';
   String get poster=>job['poster']?.toString()??'';
   String get logo=>job['displayLogo']?.toString()??job['logo']?.toString()??'';
@@ -1605,7 +1611,7 @@ class VisionDiscoverRecording {
   bool get growing=>['recording','stopping'].contains(job['state']);
   String get date {final ms=(job['programmeStart']??job['start']) as num?;if(ms==null)return '';final d=DateTime.fromMillisecondsSinceEpoch(ms.toInt());return '${d.day}/${d.month}/${d.year} · ${d.hour.toString().padLeft(2,'0')}:${d.minute.toString().padLeft(2,'0')}';}
   String get schedule=>'$date · ${growing?'Grabando':'Grabación realizada'}';
-  String get signature=>jsonEncode([id,title,poster,logo,name,description,subtitle,schedule,positionMs,durationMs]);
+  String get signature=>jsonEncode([id,title,poster,logo,name,description,subtitle,schedule,positionMs,durationMs,year]);
 }
 const _discoverRecordingPref='vision_iptv_discover_recordings';
 bool _discoverRecordingEnabled=true;
@@ -1847,18 +1853,18 @@ Future<List<VisionDiscoverChannel>> loadVisionDiscoverChannels() async {
   for (final id in ids) {
     final c = found[id];
     if (c == null) continue;
-    var name = (custom['names'] as Map?)?[id] as String? ?? c.name;
-    var logo = c.logo;
-    _Programme? programme;
     final principal=found[principals[id]]??c;
+    var name = (custom['names'] as Map?)?[principal.favoriteId] as String? ?? principal.name;
+    var logo = principal.logo;
+    _Programme? programme;
     if (principal.epgSource.isNotEmpty) {
       final disk = File('${cache.path}/vision_epg_${_sourceId(principal.epgSource)}.sqlite');
       if (await disk.exists()) {
         try {
           final epgId = overrides[principal.favoriteId] as String? ?? principal.tvgId;
           final data = await compute(_readIndexedGuide, (disk.path, [epgId], true));
-          if (prefs.getBool('vision_iptv_use_epg_names') == true && (custom['names'] as Map?)?[id] == null) name = data.names[epgId] ?? name;
-          final source = (custom['logos'] as Map?)?[id] ?? prefs.getString('vision_iptv_logo_source') ?? 'epg';
+          if (prefs.getBool('vision_iptv_use_epg_names') == true && (custom['names'] as Map?)?[principal.favoriteId] == null) name = data.names[epgId] ?? name;
+          final source = (custom['logos'] as Map?)?[principal.favoriteId] ?? prefs.getString('vision_iptv_logo_source') ?? 'epg';
           if (source != 'm3u' || logo.isEmpty) logo = data.logos[epgId] ?? logo;
           for (final p in data.programmes[epgId] ?? const <_Programme>[]) {
             if (!now.isBefore(p.start) && now.isBefore(p.stop)) { programme = p; break; }
@@ -1866,7 +1872,7 @@ Future<List<VisionDiscoverChannel>> loadVisionDiscoverChannels() async {
         } catch (_) {}
       }
     }
-    name=_applyIptvNameRules(name,c,custom);
+    name=_applyIptvNameRules(name,principal,custom);
     result.add(VisionDiscoverChannel(c, name, logo, programme?.title ?? 'Sin información EPG', programme?.displayDescription ?? '', programme == null ? '' : '${clock(programme.start)} – ${clock(programme.stop)} · En emisión', programme?.poster ?? '', programme?.subtitle ?? '',start:programme?.start,stop:programme?.stop));
   }
   return result;
@@ -3239,7 +3245,8 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
       if (mounted) setState(() { _preparingCatalog = false; _catalogError = 'No se pudo preparar la guía'; _groupFocus = true; });
     }
   }
-  String _name(_Channel c)=>_applyIptvNameRules(_baseChannelName(c),c,widget.custom);
+  _Channel _identityChannel(_Channel c){final id=_iptvAssociationPrincipals(widget.custom)[c.favoriteId];if(id==null||id==c.favoriteId)return c;return widget.channels.where((v)=>v.favoriteId==id).firstOrNull??c;}
+  String _name(_Channel c){final identity=_identityChannel(c);return _applyIptvNameRules(_baseChannelName(identity),identity,widget.custom);}
   String _baseChannelName(_Channel c) {
     final custom = (widget.custom['names'] as Map?)?[c.favoriteId] as String?;
     if (custom != null && custom.trim().isNotEmpty) return custom;
@@ -3251,6 +3258,7 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
     return c.name;
   }
   String _logo(_Channel c) {
+    c=_identityChannel(c);
     final choice = (widget.custom['logos'] as Map?)?[c.favoriteId] as String? ?? _logoSource;
     final epg = widget.epgLogos()[widget.epgId(c)] ?? '';
     return choice == 'm3u' ? (c.logo.isNotEmpty ? c.logo : epg) : (epg.isNotEmpty ? epg : c.logo);
@@ -4601,6 +4609,7 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
   }
 
   Future<void> _renameChannel(_Channel c) async {
+    c=_identityChannel(c);
     final controller = TextEditingController(text: _name(c));
     final value = await showDialog<String>(context: context, builder: (ctx) => AlertDialog(
       backgroundColor: _iptvColors.panel, title: Text('Renombrar canal'),
@@ -4617,6 +4626,7 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
   }
 
   Future<void> _chooseLogo(_Channel c) async {
+    c=_identityChannel(c);
     final choice = await showDialog<String>(context: context, builder: (ctx) => AlertDialog(
       backgroundColor: _iptvColors.panel, title: Text('Origen del logotipo'),
       actions: [for (final entry in const {'': 'Predeterminado', 'epg': 'EPG', 'm3u': 'Lista M3U'}.entries)
@@ -5883,6 +5893,7 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
   Future<void> _manageSources(_Channel channel) async {
     final ids=List<String>.of(_associatedIds(channel.favoriteId));
     final originalIds=ids.toSet();
+    final originalAnchor=_iptvAssociationPrincipals(widget.custom)[channel.favoriteId]??ids.first;
     final catalog={for(final c in widget.channels)c.favoriteId:c};
     String query=_name(channel).trim().split(RegExp(r'\s+')).take(3).join(' ');
     bool enabled=_failoverEnabled, notice=_failoverNotice, prefer=_preferLastSource;
@@ -5891,6 +5902,7 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
     try{saved=await _consultationDialog<bool>(builder:(ctx)=>_SourceAssociationDialog(
       channelName:_name(channel), channelLogo:_logo(channel), channelId:channel.favoriteId,
       ids:ids, initialQuery:query, enabled:enabled, notice:notice, prefer:prefer, seconds:seconds,
+      editQuery:(q)=>_askListField('Buscar',q,isUrl:false),
       search:(q){
         final terms=_normalizeIptvSearch(q).trim().split(RegExp(r'\s+')).where((t)=>t.isNotEmpty).toList();
         return catalog.values.where((c)=>terms.every((t)=>_normalizeIptvSearch('${_name(c)} ${c.name}').contains(t))).map((c)=>c.favoriteId).toList();
@@ -5909,7 +5921,10 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
       if(remaining.length>1)groups.add(remaining);
     }
     if(ids.length>1)groups.add(ids);
-    setState((){widget.custom['sourceAssociations']=groups;widget.custom['failoverEnabled']=enabled;widget.custom['failoverSeconds']=seconds;widget.custom['preferLastSource']=prefer;widget.custom['failoverNotice']=notice;});
+    final anchors=Map<String,dynamic>.from(widget.custom['sourceIdentityAnchors'] as Map? ?? {});
+    anchors.removeWhere((key,value)=>!groups.any((g)=>g.first==key));
+    if(ids.length>1)anchors[ids.first]=ids.contains(originalAnchor)?originalAnchor:ids.first;
+    setState((){widget.custom['sourceIdentityAnchors']=anchors;widget.custom['sourceAssociations']=groups;widget.custom['failoverEnabled']=enabled;widget.custom['failoverSeconds']=seconds;widget.custom['preferLastSource']=prefer;widget.custom['failoverNotice']=notice;});
     await _saveCustom();
     await widget.onAssociationsChanged();
     visionDiscoverIptvChanged.value++;
@@ -7765,12 +7780,13 @@ class _ExistingSourceGroupPickerState extends State<_ExistingSourceGroupPicker> 
 }
 
 class _SourceAssociationDialog extends StatefulWidget {
-  const _SourceAssociationDialog({required this.channelName,required this.channelLogo,required this.channelId,required this.ids,required this.initialQuery,required this.enabled,required this.notice,required this.prefer,required this.seconds,required this.search,required this.name,required this.origin,required this.members,required this.onSave,required this.preview,required this.onTest,required this.blockRelease});
+  const _SourceAssociationDialog({required this.channelName,required this.channelLogo,required this.channelId,required this.ids,required this.initialQuery,required this.enabled,required this.notice,required this.prefer,required this.seconds,required this.search,required this.editQuery,required this.name,required this.origin,required this.members,required this.onSave,required this.preview,required this.onTest,required this.blockRelease});
   final String channelName,channelLogo,channelId,initialQuery;
   final List<String> ids;
   final bool enabled,notice,prefer;
   final int seconds;
   final List<String> Function(String) search,members;
+  final Future<String?> Function(String) editQuery;
   final String Function(String) name,origin;
   final void Function(bool,int,bool,bool) onSave;
   final Widget Function(double) preview;
@@ -7815,6 +7831,7 @@ class _SourceAssociationDialogState extends State<_SourceAssociationDialog> {
     setState((){if(_reorder)_ids.insert(next,_ids.removeAt(_source));_source=next;});
     _scroll(_sourceScroll,_source,54);
   }
+  Future<void> _editSearch()async{if(_editing)return;setState(()=>_editing=true);final value=await widget.editQuery(_query.text);if(!mounted)return;setState((){_editing=false;if(value!=null){_query.text=value;_results=widget.search(value);_result=0;}});WidgetsBinding.instance.addPostFrameCallback((_){if(mounted)(_results.isEmpty?_searchFocus:_resultsFocus).requestFocus();});}
   void _save(){widget.onSave(_auto,_seconds,_prefer,_notice);Navigator.pop(context,true);}
   void _settingAction(int i){
     if(i==4){_save();return;}
@@ -7848,6 +7865,7 @@ class _SourceAssociationDialogState extends State<_SourceAssociationDialog> {
       }
       return KeyEventResult.handled;
     }
+    if(zone==0&&_isOk(k)){if(e is KeyUpEvent)unawaited(_editSearch());return KeyEventResult.handled;}
     if(e is KeyUpEvent)return KeyEventResult.handled;
     if(k==LogicalKeyboardKey.arrowRight){
       if(zone==0||zone==1){_sourcesFocus.requestFocus();}
@@ -7906,8 +7924,7 @@ class _SourceAssociationDialogState extends State<_SourceAssociationDialog> {
         ]),SizedBox(height:10),
         Expanded(child:Row(crossAxisAlignment:CrossAxisAlignment.stretch,children:[
           _panel('Buscar canales',Column(crossAxisAlignment:CrossAxisAlignment.stretch,children:[
-            _editing?TextField(controller:_query,autofocus:true,textInputAction:TextInputAction.search,onChanged:(q)=>setState((){_results=widget.search(q);_result=0;}),onSubmitted:(_){setState(()=>_editing=false);WidgetsBinding.instance.addPostFrameCallback((_) {if(mounted)(_results.isEmpty?_searchFocus:_resultsFocus).requestFocus();});},decoration:InputDecoration(isDense:true,prefixIcon:Icon(Icons.search),hintText:'Buscar',border:OutlineInputBorder())):
-            _zone(_searchFocus,0,_tile(focused:_searchFocus.hasFocus,height:38,action:()=>setState(()=>_editing=true),child:Row(children:[Icon(Icons.search),SizedBox(width:7),Expanded(child:Text(_query.text.isEmpty?'Buscar canal':_query.text,maxLines:1,overflow:TextOverflow.ellipsis))]))),
+            _zone(_searchFocus,0,_tile(focused:_searchFocus.hasFocus,height:38,action:()=>unawaited(_editSearch()),child:Row(children:[Icon(Icons.search),SizedBox(width:7),Expanded(child:Text(_query.text.isEmpty?'Buscar canal':_query.text,maxLines:1,overflow:TextOverflow.ellipsis))]))),
             SizedBox(height:4),
             Expanded(child:_zone(_resultsFocus,1,_results.isEmpty?Center(child:Text('Sin resultados')):ListView.builder(controller:_resultScroll,itemExtent:54,itemCount:_results.length,itemBuilder:(_,i){
               final id=_results[i];return _tile(height:48,focused:_resultsFocus.hasFocus&&_result==i,action:(){_resultsFocus.requestFocus();setState(()=>_result=i);_selectResult(i);},child:Row(children:[Icon(_ids.contains(id)?Icons.check_box:Icons.check_box_outline_blank),SizedBox(width:7),_channelText(id)]));
