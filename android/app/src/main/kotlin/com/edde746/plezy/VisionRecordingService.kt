@@ -242,6 +242,7 @@ internal object VisionRecordingChannel {
                         result.success(VisionRecordingStore.read(c).toString())
                         if(VisionRecordingStore.entries(VisionRecordingStore.read(c)).any { it.second.optString("state")=="scheduled" && it.second.optLong("start")<=System.currentTimeMillis() }) VisionRecordingStore.start(c)
                     }
+                    "splitUrl" -> result.success(VisionStreamHub.urlFor(call.argument<String>("url")!!))
                     "snapshot" -> result.success(VisionRecordingStore.reconcile(c).toString())
                     "storage" -> result.success(VisionRecordingStore.storage(c))
                     "removeFile" -> {VisionRecordingStore.removeFile(c,call.argument<String>("name")!!);result.success(VisionRecordingStore.reconcile(c).toString())}
@@ -365,7 +366,7 @@ class VisionRecordingService : Service() {
             val file=File(dir,"${System.currentTimeMillis()}_${UUID.randomUUID()}_${name}.ts.part")
             partial=file
             VisionRecordingStore.patch(this,key){it.put("partial",file.path)}
-            val connection=(URL(j.getString("url")).openConnection() as HttpURLConnection).apply {
+            val connection=(URL(VisionStreamHub.urlFor(j.getString("url"))).openConnection() as HttpURLConnection).apply {
                 connectTimeout=12000;readTimeout=20000;instanceFollowRedirects=true
             }
             capture.connection=connection
@@ -437,7 +438,7 @@ class VisionRecordingService : Service() {
                 val partial=VisionSmbChannel.recordingPath(dir,partName)
                 val finished=VisionSmbChannel.recordingPath(dir,finalName)
                 if(capture.stopped||capture.completed)throw IOException("Cancelled")
-                val connection=(URL(j.getString("url")).openConnection() as HttpURLConnection).apply{
+                val connection=(URL(VisionStreamHub.urlFor(j.getString("url"))).openConnection() as HttpURLConnection).apply{
                     connectTimeout=12000;readTimeout=20000;instanceFollowRedirects=true
                 }
                 capture.connection=connection

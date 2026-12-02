@@ -1762,6 +1762,12 @@ Future<void> openVisionDiscoverChannel(BuildContext context, VisionDiscoverChann
   )));
 }
 
+bool _visionSplitEligible(_Channel channel,bool useExo,bool forceHls)=>Platform.isAndroid&&useExo&&!forceHls&&_visionRecorder.supported(channel);
+Future<String> _visionSplitUrl(String source) async {
+  final url=await const MethodChannel('plezy/vision_recording').invokeMethod<String>('splitUrl',{'url':source});
+  if(url==null)throw StateError('Distribuidor MPEG-TS no disponible');
+  return url;
+}
 Future<void> _openVisionIptvMedia(Player player, _Channel channel, bool useExo, bool forceHls) async {
       final path = Uri.parse(channel.url).path.toLowerCase();
       final isDash = path.endsWith('.mpd') || channel.manifestType == 'mpd' || channel.manifestType == 'dash';
@@ -1828,7 +1834,8 @@ Future<void> _openVisionIptvMedia(Player player, _Channel channel, bool useExo, 
         await player.open(Media(channel.url), isLive: false, dashManifest: true,
           clearKeyLicense: localLicense, clearKeyLicenseUrl: licenseUrl);
       } else {
-        await player.open(Media(channel.url), isLive: forceLiveHls);
+        final url=_visionSplitEligible(channel,useExo,forceHls)?await _visionSplitUrl(channel.url):channel.url;
+        await player.open(Media(url), isLive: forceLiveHls);
       }
       debugPrint('[VisionDRM] open returned');
 }
@@ -5000,6 +5007,7 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
   Future<void> _checkSharedRecording()async{
     if(!mounted||_closing!=null||_exiting||_switching||_sourceOpening||_sharedTransition||_associationTesting||_recordingPlayback||_tsBuffer!=null||!_tuned)return;
     final player=_player;if(player==null)return;
+    if(_visionSplitEligible(_playingSource,widget.useExoPlayer,widget.forceHls))return;
     final session=_sharedRecording;
     final key=_sharedKey(_playingSource,reserve:true);
     if(session!=null){
@@ -5254,7 +5262,7 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
           for(final e in conflicts){await _visionRecorder.cancel(e.key);}
         }
         try{
-          final handoff=widget.useExoPlayer&&!widget.forceHls&&_visionRecorder.maxProvider==1&&_tuned&&_player!=null&&_tsBuffer==null&&_playingSource.url==c.url&&!p.start.subtract(Duration(minutes:_visionRecorder.before)).isAfter(DateTime.now());
+          final handoff=!_visionSplitEligible(c,widget.useExoPlayer,widget.forceHls)&&widget.useExoPlayer&&!widget.forceHls&&_visionRecorder.maxProvider==1&&_tuned&&_player!=null&&_tsBuffer==null&&_playingSource.url==c.url&&!p.start.subtract(Duration(minutes:_visionRecorder.before)).isAfter(DateTime.now());
           if(handoff){_sharedTransition=true;_sharedWaiting=true;_sourceDeadline?.cancel();_sourceRetry?.cancel();_sourceFailurePending=false;}
           try{
             if(handoff){final clock=Stopwatch()..start();await _player!.stop();debugPrint('[VisionChase] upstream player stopped in ${clock.elapsedMilliseconds}ms before capture');await Future<void>.delayed(const Duration(milliseconds:250));}
@@ -5904,8 +5912,9 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
       await _visionRecorder.refreshConnections();
       if(!mounted||_closing!=null)return;
       final sharedKey=_sharedKey(_playingSource,reserve:true);
-      if(sharedKey!=null){await _openSharedRecording(player,sharedKey);return;}
-      if(_visionRecorder.connectionBlockers(_playingSource).isNotEmpty){setState(()=>_failed=true);_beginCatalog();return;}
+      final split=_visionSplitEligible(_playingSource,widget.useExoPlayer,widget.forceHls);
+      if(sharedKey!=null&&!split){await _openSharedRecording(player,sharedKey);return;}
+      if(sharedKey==null&&_visionRecorder.connectionBlockers(_playingSource).isNotEmpty){setState(()=>_failed=true);_beginCatalog();return;}
       _afrGeneration++;
       debugPrint('[VisionIPTV] opening: ${_startup.elapsedMilliseconds} ms');
       _attemptedSources.add(_playingSource.favoriteId);
@@ -6003,7 +6012,9 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
       }
       if(!mounted||_closing!=null||!identical(player,_player))return;
       _sourceDeadline?.cancel();_sourceRetry?.cancel();_sourceFailurePending=false;
-      final session=_VisionTimeshiftBuffer(source.url,remote:remote,maxBytes:remote?gb*1024*1024*1024:_VisionTimeshiftBuffer.localMaxBytes,canContinue:() async {
+      final captureUrl=_visionSplitEligible(source,widget.useExoPlayer,widget.forceHls)?await _visionSplitUrl(source.url):source.url;
+      if(!mounted||_closing!=null||!identical(player,_player))return;
+      final session=_VisionTimeshiftBuffer(captureUrl,remote:remote,maxBytes:remote?gb*1024*1024*1024:_VisionTimeshiftBuffer.localMaxBytes,canContinue:() async {
         if(!mounted||_closing!=null)return false;
         await _visionRecorder.refreshConnections();
         if(_visionRecorder.connectionBlockers(source,reserveSoon:true).isNotEmpty)return false;
