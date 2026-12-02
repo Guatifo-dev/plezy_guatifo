@@ -2008,7 +2008,7 @@ class TvBrowseRailState extends State<TvBrowseRail> with TickerProviderStateMixi
           if(item.tagline=='REC')const Positioned(top:6,right:6,child:Icon(Icons.fiber_manual_record,color:Colors.redAccent,size:16)),
           if(total>0&&pos>0)Positioned(bottom:0,left:0,right:0,child:LinearProgressIndicator(value:(pos/total).clamp(0.0,1.0).toDouble(),minHeight:4,color:Colors.orange,backgroundColor:Colors.black54)),
         ]))),
-        if(metrics.containerHeight>metrics.posterHeight)Expanded(child:Text(item.title,maxLines:1,overflow:TextOverflow.ellipsis,style:TextStyle(color:Colors.white,fontSize:12*scale))),
+        if(metrics.containerHeight>metrics.posterHeight)Expanded(child:Text(item.title??'Grabación',maxLines:1,overflow:TextOverflow.ellipsis,style:TextStyle(color:Colors.white,fontSize:12*scale))),
       ]));
     }
     if (hub.id == 'discover.iptv') {
