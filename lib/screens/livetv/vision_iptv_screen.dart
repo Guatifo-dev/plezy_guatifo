@@ -62,6 +62,24 @@ class _VisionPalette {
   Future<void> save(SharedPreferences prefs)async{await prefs.setString(key,jsonEncode({'name':name,'colors':colors.map((c)=>c.value).toList()}));}
 }
 
+final _visionPalette=ValueNotifier<_VisionPalette>(_VisionPalette.presets.first);
+_VisionPalette get _iptvColors=>_visionPalette.value;
+Color _iptvLegacy(Color original,Color replacement)=>_iptvColors.name=='Original'?original:replacement;
+ThemeData _iptvTheme(ThemeData base,_VisionPalette p){
+  if(p.name=='Original')return base;
+  final scheme=base.colorScheme.copyWith(primary:p.accent,onPrimary:p.focusedText,surface:p.panel,onSurface:p.text,onSurfaceVariant:p.secondary,secondary:p.focus,onSecondary:p.focusedText);
+  final buttons=ButtonStyle(
+    foregroundColor:WidgetStateProperty.resolveWith((states)=>states.contains(WidgetState.focused)?p.focusedText:p.text),
+    backgroundColor:WidgetStateProperty.resolveWith((states)=>states.contains(WidgetState.focused)?p.focus:p.button));
+  return base.copyWith(colorScheme:scheme,scaffoldBackgroundColor:p.background,
+    textTheme:base.textTheme.apply(bodyColor:p.text,displayColor:p.text),
+    iconTheme:base.iconTheme.copyWith(color:p.text),
+    dialogTheme:base.dialogTheme.copyWith(backgroundColor:p.panel),
+    textButtonTheme:TextButtonThemeData(style:buttons),filledButtonTheme:FilledButtonThemeData(style:buttons),
+    progressIndicatorTheme:base.progressIndicatorTheme.copyWith(color:p.accent),
+    inputDecorationTheme:base.inputDecorationTheme.copyWith(fillColor:p.button));
+}
+
 class _VisionThemeEditor extends StatefulWidget {
   const _VisionThemeEditor({required this.initial});
   final _VisionPalette initial;
@@ -136,6 +154,19 @@ class _VisionChasePlayback {
     if(_closed){await _server!.close(force:true);throw StateError('Sesión cerrada');}
     _server!.listen((r)=>unawaited(_serve(r)));
     await _scan();
+    if(nearLive){
+      // Catch up to the growing file before exposing a live playlist. Each scan
+      // is bounded, but reopening a long recording may need multiple passes.
+      final clock=Stopwatch()..start();
+      while(!_closed&&!ended&&error==null&&clock.elapsedMilliseconds<20000){
+        final length=await _file.length();
+        if(length-_offset<188)break;
+        final previous=_offset;
+        await _scan();
+        if(_offset==previous)break;
+      }
+      if(!_closed&&!ended&&error==null&&await _file.length()-_offset>=188)throw StateError('No se pudo alcanzar el directo grabado');
+    }
     if(_closed)return;
     _timer=Timer.periodic(Duration(milliseconds:nearLive?300:700),(_)=>unawaited(_scan()));
     final wait=Stopwatch()..start();
@@ -228,9 +259,12 @@ class _VisionChasePlayback {
       response.headers.set('Cache-Control','no-store');
       if(request.uri.path=='/recording.m3u8'){
         response.headers.contentType=ContentType('application','vnd.apple.mpegurl');
-        final lines=['#EXTM3U','#EXT-X-VERSION:3','#EXT-X-TARGETDURATION:15','#EXT-X-MEDIA-SEQUENCE:0','#EXT-X-PLAYLIST-TYPE:EVENT',if(!nearLive)'#EXT-X-START:TIME-OFFSET=0.0,PRECISE=YES'];
+        // A live sliding playlist never advertises the beginning of the file.
+        // Keep at least three segments for HLS live buffering when available.
+        final first=nearLive?(_segments.length-3).clamp(0,_segments.length).toInt():0;
+        final lines=['#EXTM3U','#EXT-X-VERSION:3','#EXT-X-TARGETDURATION:15','#EXT-X-MEDIA-SEQUENCE:$first',if(!nearLive)'#EXT-X-PLAYLIST-TYPE:EVENT',if(!nearLive)'#EXT-X-START:TIME-OFFSET=0.0,PRECISE=YES'];
         if(nearLive){final now=DateTime.now().millisecondsSinceEpoch;if(now-_lastManifestLog>=10000){_lastManifestLog=now;debugPrint('[VisionChase] shared manifest segments=${_segments.length} duration=${seconds.toStringAsFixed(1)} ended=$ended');}}
-        for(var i=0;i<_segments.length;i++){lines.add('#EXTINF:${_segments[i].$3.toStringAsFixed(3)},');lines.add('segment_$i.ts');}
+        for(var i=first;i<_segments.length;i++){lines.add('#EXTINF:${_segments[i].$3.toStringAsFixed(3)},');lines.add('segment_$i.ts');}
         if(ended)lines.add('#EXT-X-ENDLIST');
         response.write(lines.join('\n')+'\n');
       }else{
@@ -1908,8 +1942,8 @@ class _VisionIptvScreenState extends State<VisionIptvScreen> implements Focusabl
     }
   }
 
-  _IptvPlayer _configuredPlayer(SharedPreferences prefs, Map<String,dynamic> custom, List<_Channel> ordered, int index, int first, {_Channel? resume, bool settingsOnly = false}) =>
-      _IptvPlayer(settingsOnly: settingsOnly, fromDiscover:widget.discoverChannel!=null, startFullscreen: !settingsOnly && _quickStart && index >= 0, quickStart: _quickStart, showLoadingIndicator: prefs.getBool('vision_iptv_show_loading_indicator') ?? false, showGuidePreview: prefs.getBool('vision_iptv_guide_preview') ?? true, bannerOpacity: prefs.getInt('vision_iptv_banner_opacity') ?? 93, showBannerPoster: prefs.getBool('vision_iptv_banner_poster') ?? true, showBannerTechnical: prefs.getBool('vision_iptv_banner_technical') ?? false, showRecent: prefs.getBool('vision_iptv_show_recent') ?? true, recentLimit: prefs.getInt('vision_iptv_recent_limit') ?? 30, showAllGroups: prefs.getBool('vision_iptv_show_all_groups') ?? true, onAutomaticRefresh:_automaticRefresh, hasManualRefresh:()=>_hasManualRefresh, queueManualList:_queueManualList, queueManualGuide:_queueManualGuide, epgUpdatedLabel:()=>_epgUpdatedLabel, prepareCatalog: !settingsOnly && resume != null ? () => _prepareResumeCatalog(resume,custom) : null, channel: settingsOnly || ordered.isEmpty ? null : index >= 0 ? ordered[index] : ordered[first < 0 ? 0 : first], channels: ordered,
+  Widget _configuredPlayer(SharedPreferences prefs, Map<String,dynamic> custom, List<_Channel> ordered, int index, int first, {_Channel? resume, bool settingsOnly = false}) =>
+      ValueListenableBuilder<_VisionPalette>(valueListenable:_visionPalette,builder:(context,p,child)=>Theme(data:_iptvTheme(Theme.of(context),p),child:child!),child:_IptvPlayer(settingsOnly: settingsOnly, fromDiscover:widget.discoverChannel!=null, startFullscreen: !settingsOnly && _quickStart && index >= 0, quickStart: _quickStart, showLoadingIndicator: prefs.getBool('vision_iptv_show_loading_indicator') ?? false, showGuidePreview: prefs.getBool('vision_iptv_guide_preview') ?? true, bannerOpacity: prefs.getInt('vision_iptv_banner_opacity') ?? 93, showBannerPoster: prefs.getBool('vision_iptv_banner_poster') ?? true, showBannerTechnical: prefs.getBool('vision_iptv_banner_technical') ?? false, showRecent: prefs.getBool('vision_iptv_show_recent') ?? true, recentLimit: prefs.getInt('vision_iptv_recent_limit') ?? 30, showAllGroups: prefs.getBool('vision_iptv_show_all_groups') ?? true, onAutomaticRefresh:_automaticRefresh, hasManualRefresh:()=>_hasManualRefresh, queueManualList:_queueManualList, queueManualGuide:_queueManualGuide, epgUpdatedLabel:()=>_epgUpdatedLabel, prepareCatalog: !settingsOnly && resume != null ? () => _prepareResumeCatalog(resume,custom) : null, channel: settingsOnly || ordered.isEmpty ? null : index >= 0 ? ordered[index] : ordered[first < 0 ? 0 : first], channels: ordered,
           guide: _guide, guideSource: _guideNotifier, allChannels: ordered,
           favoriteOrder: () => _favorites.toList(), onFavoriteOrder: _reorderFavorites, onBulkFavorites: _bulkFavorites, onReloadLists: _reloadListsInPlayer,
           listStatuses: _listStatuses, listGroups: _listGroups, isHidden: _hidden, isIndividuallyHidden: _individuallyHidden, listError: () => _error,
@@ -1920,7 +1954,7 @@ class _VisionIptvScreenState extends State<VisionIptvScreen> implements Focusabl
           bannerSeconds: _bannerSeconds, epgNames: (c) => _epgCatalogues[_epgPrincipal(c).epgSource] ?? {}, rawEpgId: _rawEpgId, epgId: _resolvedEpgId,
           onAssociationsChanged: () async {_setAssociationPrincipals(custom);await _requestGuidePage(_requestedGuideChannels);},
           onAssignEpg: (c, id) async { c=_epgPrincipal(c); if (id == null) { _epgOverrides.remove(c.favoriteId); } else { _epgOverrides[c.favoriteId] = id; } final prefs = await SharedPreferences.getInstance(); await prefs.setString('vision_iptv_epg_overrides', jsonEncode(_epgOverrides)); await _reloadIndexedGuide(); },
-          useExoPlayer: _useExoPlayer, tunneling: _tunneling, buffer: _buffer, forceHls: _forceHls );
+          useExoPlayer: _useExoPlayer, tunneling: _tunneling, buffer: _buffer, forceHls: _forceHls ));
 
   List<_Channel> _orderedChannels(Map<String,dynamic> custom) {
       final ordered = List<_Channel>.of(_channels);
@@ -2516,7 +2550,7 @@ class _IptvPlayer extends StatefulWidget {
 }
 
 class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
-  _VisionPalette _palette=_VisionPalette.presets.first;
+  _VisionPalette get _palette=>_iptvColors;
   bool _autoBoot=false,_autoWake=false;
   static const _autoStartChannel=MethodChannel('com.plezy/vision_autostart');
   Future<void> _toggleAutoStart(bool boot) async {
@@ -2529,8 +2563,8 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
     if(mounted)setState((){_autoBoot=prefs.getBool('vision_iptv_auto_boot')??false;_autoWake=prefs.getBool('vision_iptv_auto_wake')??false;});
   }
 
-  Future<void> _loadPalette()async{final prefs=await SharedPreferences.getInstance();if(mounted)setState(()=>_palette=_VisionPalette.read(prefs));}
-  Future<void> _editPalette()async{final result=await showDialog<_VisionPalette>(context:context,builder:(_)=>_VisionThemeEditor(initial:_palette));if(result==null||!mounted)return;final prefs=await SharedPreferences.getInstance();await result.save(prefs);if(mounted)setState(()=>_palette=result);}
+  Future<void> _loadPalette()async{final prefs=await SharedPreferences.getInstance();if(mounted)setState(()=>_visionPalette.value=_VisionPalette.read(prefs));}
+  Future<void> _editPalette()async{final result=await showDialog<_VisionPalette>(context:context,builder:(_)=>_VisionThemeEditor(initial:_palette));if(result==null||!mounted)return;final prefs=await SharedPreferences.getInstance();await result.save(prefs);if(mounted)setState(()=>_visionPalette.value=result);}
 
   final _wakelock = WakelockController();
   final _startup = Stopwatch();
@@ -3046,16 +3080,16 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
         String? action;
         try{action=await showDialog<String>(context:context,builder:(ctx){_searchContextRoute=ModalRoute.of(ctx);return AlertDialog(title:Text(_name(c)),content:Column(mainAxisSize:MainAxisSize.min,children:[
           TextButton(autofocus:true,style:_iptvDialogButtonStyle,onPressed:()=>Navigator.pop(ctx,'favorite'),child:Text(widget.isFavorite(c)?'Quitar de favoritos':'Añadir a favoritos')),
-          TextButton(style:_iptvDialogButtonStyle,onPressed:()=>Navigator.pop(ctx,'sources'),child:const Text('Gestionar fuentes alternativas')),
-          if(_canAddToSourceGroup(c))TextButton(style:_iptvDialogButtonStyle,onPressed:()=>Navigator.pop(ctx,'addSourceGroup'),child:const Text('Añadir a grupo de fuentes alternativas')),
-          TextButton(style:_iptvDialogButtonStyle,onPressed:()=>Navigator.pop(ctx),child:const Text('Cancelar')),
+          TextButton(style:_iptvDialogButtonStyle,onPressed:()=>Navigator.pop(ctx,'sources'),child:Text('Gestionar fuentes alternativas')),
+          if(_canAddToSourceGroup(c))TextButton(style:_iptvDialogButtonStyle,onPressed:()=>Navigator.pop(ctx,'addSourceGroup'),child:Text('Añadir a grupo de fuentes alternativas')),
+          TextButton(style:_iptvDialogButtonStyle,onPressed:()=>Navigator.pop(ctx),child:Text('Cancelar')),
         ]));});}finally{_searchContextRoute=null;}
         if(action=='favorite')await widget.onFavorite(c);
         if(action=='sources')await _manageSources(c);
         if(action=='addSourceGroup')await _addToSourceGroup(c);
       },onProgramme:(hit) async {
         final p=hit.programme!;
-        await showDialog<void>(context:context,builder:(ctx)=>AlertDialog(title:Text(epgPlainText(p.title)),content:SingleChildScrollView(child:Column(mainAxisSize:MainAxisSize.min,crossAxisAlignment:CrossAxisAlignment.start,children:[Text('${_name(hit.channel)} · ${_dateLabel(p.start)} ${_clock(p.start)} – ${_clock(p.stop)}'),const SizedBox(height:10),if(p.poster.startsWith('http'))Image.network(p.poster,height:100,errorBuilder:(_,__,___)=>const SizedBox.shrink()),Text(epgPlainText(p.displayDescription))])),actions:[TextButton(autofocus:true,style:_iptvDialogButtonStyle,onPressed:()=>Navigator.pop(ctx),child:const Text('Cerrar'))]));
+        await showDialog<void>(context:context,builder:(ctx)=>AlertDialog(title:Text(epgPlainText(p.title)),content:SingleChildScrollView(child:Column(mainAxisSize:MainAxisSize.min,crossAxisAlignment:CrossAxisAlignment.start,children:[Text('${_name(hit.channel)} · ${_dateLabel(p.start)} ${_clock(p.start)} – ${_clock(p.stop)}'),SizedBox(height:10),if(p.poster.startsWith('http'))Image.network(p.poster,height:100,errorBuilder:(_,__,___)=>SizedBox.shrink()),Text(epgPlainText(p.displayDescription))])),actions:[TextButton(autofocus:true,style:_iptvDialogButtonStyle,onPressed:()=>Navigator.pop(ctx),child:Text('Cerrar'))]));
       },
     ));
     if(hit==null||!mounted)return;
@@ -3120,6 +3154,7 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
       _settingsEpg = _defaultEpgUrl(prefs);
       _settingsExo = prefs.getBool('vision_iptv_exo') ?? true;
       _useEpgNames = prefs.getBool('vision_iptv_use_epg_names') ?? false;
+      _visionPalette.value=_VisionPalette.read(prefs);
       _quickStartSetting = prefs.getBool('vision_iptv_quick_start') ?? true;
       _autoBoot=prefs.getBool('vision_iptv_auto_boot')??false;
       _autoWake=prefs.getBool('vision_iptv_auto_wake')??false;
@@ -3218,13 +3253,13 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
   Future<String?> _askListField(String label, String initial, {required bool isUrl, bool secret = false}) async {
     final controller = TextEditingController(text: initial);
     final result = await showDialog<String>(context: context, barrierColor: Colors.black26, builder: (ctx) => AlertDialog(
-      backgroundColor: const Color(0xFF242A36), title: Text(label),
+      backgroundColor: _iptvColors.button, title: Text(label),
       content: SizedBox(width: 420, child: TextField(controller: controller, autofocus: true,
         keyboardType: TextInputType.text, obscureText: secret, autocorrect: !secret, enableSuggestions: !secret, textInputAction: TextInputAction.done,
         onSubmitted: (v) => Navigator.pop(ctx, v))),
       actions: [
-        TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancelar')),
-        FilledButton(onPressed: () => Navigator.pop(ctx, controller.text), child: const Text('Guardar')),
+        TextButton(onPressed: () => Navigator.pop(ctx), child: Text('Cancelar')),
+        FilledButton(onPressed: () => Navigator.pop(ctx, controller.text), child: Text('Guardar')),
       ],
     ));
     unawaited(Future<void>.delayed(const Duration(milliseconds: 350), controller.dispose));
@@ -3238,7 +3273,7 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
     final status=ValueNotifier<String>('Preparando actualización…');
     final poll=Timer.periodic(const Duration(milliseconds:300),(_){status.value=widget.guideStatus();});
     final task=(()async{try{if(widget.settingsOnly)await widget.onReloadLists(<String>{});await widget.onRefreshGuide();status.value=widget.guideStatus();}catch(_){status.value='No se pudo actualizar la EPG';}finally{done.value=true;}})();
-    await showDialog<void>(context:context,barrierDismissible:false,builder:(ctx)=>ValueListenableBuilder<bool>(valueListenable:done,builder:(_,finished,__)=>PopScope(canPop:finished,child:AlertDialog(title:const Text('Actualizar programación'),content:ValueListenableBuilder<String>(valueListenable:status,builder:(_,label,__)=>Column(mainAxisSize:MainAxisSize.min,children:[Text(label),if(!finished)const Padding(padding:EdgeInsets.only(top:16),child:LinearProgressIndicator())])),actions:[TextButton(autofocus:finished,onPressed:finished?()=>Navigator.pop(ctx):null,child:const Text('Cerrar'))]))));
+    await showDialog<void>(context:context,barrierDismissible:false,builder:(ctx)=>ValueListenableBuilder<bool>(valueListenable:done,builder:(_,finished,__)=>PopScope(canPop:finished,child:AlertDialog(title:Text('Actualizar programación'),content:ValueListenableBuilder<String>(valueListenable:status,builder:(_,label,__)=>Column(mainAxisSize:MainAxisSize.min,children:[Text(label),if(!finished)Padding(padding:EdgeInsets.only(top:16),child:LinearProgressIndicator())])),actions:[TextButton(autofocus:finished,onPressed:finished?()=>Navigator.pop(ctx):null,child:Text('Cerrar'))]))));
     await task;poll.cancel();if(mounted)setState(()=>_menuStatus=status.value);done.dispose();status.dispose();
   }
 
@@ -3252,13 +3287,13 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
     await showDialog<void>(context: context, barrierDismissible: false, builder: (ctx) => ValueListenableBuilder<bool>(
       valueListenable: done, builder: (_, finished, __) => PopScope(canPop: finished,
         child: ValueListenableBuilder<Map<String,_ListStatus>>(valueListenable: widget.listStatuses, builder: (_, states, __) {
-          return AlertDialog(backgroundColor: const Color(0xFF1B202A), title: Text(title),
+          return AlertDialog(backgroundColor: _iptvColors.panel, title: Text(title),
             content: SizedBox(width: 400, child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
               for(final id in ids) Padding(padding:const EdgeInsets.only(bottom:8),child:Text('${ids.length>1?(_sourceLabels[id]??'Lista IPTV')+' · ':''}${states[id]?.label??'Conectando…'}')),
-              if (!finished) const Padding(padding: EdgeInsets.only(top: 16), child: LinearProgressIndicator()),
+              if (!finished) Padding(padding: EdgeInsets.only(top: 16), child: LinearProgressIndicator()),
               if(finished) Text(_menuStatus),
             ])),
-            actions: [TextButton(autofocus: finished, style: _iptvDialogButtonStyle, onPressed: finished ? () => Navigator.pop(ctx) : null, child: const Text('Cerrar'))]);
+            actions: [TextButton(autofocus: finished, style: _iptvDialogButtonStyle, onPressed: finished ? () => Navigator.pop(ctx) : null, child: Text('Cerrar'))]);
         }))));
     await task;
     done.dispose();
@@ -3268,14 +3303,14 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
     alignment: Alignment.centerLeft,
     padding: const WidgetStatePropertyAll(EdgeInsets.symmetric(horizontal:14,vertical:8)),
     shape: WidgetStatePropertyAll(RoundedRectangleBorder(borderRadius:BorderRadius.circular(8))),
-    backgroundColor: WidgetStateProperty.resolveWith((states)=>states.contains(WidgetState.focused)?const Color(0xFF90CAF9):const Color(0xFF242A36)),
-    foregroundColor: WidgetStateProperty.resolveWith((states)=>states.contains(WidgetState.focused)?const Color(0xFF10151D):Colors.white),
+    backgroundColor: WidgetStateProperty.resolveWith((states)=>states.contains(WidgetState.focused)?_iptvColors.focus:_iptvColors.button),
+    foregroundColor: WidgetStateProperty.resolveWith((states)=>states.contains(WidgetState.focused)? _iptvLegacy(const Color(0xFF10151D),_iptvColors.focusedText) :_iptvColors.text),
   );
 
   Widget _listEditorRow(String label,String value,VoidCallback action,{IconData icon=Icons.edit,FocusNode? focusNode,bool autofocus=false,bool opens=true}) =>
     Focus(onKeyEvent:(_,event){if(event.logicalKey!=LogicalKeyboardKey.arrowRight)return KeyEventResult.ignored;if(event is KeyUpEvent&&opens)action();return KeyEventResult.handled;},child:Padding(padding:const EdgeInsets.only(bottom:5),child:TextButton(
       focusNode:focusNode,autofocus:autofocus,style:_listPanelButton,onPressed:action,
-      child:Row(children:[Icon(icon,size:18),const SizedBox(width:12),Expanded(child:Text(label,maxLines:1,overflow:TextOverflow.ellipsis)),Flexible(child:Text(value,maxLines:1,overflow:TextOverflow.ellipsis,textAlign:TextAlign.end,style:const TextStyle(fontSize:13))),const SizedBox(width:10),if(opens)const Icon(Icons.chevron_right,size:18) else const SizedBox(width:18)]))));
+      child:Row(children:[Icon(icon,size:18),SizedBox(width:12),Expanded(child:Text(label,maxLines:1,overflow:TextOverflow.ellipsis)),Flexible(child:Text(value,maxLines:1,overflow:TextOverflow.ellipsis,textAlign:TextAlign.end,style:TextStyle(fontSize:13))),SizedBox(width:10),if(opens)Icon(Icons.chevron_right,size:18) else SizedBox(width:18)]))));
 
   Future<void> _manageLists() async {
     final prefs = await SharedPreferences.getInstance();
@@ -3284,10 +3319,10 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
     var last = -1;
     while (mounted) {
       final action = await showDialog<int>(context:context,barrierColor:Colors.black26,builder:(ctx)=>Dialog(
-        backgroundColor:const Color(0xFF1B202A),shape:RoundedRectangleBorder(borderRadius:BorderRadius.circular(14)),
+        backgroundColor:_iptvColors.panel,shape:RoundedRectangleBorder(borderRadius:BorderRadius.circular(14)),
         child:ConstrainedBox(constraints:const BoxConstraints(maxWidth:620),child:Padding(padding:const EdgeInsets.all(18),child:Column(mainAxisSize:MainAxisSize.min,crossAxisAlignment:CrossAxisAlignment.stretch,children:[
-          Row(children:[const Icon(Icons.list_alt,color:Color(0xFF90CAF9)),const SizedBox(width:10),const Expanded(child:Text('Listas IPTV',style:TextStyle(fontSize:21,fontWeight:FontWeight.bold))),Text('${lists.where((l)=>l['active']=='true').length} activas · ${lists.length} listas',style:const TextStyle(fontSize:12,color:Colors.white70))]),
-          const SizedBox(height:12),
+          Row(children:[Icon(Icons.list_alt,color:_iptvColors.focus),SizedBox(width:10),Expanded(child:Text('Listas IPTV',style:TextStyle(fontSize:21,fontWeight:FontWeight.bold))),Text('${lists.where((l)=>l['active']=='true').length} activas · ${lists.length} listas',style:TextStyle(fontSize:12,color:_iptvColors.secondary))]),
+          SizedBox(height:12),
           _listEditorRow('Añadir nueva lista','',()=>Navigator.pop(ctx,-1),icon:Icons.add,autofocus:last<0||last>=lists.length),
           if(lists.length>1)_listEditorRow('Ordenar listas','',()=>Navigator.pop(ctx,-3),icon:Icons.swap_vert),
           if (lists.any((l)=>l['active']=='true')) _listEditorRow('Actualizar todas las listas','',()=>Navigator.pop(ctx,-2),icon:Icons.refresh,opens:false),
@@ -3296,16 +3331,16 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
             final updated=status?.updated;
             final info=active?status?.label??'Pendiente de carga':'Inactiva';
             return Padding(padding:const EdgeInsets.only(bottom:6),child:TextButton(autofocus:last==i,style:_listPanelButton,onPressed:()=>Navigator.pop(ctx,i),child:Row(children:[
-              Icon(active?Icons.check_circle:Icons.pause_circle_outline,size:23),const SizedBox(width:12),
+              Icon(active?Icons.check_circle:Icons.pause_circle_outline,size:23),SizedBox(width:12),
               Expanded(child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
-                Row(children:[Expanded(child:Text(item['name']??'Lista IPTV',maxLines:1,overflow:TextOverflow.ellipsis,style:const TextStyle(fontSize:16,fontWeight:FontWeight.bold))),Text(_isXtream(item)?'Xtream Codes':'M3U',style:const TextStyle(fontSize:12))]),
-                const SizedBox(height:3),Text('${active?'Activa · ':''}$info',maxLines:2,overflow:TextOverflow.ellipsis,style:const TextStyle(fontSize:13)),
-                if(active&&updated!=null) Text('Actualizada: ${updated.day}/${updated.month}/${updated.year} ${_clock(updated)}',style:const TextStyle(fontSize:11)),
-                if(active&&status!=null&&status.vod>0) Text('${status.vod} VOD descartados',style:const TextStyle(fontSize:11)),
-              ])),const SizedBox(width:12),const Icon(Icons.chevron_right,size:20)
+                Row(children:[Expanded(child:Text(item['name']??'Lista IPTV',maxLines:1,overflow:TextOverflow.ellipsis,style:TextStyle(fontSize:16,fontWeight:FontWeight.bold))),Text(_isXtream(item)?'Xtream Codes':'M3U',style:TextStyle(fontSize:12))]),
+                SizedBox(height:3),Text('${active?'Activa · ':''}$info',maxLines:2,overflow:TextOverflow.ellipsis,style:TextStyle(fontSize:13)),
+                if(active&&updated!=null) Text('Actualizada: ${updated.day}/${updated.month}/${updated.year} ${_clock(updated)}',style:TextStyle(fontSize:11)),
+                if(active&&status!=null&&status.vod>0) Text('${status.vod} VOD descartados',style:TextStyle(fontSize:11)),
+              ])),SizedBox(width:12),Icon(Icons.chevron_right,size:20)
             ])));
           }))),
-          const SizedBox(height:8),Align(alignment:Alignment.centerRight,child:TextButton(style:_iptvDialogButtonStyle,onPressed:()=>Navigator.pop(ctx),child:const Text('Cerrar'))),
+          SizedBox(height:8),Align(alignment:Alignment.centerRight,child:TextButton(style:_iptvDialogButtonStyle,onPressed:()=>Navigator.pop(ctx),child:Text('Cerrar'))),
         ])))));
       if (!mounted || action==null) break;
       last=action;
@@ -3353,18 +3388,18 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
       Future<void> edit(String k,String label)async{final v=await _askListField(label,value(k),isUrl:false);if(v!=null&&ctx.mounted)update(()=>draft[k]=v);}
       final preview={...widget.custom,'nameRules':{...rules,key:draft}};
       final changed=channels.where((c)=>_name(c)!=_applyIptvNameRules(_baseChannelName(c),c,preview)).take(4).toList();
-      return AlertDialog(backgroundColor:const Color(0xFF1B202A),title:Text('Editar nombres · ${group??list?['name']??_sourceLabels[source]??'Lista IPTV'}'),content:SizedBox(width:580,child:SingleChildScrollView(child:Column(mainAxisSize:MainAxisSize.min,crossAxisAlignment:CrossAxisAlignment.stretch,children:[
+      return AlertDialog(backgroundColor:_iptvColors.panel,title:Text('Editar nombres · ${group??list?['name']??_sourceLabels[source]??'Lista IPTV'}'),content:SizedBox(width:580,child:SingleChildScrollView(child:Column(mainAxisSize:MainAxisSize.min,crossAxisAlignment:CrossAxisAlignment.stretch,children:[
         _listEditorRow('Eliminar prefijo',value('prefix'),()=>unawaited(edit('prefix','Eliminar prefijo')),autofocus:true),
         _listEditorRow('Eliminar sufijo',value('suffix'),()=>unawaited(edit('suffix','Eliminar sufijo'))),
         _listEditorRow('Buscar texto',value('find'),()=>unawaited(edit('find','Buscar texto'))),
         _listEditorRow('Reemplazar por',value('replace'),()=>unawaited(edit('replace','Reemplazar por'))),
-        const SizedBox(height:8),Text(channels.isEmpty?'Vista previa no disponible hasta cargar la lista':'Vista previa · ${channels.length} canales'),
-        for(final c in changed)Padding(padding:const EdgeInsets.only(top:4),child:Text('${_name(c)} → ${_applyIptvNameRules(_baseChannelName(c),c,preview)}',maxLines:2,overflow:TextOverflow.ellipsis,style:const TextStyle(color:Color(0xFF90CAF9)))),
-        if(channels.isNotEmpty&&changed.isEmpty)const Text('Sin cambios en los nombres actuales',style:TextStyle(color:Colors.white70)),
+        SizedBox(height:8),Text(channels.isEmpty?'Vista previa no disponible hasta cargar la lista':'Vista previa · ${channels.length} canales'),
+        for(final c in changed)Padding(padding:const EdgeInsets.only(top:4),child:Text('${_name(c)} → ${_applyIptvNameRules(_baseChannelName(c),c,preview)}',maxLines:2,overflow:TextOverflow.ellipsis,style:TextStyle(color:_iptvColors.focus))),
+        if(channels.isNotEmpty&&changed.isEmpty)Text('Sin cambios en los nombres actuales',style:TextStyle(color:_iptvColors.secondary)),
       ]))),actions:[
-        TextButton(style:_iptvDialogButtonStyle,onPressed:()=>Navigator.pop(ctx,'reset'),child:const Text('Restaurar originales')),
-        TextButton(style:_iptvDialogButtonStyle,onPressed:()=>Navigator.pop(ctx),child:const Text('Cancelar')),
-        TextButton(style:_iptvDialogButtonStyle,onPressed:()=>Navigator.pop(ctx,'save'),child:const Text('Aplicar cambios')),
+        TextButton(style:_iptvDialogButtonStyle,onPressed:()=>Navigator.pop(ctx,'reset'),child:Text('Restaurar originales')),
+        TextButton(style:_iptvDialogButtonStyle,onPressed:()=>Navigator.pop(ctx),child:Text('Cancelar')),
+        TextButton(style:_iptvDialogButtonStyle,onPressed:()=>Navigator.pop(ctx,'save'),child:Text('Aplicar cambios')),
       ]);
     }));
     if(result==null||!mounted)return;
@@ -3390,11 +3425,11 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
   Future<void> _showListAccount(Map<String,String> list) async{
     Future<Map<String,dynamic>?> task=_fetchListAccount(list);
     await showDialog<void>(context:context,builder:(ctx)=>StatefulBuilder(builder:(ctx,update)=>AlertDialog(
-      backgroundColor:const Color(0xFF1B202A),title:Text('Información · ${list['name']??'Lista IPTV'}'),
+      backgroundColor:_iptvColors.panel,title:Text('Información · ${list['name']??'Lista IPTV'}'),
       content:SizedBox(width:460,child:FutureBuilder<Map<String,dynamic>?>(future:task,builder:(_,snap){
-        if(snap.connectionState!=ConnectionState.done)return const Center(heightFactor:2,child:CircularProgressIndicator());
-        if(snap.hasError)return const Text('No se pudo consultar la información del servidor.');
-        final m=snap.data;if(m==null)return const Text('Esta lista no proporciona información de cuenta Xtream compatible.');
+        if(snap.connectionState!=ConnectionState.done)return Center(heightFactor:2,child:CircularProgressIndicator());
+        if(snap.hasError)return Text('No se pudo consultar la información del servidor.');
+        final m=snap.data;if(m==null)return Text('Esta lista no proporciona información de cuenta Xtream compatible.');
         DateTime? date(String k){final n=int.tryParse(m[k]?.toString()??'');return n==null||n<=0?null:DateTime.fromMillisecondsSinceEpoch(n*1000);}
         String fmt(DateTime? d)=>d==null?'No informado':'${d.day}/${d.month}/${d.year}';
         String value(String k)=>m[k]?.toString()??'No informado';
@@ -3403,9 +3438,9 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
         return Column(mainAxisSize:MainAxisSize.min,children:[
           row('Estado',value('status')),row('Fecha de creación',fmt(date('created_at'))),row('Caducidad',fmt(expiry),color:remaining==null?null:remaining<7?Colors.redAccent:remaining<30?Colors.amber:null),
           row('Días restantes',remaining==null?'No informado':remaining<0?'Caducada':'$remaining'),
-          const Divider(),row('Conexiones máximas',value('max_connections')),row('Conexiones activas',value('active_cons')),row('Conexiones disponibles',max==null||active==null||max<=0?'No informado':'${(max-active).clamp(0,max)}'),row('Tipo de cuenta',value('is_trial')=='1'?'Prueba':value('is_trial')=='0'?'Suscripción':'No informado'),
+          Divider(),row('Conexiones máximas',value('max_connections')),row('Conexiones activas',value('active_cons')),row('Conexiones disponibles',max==null||active==null||max<=0?'No informado':'${(max-active).clamp(0,max)}'),row('Tipo de cuenta',value('is_trial')=='1'?'Prueba':value('is_trial')=='0'?'Suscripción':'No informado'),
         ]);
-      })),actions:[TextButton(autofocus:true,style:_iptvDialogButtonStyle,onPressed:()=>update(()=>task=_fetchListAccount(list)),child:const Text('Actualizar información')),TextButton(style:_iptvDialogButtonStyle,onPressed:()=>Navigator.pop(ctx),child:const Text('Cerrar'))],
+      })),actions:[TextButton(autofocus:true,style:_iptvDialogButtonStyle,onPressed:()=>update(()=>task=_fetchListAccount(list)),child:Text('Actualizar información')),TextButton(style:_iptvDialogButtonStyle,onPressed:()=>Navigator.pop(ctx),child:Text('Cerrar'))],
     )));
   }
 
@@ -3436,10 +3471,10 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
         node(key).requestFocus();
       }
       Widget field(String key,String label,String value,VoidCallback action,{IconData icon=Icons.edit,bool autofocus=false})=>_listEditorRow(label,value,action,icon:icon,focusNode:node(key),autofocus:autofocus,opens:!const {'type','active','interval','excludeVod','refresh','delete'}.contains(key));
-      return Dialog(backgroundColor:const Color(0xFF1B202A),shape:RoundedRectangleBorder(borderRadius:BorderRadius.circular(14)),child:ConstrainedBox(constraints:const BoxConstraints(maxWidth:620),child:Padding(padding:const EdgeInsets.all(18),child:Column(mainAxisSize:MainAxisSize.min,crossAxisAlignment:CrossAxisAlignment.stretch,children:[
-        Text(fresh?'Nueva lista IPTV':'Editar lista IPTV',style:const TextStyle(fontSize:21,fontWeight:FontWeight.bold)),
-        if(!fresh) Padding(padding:const EdgeInsets.only(top:4),child:Text(_isXtream(draft)?'Xtream Codes':'M3U',style:const TextStyle(color:Color(0xFF90CAF9),fontSize:13))),
-        const SizedBox(height:12),
+      return Dialog(backgroundColor:_iptvColors.panel,shape:RoundedRectangleBorder(borderRadius:BorderRadius.circular(14)),child:ConstrainedBox(constraints:const BoxConstraints(maxWidth:620),child:Padding(padding:const EdgeInsets.all(18),child:Column(mainAxisSize:MainAxisSize.min,crossAxisAlignment:CrossAxisAlignment.stretch,children:[
+        Text(fresh?'Nueva lista IPTV':'Editar lista IPTV',style:TextStyle(fontSize:21,fontWeight:FontWeight.bold)),
+        if(!fresh) Padding(padding:const EdgeInsets.only(top:4),child:Text(_isXtream(draft)?'Xtream Codes':'M3U',style:TextStyle(color:_iptvColors.focus,fontSize:13))),
+        SizedBox(height:12),
         Flexible(child:SingleChildScrollView(child:Column(crossAxisAlignment:CrossAxisAlignment.stretch,children:[
           field('name','Nombre',(draft['name']??'').isEmpty?'Sin configurar':draft['name']!,()=>unawaited(edit('name','Nombre de la lista')),autofocus:true),
           if(fresh)field('type','Tipo',_isXtream(draft)?'Xtream Codes':'M3U',()=>update((){draft['type']=_isXtream(draft)?'m3u':'xc';if(_isXtream(draft))draft['excludeVod']='true';error='';}),icon:Icons.swap_horiz),
@@ -3483,20 +3518,20 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
               if(busy)return;busy=true;await _refreshListNow(original);busy=false;if(ctx.mounted)node('refresh').requestFocus();
             },icon:Icons.refresh),
             field('delete','Eliminar lista','',()async{
-              final yes=await showDialog<bool>(context:ctx,builder:(confirm)=>AlertDialog(title:const Text('Eliminar lista IPTV'),content:Text('¿Eliminar ${original['name']??'esta lista'}?'),actions:[
-                TextButton(autofocus:true,style:_iptvDialogButtonStyle,onPressed:()=>Navigator.pop(confirm,false),child:const Text('Cancelar')),
-                TextButton(style:_iptvDialogButtonStyle,onPressed:()=>Navigator.pop(confirm,true),child:const Text('Eliminar')),
+              final yes=await showDialog<bool>(context:ctx,builder:(confirm)=>AlertDialog(title:Text('Eliminar lista IPTV'),content:Text('¿Eliminar ${original['name']??'esta lista'}?'),actions:[
+                TextButton(autofocus:true,style:_iptvDialogButtonStyle,onPressed:()=>Navigator.pop(confirm,false),child:Text('Cancelar')),
+                TextButton(style:_iptvDialogButtonStyle,onPressed:()=>Navigator.pop(confirm,true),child:Text('Eliminar')),
               ]));
               if(ctx.mounted&&yes==true)Navigator.pop(ctx,'delete');
               else if(ctx.mounted)node('delete').requestFocus();
             },icon:Icons.delete_outline),
           ],
         ]))),
-        if(error.isNotEmpty) Padding(padding:const EdgeInsets.only(top:5),child:Text(error,style:const TextStyle(color:Color(0xFF90CAF9),fontSize:12))),
-        const SizedBox(height:8),
+        if(error.isNotEmpty) Padding(padding:const EdgeInsets.only(top:5),child:Text(error,style:TextStyle(color:_iptvColors.focus,fontSize:12))),
+        SizedBox(height:8),
         Row(mainAxisAlignment:MainAxisAlignment.end,children:[
-          TextButton(style:_iptvDialogButtonStyle,onPressed:()=>Navigator.pop(ctx),child:const Text('Cancelar')),
-          const SizedBox(width:8),
+          TextButton(style:_iptvDialogButtonStyle,onPressed:()=>Navigator.pop(ctx),child:Text('Cancelar')),
+          SizedBox(width:8),
           TextButton(style:_iptvDialogButtonStyle,onPressed:(){final problem=validate();if(problem!=null){update(()=>error=problem);return;}Navigator.pop(ctx,'save');},child:Text(fresh?'Guardar lista':'Guardar cambios')),
         ]),
       ]))));
@@ -3524,42 +3559,42 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
     }
     final ids=hidden.toList();
     return showDialog<Set<String>>(context:context,builder:(ctx)=>StatefulBuilder(builder:(ctx,update)=>AlertDialog(
-      backgroundColor:const Color(0xFF1B202A),title:const Text('Recuperar canales ocultos'),
+      backgroundColor:_iptvColors.panel,title:Text('Recuperar canales ocultos'),
       content:SizedBox(width:480,height:300,child:Column(children:[
-        TextButton(autofocus:true,style:_iptvDialogButtonStyle,onPressed:()=>update(()=>hidden.clear()),child:const Text('Mostrar todos')),
+        TextButton(autofocus:true,style:_iptvDialogButtonStyle,onPressed:()=>update(()=>hidden.clear()),child:Text('Mostrar todos')),
         Expanded(child:ListView.builder(itemCount:ids.length,itemBuilder:(_,i)=>TextButton.icon(style:_iptvDialogButtonStyle,
           icon:Icon(hidden.contains(ids[i])?Icons.visibility_off:Icons.visibility),label:Text(label(ids[i]),maxLines:2,overflow:TextOverflow.ellipsis),
           onPressed:()=>update((){if(!hidden.remove(ids[i]))hidden.add(ids[i]);})))),
       ])),
-      actions:[TextButton(style:_iptvDialogButtonStyle,onPressed:()=>Navigator.pop(ctx),child:const Text('Cancelar')),
-        TextButton(style:_iptvDialogButtonStyle,onPressed:()=>Navigator.pop(ctx,hidden),child:const Text('Guardar'))],
+      actions:[TextButton(style:_iptvDialogButtonStyle,onPressed:()=>Navigator.pop(ctx),child:Text('Cancelar')),
+        TextButton(style:_iptvDialogButtonStyle,onPressed:()=>Navigator.pop(ctx,hidden),child:Text('Guardar'))],
     )));
   }
 
   Future<Set<String>?> _manageListGroups(Map<String,String> item, List<String> groups) async {
     if (groups.isEmpty) {
       await showDialog<void>(context: context, builder: (ctx) => AlertDialog(
-        title: const Text('Grupos de IPTV'), content: const Text('La lista todavía no tiene grupos cargados. Actívala y sal de ajustes para descargarla.'),
-        actions: [TextButton(autofocus: true, style: _iptvDialogButtonStyle, onPressed: () => Navigator.pop(ctx), child: const Text('Aceptar'))]));
+        title: Text('Grupos de IPTV'), content: Text('La lista todavía no tiene grupos cargados. Actívala y sal de ajustes para descargarla.'),
+        actions: [TextButton(autofocus: true, style: _iptvDialogButtonStyle, onPressed: () => Navigator.pop(ctx), child: Text('Aceptar'))]));
       return null;
     }
     final hidden = _hiddenGroups(item);
     return showDialog<Set<String>>(context: context, builder: (ctx) => StatefulBuilder(builder: (ctx, update) => AlertDialog(
-      backgroundColor: const Color(0xFF1B202A),
+      backgroundColor: _iptvColors.panel,
       title: Text('Gestionar grupos · ${item['name']}'),
       content: SizedBox(width: 460, height: 320, child: Column(children: [
         Text('${groups.where((g) => !hidden.contains(g)).length} de ${groups.length} grupos visibles'),
         Row(children: [
-          Expanded(child: TextButton(autofocus: true, style: _iptvDialogButtonStyle, onPressed: () => update(() => hidden.clear()), child: const Text('Mostrar todos'))),
-          Expanded(child: TextButton(style: _iptvDialogButtonStyle, onPressed: () => update(() => hidden.addAll(groups)), child: const Text('Ocultar todos'))),
+          Expanded(child: TextButton(autofocus: true, style: _iptvDialogButtonStyle, onPressed: () => update(() => hidden.clear()), child: Text('Mostrar todos'))),
+          Expanded(child: TextButton(style: _iptvDialogButtonStyle, onPressed: () => update(() => hidden.addAll(groups)), child: Text('Ocultar todos'))),
         ]),
         Expanded(child: ListView(children: [for (final group in groups) TextButton.icon(style: _iptvDialogButtonStyle, icon: Icon(hidden.contains(group) ? Icons.check_box_outline_blank : Icons.check_box),
             label: Text(group, maxLines: 1, overflow: TextOverflow.ellipsis),
             onPressed: () => update(() { if (!hidden.remove(group)) hidden.add(group); }))])),
       ])),
       actions: [
-        TextButton(style: _iptvDialogButtonStyle, onPressed: () => Navigator.pop(ctx), child: const Text('Cancelar')),
-        TextButton(style: _iptvDialogButtonStyle, onPressed: () => Navigator.pop(ctx, hidden), child: const Text('Guardar')),
+        TextButton(style: _iptvDialogButtonStyle, onPressed: () => Navigator.pop(ctx), child: Text('Cancelar')),
+        TextButton(style: _iptvDialogButtonStyle, onPressed: () => Navigator.pop(ctx, hidden), child: Text('Guardar')),
       ],
     )));
   }
@@ -3582,14 +3617,14 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
   Future<void> _editSettingsUrl(bool epg) async {
     final controller = TextEditingController(text: epg ? _settingsEpg : _settingsUrl);
     final result = await showDialog<String>(context: context, barrierColor: Colors.black26, builder: (ctx) => AlertDialog(
-      backgroundColor: const Color(0xFF242A36),
+      backgroundColor: _iptvColors.button,
       title: Text(epg ? 'EPG predeterminada (XMLTV)' : 'Lista IPTV M3U'),
       content: TextField(controller: controller, autofocus: true, keyboardType: TextInputType.url,
         decoration: InputDecoration(hintText: epg ? 'Vacío: detección automática' : 'URL de la lista'),
         onSubmitted: (v) => Navigator.pop(ctx, v)),
       actions: [
-        TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancelar')),
-        FilledButton(onPressed: () => Navigator.pop(ctx, controller.text), child: const Text('Guardar')),
+        TextButton(onPressed: () => Navigator.pop(ctx), child: Text('Cancelar')),
+        FilledButton(onPressed: () => Navigator.pop(ctx, controller.text), child: Text('Guardar')),
       ],
     ));
     controller.dispose();
@@ -3717,7 +3752,7 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
         final exists=await VisionSmb.exists(filename);
         if(!mounted)return;
         if(exists){
-          final yes=await showDialog<bool>(context:context,builder:(ctx)=>AlertDialog(title:const Text('Sobrescribir copia en red'),content:Text(filename),actions:[TextButton(autofocus:true,onPressed:()=>Navigator.pop(ctx,false),child:const Text('Cancelar')),TextButton(onPressed:()=>Navigator.pop(ctx,true),child:const Text('Guardar'))]));
+          final yes=await showDialog<bool>(context:context,builder:(ctx)=>AlertDialog(title:Text('Sobrescribir copia en red'),content:Text(filename),actions:[TextButton(autofocus:true,onPressed:()=>Navigator.pop(ctx,false),child:Text('Cancelar')),TextButton(onPressed:()=>Navigator.pop(ctx,true),child:Text('Guardar'))]));
           if(yes!=true||!mounted)return;
         }
         final values=<String,dynamic>{for(final k in prefs.getKeys())if(k.startsWith('vision_iptv_')&&k!='vision_iptv_backup_path')k:prefs.get(k)};
@@ -3728,7 +3763,7 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
       final files=await VisionSmb.list();
       if(!mounted)return;
       if(files.isEmpty){setState(()=>_menuStatus='No hay copias en el directorio SMB');return;}
-      final chosen=await showDialog<String>(context:context,builder:(ctx)=>AlertDialog(title:const Text('Restaurar copia desde red'),content:SizedBox(width:480,height:300,child:ListView.builder(itemCount:files.length,itemBuilder:(_,i)=>TextButton(autofocus:i==0,style:_iptvDialogButtonStyle,onPressed:()=>Navigator.pop(ctx,files[i]),child:Text(files[i])))),actions:[TextButton(onPressed:()=>Navigator.pop(ctx),child:const Text('Cancelar'))]));
+      final chosen=await showDialog<String>(context:context,builder:(ctx)=>AlertDialog(title:Text('Restaurar copia desde red'),content:SizedBox(width:480,height:300,child:ListView.builder(itemCount:files.length,itemBuilder:(_,i)=>TextButton(autofocus:i==0,style:_iptvDialogButtonStyle,onPressed:()=>Navigator.pop(ctx,files[i]),child:Text(files[i])))),actions:[TextButton(onPressed:()=>Navigator.pop(ctx),child:Text('Cancelar'))]));
       if(chosen==null||!mounted)return;
       final bytes=await VisionSmb.read(chosen);
       final decoded=jsonDecode(utf8.decode(bytes));
@@ -3736,7 +3771,7 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
       final values=Map<String,dynamic>.from(decoded['settings'] as Map)..remove('vision_iptv_backup_path');
       if(values.isEmpty||values.entries.any((e)=>!e.key.startsWith('vision_iptv_')||!(e.value is String||e.value is bool||e.value is int||e.value is List&&(e.value as List).every((v)=>v is String))))throw const FormatException('Ajustes no válidos');
       if(!mounted)return;
-      final yes=await showDialog<bool>(context:context,builder:(ctx)=>AlertDialog(title:const Text('Restaurar configuración IPTV'),content:Text('Se sustituirán los ajustes actuales por $chosen.'),actions:[TextButton(autofocus:true,onPressed:()=>Navigator.pop(ctx,false),child:const Text('Cancelar')),TextButton(onPressed:()=>Navigator.pop(ctx,true),child:const Text('Restaurar'))]));
+      final yes=await showDialog<bool>(context:context,builder:(ctx)=>AlertDialog(title:Text('Restaurar configuración IPTV'),content:Text('Se sustituirán los ajustes actuales por $chosen.'),actions:[TextButton(autofocus:true,onPressed:()=>Navigator.pop(ctx,false),child:Text('Cancelar')),TextButton(onPressed:()=>Navigator.pop(ctx,true),child:Text('Restaurar'))]));
       if(yes!=true||!mounted)return;
       for(final k in prefs.getKeys().where((k)=>k.startsWith('vision_iptv_')&&k!='vision_iptv_backup_path')){await prefs.remove(k);}
       for(final e in values.entries){final v=e.value;if(v is String){await prefs.setString(e.key,v);}else if(v is bool){await prefs.setBool(e.key,v);}else if(v is int){await prefs.setInt(e.key,v);}else if(v is List){await prefs.setStringList(e.key,v.cast<String>());}}
@@ -3773,10 +3808,10 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
         if (await backup.exists()) {
           if (!mounted) return;
           final yes = await showDialog<bool>(context: context, builder: (ctx) => AlertDialog(
-            backgroundColor: const Color(0xFF1B202A), title: const Text('Sobrescribir copia de seguridad'),
+            backgroundColor: _iptvColors.panel, title: Text('Sobrescribir copia de seguridad'),
             content: Text(backup.path), actions: [
-              TextButton(autofocus: true, style: _iptvDialogButtonStyle, onPressed: () => Navigator.pop(ctx,false), child: const Text('Cancelar')),
-              TextButton(style: _iptvDialogButtonStyle, onPressed: () => Navigator.pop(ctx,true), child: const Text('Guardar'))]));
+              TextButton(autofocus: true, style: _iptvDialogButtonStyle, onPressed: () => Navigator.pop(ctx,false), child: Text('Cancelar')),
+              TextButton(style: _iptvDialogButtonStyle, onPressed: () => Navigator.pop(ctx,true), child: Text('Guardar'))]));
           if (yes != true) return;
         }
         final values = <String, dynamic>{for (final key in prefs.getKeys()) if (key.startsWith('vision_iptv_')) key: prefs.get(key)};
@@ -3798,10 +3833,10 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
           !(e.value is String || e.value is bool || e.value is int || e.value is List && (e.value as List).every((v) => v is String)))) throw const FormatException('Invalid settings');
       if (!mounted) return;
       final yes = await showDialog<bool>(context: context, builder: (ctx) => AlertDialog(
-        backgroundColor: const Color(0xFF1B202A), title: const Text('Restaurar configuración IPTV'),
-        content: const Text('Se sustituirán las listas, favoritos y ajustes actuales.'),
-        actions: [TextButton(style: _iptvDialogButtonStyle, autofocus: true, onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancelar')),
-          TextButton(style: _iptvDialogButtonStyle, onPressed: () => Navigator.pop(ctx, true), child: const Text('Restaurar'))]));
+        backgroundColor: _iptvColors.panel, title: Text('Restaurar configuración IPTV'),
+        content: Text('Se sustituirán las listas, favoritos y ajustes actuales.'),
+        actions: [TextButton(style: _iptvDialogButtonStyle, autofocus: true, onPressed: () => Navigator.pop(ctx, false), child: Text('Cancelar')),
+          TextButton(style: _iptvDialogButtonStyle, onPressed: () => Navigator.pop(ctx, true), child: Text('Restaurar'))]));
       if (yes != true || !mounted) return;
       for (final key in prefs.getKeys().where((k) => k.startsWith('vision_iptv_'))) { await prefs.remove(key); }
       for (final e in values.entries) {
@@ -3858,7 +3893,7 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
           }
           return KeyEventResult.ignored;
         }, child: Center(child: ConstrainedBox(constraints: const BoxConstraints(maxWidth: 820),
-          child: Padding(padding: const EdgeInsets.all(20), child: _settingsOpen ? _iptvSettingsPanel() : const Center(child: CircularProgressIndicator()))))),
+          child: Padding(padding: const EdgeInsets.all(20), child: _settingsOpen ? _iptvSettingsPanel() : Center(child: CircularProgressIndicator()))))),
       )),
     );
   }
@@ -3873,7 +3908,7 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
       decoration: BoxDecoration(color: _palette.panel, borderRadius: BorderRadius.circular(10)),
       child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
         Text(_settingsSection == null ? 'Ajustes IPTV' : 'Ajustes IPTV · ${_settingsSectionLabels[_settingsSection]}', style: TextStyle(color: _palette.text, fontSize: 20, fontWeight: FontWeight.bold)),
-        const SizedBox(height: 8),
+        SizedBox(height: 8),
         Expanded(child: ListView.builder(controller: _settingsScroll, itemExtent: 44, itemCount: keys.length, itemBuilder: (_, i) {
           final key = keys[i], focused = i == _settingsIndex;
           final fg = focused ? _palette.focusedText : _palette.text;
@@ -3881,14 +3916,14 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
             decoration: BoxDecoration(color: focused ? _palette.focus : _palette.button, borderRadius: BorderRadius.circular(7)),
             child: Row(children: [
               Icon(icons[key], size: 19, color: fg),
-              const SizedBox(width: 10),
+              SizedBox(width: 10),
               Expanded(child: Text(key == 'back' ? (_settingsSection != null ? 'Volver a ajustes IPTV' : widget.settingsOnly ? 'Salir de ajustes' : labels[key]!) : labels[key]!, maxLines:1,overflow:TextOverflow.ellipsis, style: TextStyle(color: fg, fontSize: 14))),
               Text(values[key] ?? '', style: TextStyle(color: focused ? _palette.focusedText : _palette.secondary, fontSize: 13)),
-              const SizedBox(width: 8),
-              if(_settingOpens(key)) Icon(Icons.chevron_right, color: fg, size: 18) else const SizedBox(width:18),
+              SizedBox(width: 8),
+              if(_settingOpens(key)) Icon(Icons.chevron_right, color: fg, size: 18) else SizedBox(width:18),
             ]));
         })),
-        const SizedBox(height: 4),
+        SizedBox(height: 4),
         Text(_applyingLists ? 'Aplicando listas…' : _listsDirty ? 'Los cambios de listas se aplican al salir de ajustes' : (_settingsSection == null ? 'OK: abrir sección · Atrás: volver al menú' : 'OK: cambiar · Atrás: volver a ajustes'), maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(color: _palette.secondary, fontSize: 12)),
         if (_menuStatus.isNotEmpty) Text(_menuStatus, maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(color: _palette.secondary, fontSize: 11)),
       ]),
@@ -3909,12 +3944,12 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
             decoration: BoxDecoration(color: focused ? _palette.focus : Colors.transparent, borderRadius: BorderRadius.circular(7)),
             child: Row(children: [
               Icon(_menuIcons[i], size: 19, color: foreground),
-              const SizedBox(width: 9),
+              SizedBox(width: 9),
               Expanded(child: Text(_menuLabels[i], maxLines: 2, overflow: TextOverflow.ellipsis, style: TextStyle(color: foreground, fontSize: 13))),
-              if(i==7&&_visionRecorder.recordingCount>0)Text('● ${_visionRecorder.recordingCount}',style:const TextStyle(color:Colors.redAccent,fontSize:12)),
+              if(i==7&&_visionRecorder.recordingCount>0)Text('● ${_visionRecorder.recordingCount}',style:TextStyle(color:Colors.redAccent,fontSize:12)),
             ]));
         })),
-        if (_menuStatus.isNotEmpty) Padding(padding: const EdgeInsets.all(6), child: Text(_menuStatus, maxLines: 3, overflow: TextOverflow.ellipsis, style: const TextStyle(color: Colors.white70, fontSize: 11))),
+        if (_menuStatus.isNotEmpty) Padding(padding: const EdgeInsets.all(6), child: Text(_menuStatus, maxLines: 3, overflow: TextOverflow.ellipsis, style: TextStyle(color: _iptvColors.secondary, fontSize: 11))),
       ]));
   }
   DateTime get _windowStart {
@@ -4132,11 +4167,11 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
   Future<void> _renameChannel(_Channel c) async {
     final controller = TextEditingController(text: _name(c));
     final value = await showDialog<String>(context: context, builder: (ctx) => AlertDialog(
-      backgroundColor: const Color(0xFF1B202A), title: const Text('Renombrar canal'),
+      backgroundColor: _iptvColors.panel, title: Text('Renombrar canal'),
       content: TextField(controller: controller, autofocus: true, onSubmitted: (v) => Navigator.pop(ctx, v)),
-      actions: [TextButton(style: _iptvDialogButtonStyle, onPressed: () => Navigator.pop(ctx), child: const Text('Cancelar')),
-        TextButton(style: _iptvDialogButtonStyle, onPressed: () => Navigator.pop(ctx, ''), child: const Text('Nombre original')),
-        TextButton(style: _iptvDialogButtonStyle, onPressed: () => Navigator.pop(ctx, controller.text), child: const Text('Guardar'))]));
+      actions: [TextButton(style: _iptvDialogButtonStyle, onPressed: () => Navigator.pop(ctx), child: Text('Cancelar')),
+        TextButton(style: _iptvDialogButtonStyle, onPressed: () => Navigator.pop(ctx, ''), child: Text('Nombre original')),
+        TextButton(style: _iptvDialogButtonStyle, onPressed: () => Navigator.pop(ctx, controller.text), child: Text('Guardar'))]));
     unawaited(Future<void>.delayed(const Duration(milliseconds: 350), controller.dispose));
     if (value == null || !mounted) return;
     final names = Map<String, dynamic>.from(widget.custom['names'] as Map? ?? {});
@@ -4147,7 +4182,7 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
 
   Future<void> _chooseLogo(_Channel c) async {
     final choice = await showDialog<String>(context: context, builder: (ctx) => AlertDialog(
-      backgroundColor: const Color(0xFF1B202A), title: const Text('Origen del logotipo'),
+      backgroundColor: _iptvColors.panel, title: Text('Origen del logotipo'),
       actions: [for (final entry in const {'': 'Predeterminado', 'epg': 'EPG', 'm3u': 'Lista M3U'}.entries)
         TextButton(style: _iptvDialogButtonStyle, onPressed: () => Navigator.pop(ctx, entry.key), child: Text(entry.value))]));
     if (choice == null || !mounted) return;
@@ -4637,8 +4672,8 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
           try{
             await session.start();
             if(!mounted||_closing!=null||!identical(player,_player)||_sharedRecording!=session){await session.close();return;}
-            // Let the HLS engine choose a safe live position from the EVENT playlist.
-            // A seek immediately after open can run before the native timeline is ready.
+            // The sliding live playlist only contains the most recent segments.
+            // Chase Play uses its separate full-history EVENT playlist.
             await player.open(Media(session.url),isLive:true,play:true);
             if(!mounted||_closing!=null||!identical(player,_player))return;
             _sharedWaiting=false;
@@ -4694,21 +4729,21 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
     final start=DateTime.fromMillisecondsSinceEpoch((j['programmeStart']??j['start']) as int);
     final stop=DateTime.fromMillisecondsSinceEpoch((j['programmeStop']??j['stop']) as int);
     final logo=j['logo'] as String? ??'',poster=j['poster'] as String? ??'';
-    return IgnorePointer(child:Material(color:const Color(0xF510151D),borderRadius:BorderRadius.circular(12),child:Container(width:365,padding:const EdgeInsets.all(14),decoration:BoxDecoration(border:Border.all(color:const Color(0xFF485467)),borderRadius:BorderRadius.circular(12)),child:Column(mainAxisSize:MainAxisSize.min,crossAxisAlignment:CrossAxisAlignment.start,children:[
-      Row(children:[const Icon(Icons.fiber_manual_record,color:Colors.redAccent,size:17),const SizedBox(width:8),const Expanded(child:Text('Grabación iniciada',style:TextStyle(color:Colors.redAccent,fontSize:15,fontWeight:FontWeight.bold))),Text(_clock(DateTime.now()),style:const TextStyle(color:Colors.white70,fontSize:12))]),
-      const Divider(color:Color(0xFF485467)),
+    return IgnorePointer(child:Material(color:_iptvColors.background.withAlpha(0xF5),borderRadius:BorderRadius.circular(12),child:Container(width:365,padding:const EdgeInsets.all(14),decoration:BoxDecoration(border:Border.all(color:_iptvLegacy(const Color(0xFF485467),_iptvColors.secondary)),borderRadius:BorderRadius.circular(12)),child:Column(mainAxisSize:MainAxisSize.min,crossAxisAlignment:CrossAxisAlignment.start,children:[
+      Row(children:[Icon(Icons.fiber_manual_record,color:Colors.redAccent,size:17),SizedBox(width:8),Expanded(child:Text('Grabación iniciada',style:TextStyle(color:Colors.redAccent,fontSize:15,fontWeight:FontWeight.bold))),Text(_clock(DateTime.now()),style:TextStyle(color:_iptvColors.secondary,fontSize:12))]),
+      Divider(color:_iptvLegacy(const Color(0xFF485467),_iptvColors.secondary)),
       Row(crossAxisAlignment:CrossAxisAlignment.start,children:[
-        if(poster.startsWith('http'))...[SizedBox(width:56,height:80,child:ClipRRect(borderRadius:BorderRadius.circular(5),child:Image.network(poster,fit:BoxFit.cover,errorBuilder:(_,__,___)=>const Icon(Icons.movie,color:Colors.white54)))),const SizedBox(width:10)],
+        if(poster.startsWith('http'))...[SizedBox(width:56,height:80,child:ClipRRect(borderRadius:BorderRadius.circular(5),child:Image.network(poster,fit:BoxFit.cover,errorBuilder:(_,__,___)=>Icon(Icons.movie,color:_iptvLegacy(Colors.white54,_iptvColors.secondary))))),SizedBox(width:10)],
         Expanded(child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
-          EpgColorText(j['title'] as String? ??'',maxLines:2,overflow:TextOverflow.ellipsis,style:const TextStyle(color:Colors.white,fontSize:17,fontWeight:FontWeight.bold)),
-          const SizedBox(height:4),Text(j['name'] as String? ??'',maxLines:1,overflow:TextOverflow.ellipsis,style:const TextStyle(color:Color(0xFF90CAF9),fontSize:13)),
-          Text('${_clock(start)} – ${_clock(stop)} · ${stop.difference(start).inMinutes} min',style:const TextStyle(color:Colors.white70,fontSize:12)),
+          EpgColorText(j['title'] as String? ??'',maxLines:2,overflow:TextOverflow.ellipsis,style:TextStyle(color:_iptvColors.text,fontSize:17,fontWeight:FontWeight.bold)),
+          SizedBox(height:4),Text(j['name'] as String? ??'',maxLines:1,overflow:TextOverflow.ellipsis,style:TextStyle(color:_iptvColors.focus,fontSize:13)),
+          Text('${_clock(start)} – ${_clock(stop)} · ${stop.difference(start).inMinutes} min',style:TextStyle(color:_iptvColors.secondary,fontSize:12)),
         ])),
-        if(logo.startsWith('http'))SizedBox(width:48,height:35,child:Image.network(logo,fit:BoxFit.contain,errorBuilder:(_,__,___)=>const SizedBox.shrink())),
+        if(logo.startsWith('http'))SizedBox(width:48,height:35,child:Image.network(logo,fit:BoxFit.contain,errorBuilder:(_,__,___)=>SizedBox.shrink())),
       ]),
     ]))));
   }
-  Widget _recordingMark(_Channel c,_Programme p){final marker=_visionRecorder.marker(c,p);return marker=='rec'?const Icon(Icons.fiber_manual_record,color:Colors.redAccent,size:13):marker=='scheduled'?const Icon(Icons.schedule,color:Color(0xFF90CAF9),size:13):const SizedBox.shrink();}
+  Widget _recordingMark(_Channel c,_Programme p){final marker=_visionRecorder.marker(c,p);return marker=='rec'?Icon(Icons.fiber_manual_record,color:Colors.redAccent,size:13):marker=='scheduled'?Icon(Icons.schedule,color:_iptvColors.focus,size:13):SizedBox.shrink();}
   Future<void> _manageRecordings() async {
     await _visionRecorder.initialize();
     if(!mounted)return;
@@ -4918,13 +4953,13 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
     if(!mounted)return;
     final activeRecording=_visionRecorder.activeId(c,p);
     final action=direct ? 'info' : await _consultationDialog<String>(barrierColor:Colors.black26,builder:(ctx)=>AlertDialog(
-      backgroundColor:const Color(0xFF1B202A),title:EpgColorText(p.title,maxLines:2,overflow:TextOverflow.ellipsis),
+      backgroundColor:_iptvColors.panel,title:EpgColorText(p.title,maxLines:2,overflow:TextOverflow.ellipsis),
       content:Column(mainAxisSize:MainAxisSize.min,crossAxisAlignment:CrossAxisAlignment.stretch,children:[
-        Text('${_name(c)} · ${_clock(p.start)} – ${_clock(p.stop)}',style:const TextStyle(color:Colors.white70,fontSize:13)),
-        const SizedBox(height:12),TextButton.icon(autofocus:true,style:_iptvDialogButtonStyle,icon:const Icon(Icons.info_outline),label:const Text('Información'),onPressed:()=>Navigator.pop(ctx,'info')),
-        if(p.stop.isAfter(DateTime.now())&&_visionRecorder.supported(c))TextButton.icon(style:_iptvDialogButtonStyle,icon:const Icon(Icons.fiber_manual_record),label:Text(activeRecording==null?'Grabar programa':_visionRecorder.jobs[activeRecording]?['state']=='scheduled'?'Cancelar grabación':'Detener grabación'),onPressed:()=>Navigator.pop(ctx,'record')),
-        if(p.start.isAfter(DateTime.now()))TextButton.icon(style:_iptvDialogButtonStyle,icon:const Icon(Icons.notifications),label:Text(_reminders.containsKey(_reminderId(c,p))?'Cancelar recordatorio':'Recordar programa'),onPressed:()=>Navigator.pop(ctx,'reminder')),
-        if(!vertical)Focus(onKeyEvent:(_,event){if(event.logicalKey!=LogicalKeyboardKey.arrowRight)return KeyEventResult.ignored;if(event is KeyUpEvent)Navigator.pop(ctx,'channel');return KeyEventResult.handled;},child:TextButton(style:_iptvDialogButtonStyle,onPressed:()=>Navigator.pop(ctx,'channel'),child:const Row(children:[Icon(Icons.settings),SizedBox(width:8),Expanded(child:Text('Opciones del canal')),Icon(Icons.chevron_right)]))),
+        Text('${_name(c)} · ${_clock(p.start)} – ${_clock(p.stop)}',style:TextStyle(color:_iptvColors.secondary,fontSize:13)),
+        SizedBox(height:12),TextButton.icon(autofocus:true,style:_iptvDialogButtonStyle,icon:Icon(Icons.info_outline),label:Text('Información'),onPressed:()=>Navigator.pop(ctx,'info')),
+        if(p.stop.isAfter(DateTime.now())&&_visionRecorder.supported(c))TextButton.icon(style:_iptvDialogButtonStyle,icon:Icon(Icons.fiber_manual_record),label:Text(activeRecording==null?'Grabar programa':_visionRecorder.jobs[activeRecording]?['state']=='scheduled'?'Cancelar grabación':'Detener grabación'),onPressed:()=>Navigator.pop(ctx,'record')),
+        if(p.start.isAfter(DateTime.now()))TextButton.icon(style:_iptvDialogButtonStyle,icon:Icon(Icons.notifications),label:Text(_reminders.containsKey(_reminderId(c,p))?'Cancelar recordatorio':'Recordar programa'),onPressed:()=>Navigator.pop(ctx,'reminder')),
+        if(!vertical)Focus(onKeyEvent:(_,event){if(event.logicalKey!=LogicalKeyboardKey.arrowRight)return KeyEventResult.ignored;if(event is KeyUpEvent)Navigator.pop(ctx,'channel');return KeyEventResult.handled;},child:TextButton(style:_iptvDialogButtonStyle,onPressed:()=>Navigator.pop(ctx,'channel'),child:Row(children:[Icon(Icons.settings),SizedBox(width:8),Expanded(child:Text('Opciones del canal')),Icon(Icons.chevron_right)]))),
       ]),
     ));
     if(mounted&&action=='record'){await _programmeRecordAction(c,p);return;}
@@ -4992,13 +5027,13 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
     final parts=_groupParts(key);
     final actual=parts!=null&&parts[1]!=null&&parts[1]!='';
     final action=await _consultationDialog<String>(builder:(ctx)=>AlertDialog(
-      backgroundColor:const Color(0xFF1B202A),title:Text(_groupLabel(key)),
+      backgroundColor:_iptvColors.panel,title:Text(_groupLabel(key)),
       content:Column(mainAxisSize:MainAxisSize.min,crossAxisAlignment:CrossAxisAlignment.stretch,children:[
-        TextButton.icon(autofocus:true,style:_iptvDialogButtonStyle,onPressed:()=>Navigator.pop(ctx,'favorites'),icon:const Icon(Icons.star_border),label:const Text('Gestionar favoritos')),
-        if(parts!=null)TextButton.icon(style:_iptvDialogButtonStyle,onPressed:()=>Navigator.pop(ctx,'names'),icon:const Icon(Icons.edit),label:const Text('Editar nombres de canales')),
-        if(parts!=null)TextButton.icon(style:_iptvDialogButtonStyle,onPressed:()=>Navigator.pop(ctx,'order'),icon:const Icon(Icons.swap_vert),label:const Text('Ordenar grupos de la lista')),
-        if(actual)TextButton.icon(style:_iptvDialogButtonStyle,onPressed:()=>Navigator.pop(ctx,'hide'),icon:const Icon(Icons.visibility_off),label:const Text('Ocultar grupo')),
-        TextButton(style:_iptvDialogButtonStyle,onPressed:()=>Navigator.pop(ctx),child:const Text('Cancelar')),
+        TextButton.icon(autofocus:true,style:_iptvDialogButtonStyle,onPressed:()=>Navigator.pop(ctx,'favorites'),icon:Icon(Icons.star_border),label:Text('Gestionar favoritos')),
+        if(parts!=null)TextButton.icon(style:_iptvDialogButtonStyle,onPressed:()=>Navigator.pop(ctx,'names'),icon:Icon(Icons.edit),label:Text('Editar nombres de canales')),
+        if(parts!=null)TextButton.icon(style:_iptvDialogButtonStyle,onPressed:()=>Navigator.pop(ctx,'order'),icon:Icon(Icons.swap_vert),label:Text('Ordenar grupos de la lista')),
+        if(actual)TextButton.icon(style:_iptvDialogButtonStyle,onPressed:()=>Navigator.pop(ctx,'hide'),icon:Icon(Icons.visibility_off),label:Text('Ocultar grupo')),
+        TextButton(style:_iptvDialogButtonStyle,onPressed:()=>Navigator.pop(ctx),child:Text('Cancelar')),
       ]),
     ));
     if(!mounted)return;
@@ -5006,7 +5041,7 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
     if(action=='names'&&parts!=null)await _editNames(parts[0] as String,parts[1]==''?null:parts[1] as String?);
     if(action=='order'&&parts!=null)_beginGroupOrder(key);
     if(action=='hide'&&parts!=null){
-      final yes=await _consultationDialog<bool>(builder:(ctx)=>AlertDialog(title:const Text('Ocultar grupo'),content:const Text('Podrás recuperarlo desde Gestionar grupos. Los favoritos se conservan.'),actions:[TextButton(autofocus:true,style:_iptvDialogButtonStyle,onPressed:()=>Navigator.pop(ctx,false),child:const Text('Cancelar')),TextButton(style:_iptvDialogButtonStyle,onPressed:()=>Navigator.pop(ctx,true),child:const Text('Ocultar'))]));
+      final yes=await _consultationDialog<bool>(builder:(ctx)=>AlertDialog(title:Text('Ocultar grupo'),content:Text('Podrás recuperarlo desde Gestionar grupos. Los favoritos se conservan.'),actions:[TextButton(autofocus:true,style:_iptvDialogButtonStyle,onPressed:()=>Navigator.pop(ctx,false),child:Text('Cancelar')),TextButton(style:_iptvDialogButtonStyle,onPressed:()=>Navigator.pop(ctx,true),child:Text('Ocultar'))]));
       if(yes==true&&mounted)await _hideFromGuide(parts[0] as String,parts[1] as String,group:true);
     }
   }
@@ -5016,16 +5051,16 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
     if (vertical ? _verticalRows.isEmpty : _visibleIndices.isEmpty) return;
     final c = widget.channels[vertical ? _verticalSelected : _highlightIndex];
     final action = await _consultationDialog<String>(barrierColor: Colors.black26, builder: (ctx) => AlertDialog(
-      backgroundColor: const Color(0xFF1B202A), shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)), title: Text(_name(c), style: const TextStyle(color: Colors.white, fontSize: 18)),
+      backgroundColor: _iptvColors.panel, shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)), title: Text(_name(c), style: TextStyle(color: _iptvColors.text, fontSize: 18)),
       content: SizedBox(width: 300, child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-        TextButton.icon(autofocus: true, style: _iptvDialogButtonStyle, icon: const Icon(Icons.edit, size: 19), label: const Text('Renombrar canal'), onPressed: () => Navigator.pop(ctx, 'rename')),
-        if (!(vertical ? _verticalGroupKey=='Últimos canales' : _recentOnly)) TextButton.icon(style: _iptvDialogButtonStyle, icon: const Icon(Icons.swap_vert, size: 19), label: const Text('Ordenar canales'), onPressed: () => Navigator.pop(ctx, 'move')),
-        TextButton.icon(style: _iptvDialogButtonStyle, icon: const Icon(Icons.image, size: 19), label: const Text('Origen del logotipo'), onPressed: () => Navigator.pop(ctx, 'logo')),
-        TextButton.icon(style: _iptvDialogButtonStyle, icon: const Icon(Icons.calendar_today, size: 19), label: const Text('Asignar EPG'), onPressed: () => Navigator.pop(ctx, 'epg')),
-        TextButton.icon(style: _iptvDialogButtonStyle, icon: const Icon(Icons.star_border, size: 19), label: Text(widget.isFavorite(c) ? 'Quitar de favoritos' : 'Añadir a favoritos'), onPressed: () => Navigator.pop(ctx, 'favorite')),
-        TextButton.icon(style: _iptvDialogButtonStyle, icon: const Icon(Icons.visibility_off, size: 19), label: const Text('Ocultar canal'), onPressed: () => Navigator.pop(ctx, 'hide')),
-        TextButton.icon(style: _iptvDialogButtonStyle, icon: const Icon(Icons.link, size: 19), label: const Text('Gestionar fuentes alternativas'), onPressed: () => Navigator.pop(ctx, 'sources')),
-        if(_canAddToSourceGroup(c))TextButton.icon(style:_iptvDialogButtonStyle,icon:const Icon(Icons.playlist_add,size:19),label:const Text('Añadir a grupo de fuentes alternativas'),onPressed:()=>Navigator.pop(ctx,'addSourceGroup')),
+        TextButton.icon(autofocus: true, style: _iptvDialogButtonStyle, icon: Icon(Icons.edit, size: 19), label: Text('Renombrar canal'), onPressed: () => Navigator.pop(ctx, 'rename')),
+        if (!(vertical ? _verticalGroupKey=='Últimos canales' : _recentOnly)) TextButton.icon(style: _iptvDialogButtonStyle, icon: Icon(Icons.swap_vert, size: 19), label: Text('Ordenar canales'), onPressed: () => Navigator.pop(ctx, 'move')),
+        TextButton.icon(style: _iptvDialogButtonStyle, icon: Icon(Icons.image, size: 19), label: Text('Origen del logotipo'), onPressed: () => Navigator.pop(ctx, 'logo')),
+        TextButton.icon(style: _iptvDialogButtonStyle, icon: Icon(Icons.calendar_today, size: 19), label: Text('Asignar EPG'), onPressed: () => Navigator.pop(ctx, 'epg')),
+        TextButton.icon(style: _iptvDialogButtonStyle, icon: Icon(Icons.star_border, size: 19), label: Text(widget.isFavorite(c) ? 'Quitar de favoritos' : 'Añadir a favoritos'), onPressed: () => Navigator.pop(ctx, 'favorite')),
+        TextButton.icon(style: _iptvDialogButtonStyle, icon: Icon(Icons.visibility_off, size: 19), label: Text('Ocultar canal'), onPressed: () => Navigator.pop(ctx, 'hide')),
+        TextButton.icon(style: _iptvDialogButtonStyle, icon: Icon(Icons.link, size: 19), label: Text('Gestionar fuentes alternativas'), onPressed: () => Navigator.pop(ctx, 'sources')),
+        if(_canAddToSourceGroup(c))TextButton.icon(style:_iptvDialogButtonStyle,icon:Icon(Icons.playlist_add,size:19),label:Text('Añadir a grupo de fuentes alternativas'),onPressed:()=>Navigator.pop(ctx,'addSourceGroup')),
       ])),
     ));
     if (!mounted) return;
@@ -5059,11 +5094,11 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
     final action = await _consultationDialog<String>(builder: (ctx) => AlertDialog(
       title: Text(_name(selected)), actions: [
         TextButton(autofocus: true, onPressed: () => Navigator.pop(ctx, 'favorite'), child: Text(widget.isFavorite(selected) ? 'Quitar de favoritos' : 'Añadir a favoritos')),
-        TextButton(onPressed:()=>Navigator.pop(ctx,'sources'),child:const Text('Gestionar fuentes alternativas')),
-        if(_canAddToSourceGroup(selected))TextButton(onPressed:()=>Navigator.pop(ctx,'addSourceGroup'),child:const Text('Añadir a grupo de fuentes alternativas')),
-        if(_availableSources(_channel).length>1)TextButton(onPressed:()=>Navigator.pop(ctx,'source'),child:const Text('Cambiar fuente')),
-        TextButton(onPressed: () => Navigator.pop(ctx, 'exit'), child: const Text('Salir de IPTV')),
-        TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cerrar')),
+        TextButton(onPressed:()=>Navigator.pop(ctx,'sources'),child:Text('Gestionar fuentes alternativas')),
+        if(_canAddToSourceGroup(selected))TextButton(onPressed:()=>Navigator.pop(ctx,'addSourceGroup'),child:Text('Añadir a grupo de fuentes alternativas')),
+        if(_availableSources(_channel).length>1)TextButton(onPressed:()=>Navigator.pop(ctx,'source'),child:Text('Cambiar fuente')),
+        TextButton(onPressed: () => Navigator.pop(ctx, 'exit'), child: Text('Salir de IPTV')),
+        TextButton(onPressed: () => Navigator.pop(ctx), child: Text('Cerrar')),
       ]));
     if (!mounted) return;
     if(action=='sources')await _manageSources(selected);
@@ -5316,11 +5351,11 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
     _resizeAssociation();
     return Column(crossAxisAlignment:CrossAxisAlignment.stretch,children:[
       Center(child:SizedBox(height:videoHeight,width:videoHeight*16/9,child:Stack(fit:StackFit.expand,children:[
-        if(ready&&p!=null)CustomPaint(painter:const _DiscoverVideoHole(Color(0xFF171C25))),
-        SizedBox(key:_associationVideoKey,child:ready&&p!=null?const SizedBox.expand():const ColoredBox(color:Colors.black,child:Center(child:Icon(Icons.play_arrow,color:Colors.white70)))),
-        if(!ready&&p!=null)const Center(child:Icon(Icons.tv,color:Colors.white70)),
+        if(ready&&p!=null)CustomPaint(painter:const _DiscoverVideoHole(_iptvLegacy(const Color(0xFF171C25),_iptvColors.panel))),
+        SizedBox(key:_associationVideoKey,child:ready&&p!=null?SizedBox.expand():ColoredBox(color:Colors.black,child:Center(child:Icon(Icons.play_arrow,color:_iptvColors.secondary)))),
+        if(!ready&&p!=null)Center(child:Icon(Icons.tv,color:_iptvColors.secondary)),
       ]))),
-      SizedBox(height:18,child:Center(child:Text(ready?(status=='En reproducción'?'Leyendo resolución y FPS…':status.substring('En reproducción · '.length)):status,maxLines:1,overflow:TextOverflow.ellipsis,style:const TextStyle(fontSize:11,color:Color(0xFF90CAF9))))),
+      SizedBox(height:18,child:Center(child:Text(ready?(status=='En reproducción'?'Leyendo resolución y FPS…':status.substring('En reproducción · '.length)):status,maxLines:1,overflow:TextOverflow.ellipsis,style:TextStyle(fontSize:11,color:_iptvColors.focus)))),
     ]);
   });
   Future<void> _finishAssociationPreview() async{
@@ -5406,7 +5441,7 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
   Future<void> _choosePlaybackSource() async {
     final sources=_availableSources(_channel);
     if(sources.length<2)return;
-    final chosen=await _consultationDialog<_Channel>(builder:(ctx)=>AlertDialog(title:Text('Cambiar fuente · ${_name(_channel)}'),content:SizedBox(width:500,height:280,child:ListView.builder(itemCount:sources.length,itemBuilder:(_,i){final c=sources[i];return TextButton(style:_iptvDialogButtonStyle,autofocus:c.favoriteId==_playingSource.favoriteId,onPressed:()=>Navigator.pop(ctx,c),child:Text('${i+1}. ${_name(c)} (${c.sourceName}/${c.group})${c.favoriteId==_playingSource.favoriteId?' (Actual)':''}'));})),actions:[TextButton(onPressed:()=>Navigator.pop(ctx),child:const Text('Cancelar'))]));
+    final chosen=await _consultationDialog<_Channel>(builder:(ctx)=>AlertDialog(title:Text('Cambiar fuente · ${_name(_channel)}'),content:SizedBox(width:500,height:280,child:ListView.builder(itemCount:sources.length,itemBuilder:(_,i){final c=sources[i];return TextButton(style:_iptvDialogButtonStyle,autofocus:c.favoriteId==_playingSource.favoriteId,onPressed:()=>Navigator.pop(ctx,c),child:Text('${i+1}. ${_name(c)} (${c.sourceName}/${c.group})${c.favoriteId==_playingSource.favoriteId?' (Actual)':''}'));})),actions:[TextButton(onPressed:()=>Navigator.pop(ctx),child:Text('Cancelar'))]));
     if(chosen!=null&&mounted&&(chosen.favoriteId!=_playingSource.favoriteId||_failed))await _selectPlaybackSource(chosen,manual:true);
   }
 
@@ -5732,12 +5767,12 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
     final total=b.seconds.floor(),pos=_tsPosition;
     final fraction=total<=0?0.0:(pos/total).clamp(0.0,1.0).toDouble();
     final base=_tsStartedAt??DateTime.now();
-    return IgnorePointer(child:Container(padding:const EdgeInsets.symmetric(horizontal:20,vertical:12),decoration:BoxDecoration(color:const Color(0xDD10151D),borderRadius:BorderRadius.circular(10)),child:Column(mainAxisSize:MainAxisSize.min,children:[
-      Row(mainAxisAlignment:MainAxisAlignment.center,children:[Icon(_tsSeekDelta<0?Icons.fast_rewind:Icons.fast_forward,color:Colors.white,size:22),const SizedBox(width:8),Text(_tsSeekDelta<0?'−30 s':'+30 s',style:const TextStyle(color:Colors.white,fontSize:15))]),
-      const SizedBox(height:8),
-      Row(children:[Text(_clock(base.add(Duration(seconds:pos))),style:const TextStyle(color:Colors.white70,fontSize:13)),const Spacer(),Text(b.ended?'Fin del búfer':'Directo · aprox. −${_tsClock(_tsDelay)}',style:const TextStyle(color:Colors.white70,fontSize:13))]),
-      const SizedBox(height:6),
-      ClipRRect(borderRadius:BorderRadius.circular(4),child:LinearProgressIndicator(value:fraction,minHeight:5,color:const Color(0xFF90CAF9),backgroundColor:Colors.white24)),
+    return IgnorePointer(child:Container(padding:const EdgeInsets.symmetric(horizontal:20,vertical:12),decoration:BoxDecoration(color:_iptvColors.background.withAlpha(0xDD),borderRadius:BorderRadius.circular(10)),child:Column(mainAxisSize:MainAxisSize.min,children:[
+      Row(mainAxisAlignment:MainAxisAlignment.center,children:[Icon(_tsSeekDelta<0?Icons.fast_rewind:Icons.fast_forward,color:_iptvColors.text,size:22),SizedBox(width:8),Text(_tsSeekDelta<0?'−30 s':'+30 s',style:TextStyle(color:_iptvColors.text,fontSize:15))]),
+      SizedBox(height:8),
+      Row(children:[Text(_clock(base.add(Duration(seconds:pos))),style:TextStyle(color:_iptvColors.secondary,fontSize:13)),const Spacer(),Text(b.ended?'Fin del búfer':'Directo · aprox. −${_tsClock(_tsDelay)}',style:TextStyle(color:_iptvColors.secondary,fontSize:13))]),
+      SizedBox(height:6),
+      ClipRRect(borderRadius:BorderRadius.circular(4),child:LinearProgressIndicator(value:fraction,minHeight:5,color:_iptvColors.accent,backgroundColor:Colors.white24)),
     ])));
   }
   Future<void> _tsLive() async {
@@ -5770,36 +5805,36 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
     final current=(_guide[widget.epgId(_channel)]??const <_Programme>[]).where((p)=>!viewing.isBefore(p.start)&&viewing.isBefore(p.stop)).firstOrNull;
     final poster=current?.poster??'',logo=_logo(_channel);
     final source=_playingSource;
-    Widget button(int id,IconData icon,String name)=>Semantics(button:true,label:name,child:GestureDetector(onTap:(){setState(()=>_tsFocus=id);unawaited(_tsAction(id));},child:Container(width:52,height:32,margin:const EdgeInsets.symmetric(horizontal:4),decoration:BoxDecoration(color:_tsFocus==id?const Color(0xFF90CAF9):const Color(0xFF242A36),borderRadius:BorderRadius.circular(8)),child:Center(child:Icon(icon,size:22,color:_tsFocus==id?Colors.black:Colors.white)))));
-    return Container(padding:const EdgeInsets.all(16),decoration:BoxDecoration(color:const Color(0xFF10151D).withAlpha((_bannerOpacity*255/100).round()),borderRadius:BorderRadius.circular(14)),child:Column(mainAxisSize:MainAxisSize.min,crossAxisAlignment:CrossAxisAlignment.start,children:[
+    Widget button(int id,IconData icon,String name)=>Semantics(button:true,label:name,child:GestureDetector(onTap:(){setState(()=>_tsFocus=id);unawaited(_tsAction(id));},child:Container(width:52,height:32,margin:const EdgeInsets.symmetric(horizontal:4),decoration:BoxDecoration(color:_tsFocus==id?_iptvColors.focus:_iptvColors.button,borderRadius:BorderRadius.circular(8)),child:Center(child:Icon(icon,size:22,color:_tsFocus==id? _iptvColors.focusedText :_iptvColors.text)))));
+    return Container(padding:const EdgeInsets.all(16),decoration:BoxDecoration(color:_iptvColors.background.withAlpha((_bannerOpacity*255/100).round()),borderRadius:BorderRadius.circular(14)),child:Column(mainAxisSize:MainAxisSize.min,crossAxisAlignment:CrossAxisAlignment.start,children:[
       Row(crossAxisAlignment:CrossAxisAlignment.start,children:[
         if(_showBannerPoster&&poster.startsWith('http'))...[
-          ClipRRect(borderRadius:BorderRadius.circular(7),child:Image.network(poster,width:96,height:144,cacheHeight:288,fit:BoxFit.contain,errorBuilder:(_,__,___)=>const SizedBox.shrink())),const SizedBox(width:16)],
+          ClipRRect(borderRadius:BorderRadius.circular(7),child:Image.network(poster,width:96,height:144,cacheHeight:288,fit:BoxFit.contain,errorBuilder:(_,__,___)=>SizedBox.shrink())),SizedBox(width:16)],
         Expanded(child:Column(mainAxisSize:MainAxisSize.min,crossAxisAlignment:CrossAxisAlignment.start,children:[
-          Row(children:[const Expanded(child:Text('Información del programa',style:TextStyle(color:Color(0xFF90CAF9),fontSize:13))),Text(current==null?_clock(viewing):'${_clock(current.start)} – ${_clock(current.stop)}',style:const TextStyle(color:Colors.white70,fontSize:13))]),
-          const SizedBox(height:5),
-          EpgColorText(current?.title??_name(_channel),maxLines:2,overflow:TextOverflow.ellipsis,style:const TextStyle(color:Colors.white,fontSize:19,fontWeight:FontWeight.bold)),
-          const SizedBox(height:5),
-          Text('Timeshift · ${b.ended?'Búfer cerrado':_tsPaused?'En pausa':'En diferido'}',style:const TextStyle(color:Color(0xFF90CAF9),fontSize:14)),
-          Row(children:[Expanded(flex:3,child:EpgColorText(current?.subtitle??'',maxLines:2,overflow:TextOverflow.ellipsis,style:const TextStyle(color:Colors.white70,fontSize:13))),const SizedBox(width:12),Flexible(flex:2,child:Align(alignment:Alignment.centerRight,child:Text('Fuente: ${source.sourceName} / ${source.group}',maxLines:1,overflow:TextOverflow.ellipsis,style:const TextStyle(color:Colors.white70,fontSize:12))))]),
-          if(current!=null&&current.displayDescription.isNotEmpty)...[const SizedBox(height:8),EpgColorText(current.displayDescription,maxLines:4,overflow:TextOverflow.ellipsis,style:const TextStyle(color:Colors.white,fontSize:14))],
+          Row(children:[Expanded(child:Text('Información del programa',style:TextStyle(color:_iptvColors.focus,fontSize:13))),Text(current==null?_clock(viewing):'${_clock(current.start)} – ${_clock(current.stop)}',style:TextStyle(color:_iptvColors.secondary,fontSize:13))]),
+          SizedBox(height:5),
+          EpgColorText(current?.title??_name(_channel),maxLines:2,overflow:TextOverflow.ellipsis,style:TextStyle(color:_iptvColors.text,fontSize:19,fontWeight:FontWeight.bold)),
+          SizedBox(height:5),
+          Text('Timeshift · ${b.ended?'Búfer cerrado':_tsPaused?'En pausa':'En diferido'}',style:TextStyle(color:_iptvColors.focus,fontSize:14)),
+          Row(children:[Expanded(flex:3,child:EpgColorText(current?.subtitle??'',maxLines:2,overflow:TextOverflow.ellipsis,style:TextStyle(color:_iptvColors.secondary,fontSize:13))),SizedBox(width:12),Flexible(flex:2,child:Align(alignment:Alignment.centerRight,child:Text('Fuente: ${source.sourceName} / ${source.group}',maxLines:1,overflow:TextOverflow.ellipsis,style:TextStyle(color:_iptvColors.secondary,fontSize:12))))]),
+          if(current!=null&&current.displayDescription.isNotEmpty)...[SizedBox(height:8),EpgColorText(current.displayDescription,maxLines:4,overflow:TextOverflow.ellipsis,style:TextStyle(color:_iptvColors.text,fontSize:14))],
         ])),
       ]),
-      const SizedBox(height:12),
+      SizedBox(height:12),
       Row(crossAxisAlignment:CrossAxisAlignment.center,children:[
-        SizedBox(width:96,height:64,child:logo.isEmpty?const Icon(Icons.tv,color:Colors.white,size:36):Image.network(logo,cacheWidth:240,fit:BoxFit.contain,errorBuilder:(_,__,___)=>const Icon(Icons.tv,color:Colors.white,size:36))),
-        const SizedBox(width:16),
+        SizedBox(width:96,height:64,child:logo.isEmpty?Icon(Icons.tv,color:_iptvColors.text,size:36):Image.network(logo,cacheWidth:240,fit:BoxFit.contain,errorBuilder:(_,__,___)=>Icon(Icons.tv,color:_iptvColors.text,size:36))),
+        SizedBox(width:16),
         Expanded(child:Column(mainAxisSize:MainAxisSize.min,children:[
-          Row(children:[Text(_clock(viewing),style:const TextStyle(color:Colors.white70,fontSize:14)),Expanded(child:Row(mainAxisAlignment:MainAxisAlignment.center,children:[Flexible(child:Text(_name(_channel),maxLines:1,overflow:TextOverflow.ellipsis,style:const TextStyle(color:Colors.white,fontSize:21,fontWeight:FontWeight.bold))),if(_showBannerTechnical&&_compactTechnical.isNotEmpty)...[const SizedBox(width:12),Flexible(child:Text(_compactTechnical,maxLines:1,overflow:TextOverflow.ellipsis,style:const TextStyle(color:Colors.white70,fontSize:13)))]])),Text(b.ended?_clock(edge):'● ${_clock(edge)}',style:TextStyle(color:b.ended?Colors.white70:Colors.redAccent,fontSize:14))]),
-          const SizedBox(height:8),
-          ClipRRect(borderRadius:BorderRadius.circular(4),child:LinearProgressIndicator(value:fraction,minHeight:6,color:const Color(0xFF90CAF9),backgroundColor:Colors.white24)),
-          const SizedBox(height:5),
-          Row(children:[Text('Aprox. −${_tsClock(offset)} del directo',style:const TextStyle(color:Colors.white70,fontSize:12)),const Spacer(),Text('Búfer: ${(b.bytes/1048576).toStringAsFixed(0)} / 512 MB',style:const TextStyle(color:Colors.white70,fontSize:12))]),
+          Row(children:[Text(_clock(viewing),style:TextStyle(color:_iptvColors.secondary,fontSize:14)),Expanded(child:Row(mainAxisAlignment:MainAxisAlignment.center,children:[Flexible(child:Text(_name(_channel),maxLines:1,overflow:TextOverflow.ellipsis,style:TextStyle(color:_iptvColors.text,fontSize:21,fontWeight:FontWeight.bold))),if(_showBannerTechnical&&_compactTechnical.isNotEmpty)...[SizedBox(width:12),Flexible(child:Text(_compactTechnical,maxLines:1,overflow:TextOverflow.ellipsis,style:TextStyle(color:_iptvColors.secondary,fontSize:13)))]])),Text(b.ended?_clock(edge):'● ${_clock(edge)}',style:TextStyle(color:b.ended?_iptvColors.secondary:Colors.redAccent,fontSize:14))]),
+          SizedBox(height:8),
+          ClipRRect(borderRadius:BorderRadius.circular(4),child:LinearProgressIndicator(value:fraction,minHeight:6,color:_iptvColors.accent,backgroundColor:Colors.white24)),
+          SizedBox(height:5),
+          Row(children:[Text('Aprox. −${_tsClock(offset)} del directo',style:TextStyle(color:_iptvColors.secondary,fontSize:12)),const Spacer(),Text('Búfer: ${(b.bytes/1048576).toStringAsFixed(0)} / 512 MB',style:TextStyle(color:_iptvColors.secondary,fontSize:12))]),
         ])),
       ]),
-      if(b.reason.isNotEmpty)Text(b.reason,style:const TextStyle(color:Colors.amber,fontSize:12)),
-      if(_tsMessage.isNotEmpty)Text(_tsMessage,style:const TextStyle(color:Colors.amber,fontSize:12)),
-      const SizedBox(height:12),
+      if(b.reason.isNotEmpty)Text(b.reason,style:TextStyle(color:Colors.amber,fontSize:12)),
+      if(_tsMessage.isNotEmpty)Text(_tsMessage,style:TextStyle(color:Colors.amber,fontSize:12)),
+      SizedBox(height:12),
       Row(mainAxisAlignment:MainAxisAlignment.center,children:[button(0,Icons.fast_rewind,'−30 s'),button(1,_tsPaused?Icons.play_arrow:Icons.pause,_tsPaused?'Reproducir':'Pausa'),button(2,Icons.fast_forward,'+30 s'),button(3,Icons.live_tv,'Directo')]),
     ]));
   }
@@ -6210,8 +6245,8 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
     final selected = _verticalProgramme;
     final now = DateTime.now();
     final focusedChannel = widget.channels[_verticalSelected];
-    const blue = Color(0xFF90CAF9), surface = Color(0xFF242A36), header = Color(0xFF303847);
-    const muted = Colors.white70;
+    final blue = _iptvColors.focus, surface = _iptvColors.button, header = _iptvLegacy(const Color(0xFF303847),_iptvColors.panel);
+    final muted = _iptvColors.secondary;
     final key = _verticalGroupKey ?? _groupKey(_channel.source,_channel.group);
     final parts = _groupParts(key);
     final groupLabel = key == 'Favoritos' ? 'Todas las listas • Favoritos' : key == 'Todos' ? 'Todas las listas • Todos los canales' : parts == null ? _groupLabel(key) : '${_sourceLabels[parts[0]] ?? 'Lista IPTV'} • ${parts[1] == null || parts[1] == '' ? 'Todos' : parts[1]}';
@@ -6242,9 +6277,9 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
     return Padding(padding:const EdgeInsets.fromLTRB(20,8,20,10),child:Column(children:[
       SizedBox(height:28,child:Row(children:[
         Expanded(child:Text(_editingGroupOrder?'Ordenando grupos · $_groupOrderHint':_editingChannelOrder?'Ordenando canales · $_channelOrderHint':'Plezy Vision  |  IPTV · Guía de programación',maxLines:1,overflow:TextOverflow.ellipsis,style:TextStyle(color:(_editingChannelOrder||_editingGroupOrder)?blue:muted,fontSize:15,fontWeight:FontWeight.w600))),
-        Text('${days[date.weekday-1]}, ${date.day} ${months[date.month-1]} ${_clock(now)}',style:const TextStyle(color:blue,fontSize:15,fontWeight:FontWeight.bold)),
+        Text('${days[date.weekday-1]}, ${date.day} ${months[date.month-1]} ${_clock(now)}',style:TextStyle(color:blue,fontSize:15,fontWeight:FontWeight.bold)),
       ])),
-      const SizedBox(height:8),
+      SizedBox(height:8),
       Expanded(child:LayoutBuilder(builder:(_,constraints) {
         final rightWidth = video.width;
         final leftWidth = (constraints.maxWidth * .28).clamp(1.0,10000.0).toDouble();
@@ -6258,114 +6293,114 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
         final groupKeys = _verticalGroups;
         _verticalGroupExtent = ((constraints.maxHeight-headerHeight-8)/12).clamp(30.0,55.0).toDouble();
         final groupPanel = SizedBox(width:groupWidth,child:panel(Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
-          Container(height:headerHeight,color:header,padding:const EdgeInsets.symmetric(horizontal:10),alignment:Alignment.centerLeft,child:const Text('Grupos',style:TextStyle(color:Colors.white,fontSize:16,fontWeight:FontWeight.bold))),
-          const SizedBox(height:4),Expanded(child:ListView.builder(padding:const EdgeInsets.symmetric(horizontal:5),controller:_verticalGroupsScroll,itemExtent:_verticalGroupExtent,itemCount:groupKeys.length,cacheExtent:_verticalGroupExtent*2,addAutomaticKeepAlives:false,itemBuilder:(_,i){
-            final g=groupKeys[i], p=_groupParts(g); final isHeader=p!=null&&p[1]==null; final focused=_verticalColumn==-1&&g==_verticalGroupFocus; final fg=focused?const Color(0xFF10151D):Colors.white;
-            return Container(margin:const EdgeInsets.only(bottom:2),padding:EdgeInsets.only(left:p!=null&&!isHeader?20:8,right:8),decoration:BoxDecoration(color:focused?(_editingGroupOrder?blue:const Color(0xFFE3EEFF)):g==key?const Color(0xFF39485B):Colors.transparent,borderRadius:BorderRadius.circular(6)),child:Row(children:[
+          Container(height:headerHeight,color:header,padding:const EdgeInsets.symmetric(horizontal:10),alignment:Alignment.centerLeft,child:Text('Grupos',style:TextStyle(color:_iptvColors.text,fontSize:16,fontWeight:FontWeight.bold))),
+          SizedBox(height:4),Expanded(child:ListView.builder(padding:const EdgeInsets.symmetric(horizontal:5),controller:_verticalGroupsScroll,itemExtent:_verticalGroupExtent,itemCount:groupKeys.length,cacheExtent:_verticalGroupExtent*2,addAutomaticKeepAlives:false,itemBuilder:(_,i){
+            final g=groupKeys[i], p=_groupParts(g); final isHeader=p!=null&&p[1]==null; final focused=_verticalColumn==-1&&g==_verticalGroupFocus; final fg=focused? _iptvLegacy(_iptvColors.background,_iptvColors.focusedText) :_iptvColors.text;
+            return Container(margin:const EdgeInsets.only(bottom:2),padding:EdgeInsets.only(left:p!=null&&!isHeader?20:8,right:8),decoration:BoxDecoration(color:focused?(_editingGroupOrder?blue:_iptvLegacy(const Color(0xFFE3EEFF),_iptvColors.focus)):g==key?_iptvLegacy(const Color(0xFF39485B),_iptvColors.button):Colors.transparent,borderRadius:BorderRadius.circular(6)),child:Row(children:[
               if(isHeader) Icon(_expandedSources.contains(p![0])?Icons.expand_more:Icons.chevron_right,color:fg,size:17) else if(g=='Favoritos') Icon(Icons.star_border,color:fg,size:16) else if(g=='Todos') Icon(Icons.list,color:fg,size:16),
-              const SizedBox(width:6),Expanded(child:Text(_groupLabel(g),maxLines:1,overflow:TextOverflow.ellipsis,style:TextStyle(color:fg,fontSize:14,fontWeight:isHeader?FontWeight.bold:FontWeight.normal))),
+              SizedBox(width:6),Expanded(child:Text(_groupLabel(g),maxLines:1,overflow:TextOverflow.ellipsis,style:TextStyle(color:fg,fontSize:14,fontWeight:isHeader?FontWeight.bold:FontWeight.normal))),
               if(_editingGroupOrder&&focused&&_groupOrderPicked)Icon(Icons.swap_vert,color:fg,size:20),
             ]));
-          })),const SizedBox(height:4),
+          })),SizedBox(height:4),
         ])));
         final menuPanel = SizedBox(width:menuWidth,child:panel(Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
-          Container(height:headerHeight,color:header,padding:const EdgeInsets.symmetric(horizontal:10),alignment:Alignment.centerLeft,child:const Text('IPTV',style:TextStyle(color:Colors.white,fontSize:16,fontWeight:FontWeight.bold))),
-          const SizedBox(height:4),
+          Container(height:headerHeight,color:header,padding:const EdgeInsets.symmetric(horizontal:10),alignment:Alignment.centerLeft,child:Text('IPTV',style:TextStyle(color:_iptvColors.text,fontSize:16,fontWeight:FontWeight.bold))),
+          SizedBox(height:4),
           Expanded(child:ListView.builder(padding:const EdgeInsets.symmetric(horizontal:5),itemExtent:_verticalGroupExtent,itemCount:_visibleMenuIndices.length,itemBuilder:(_,row){
             final i=_visibleMenuIndices[row];
-            final focused=_verticalColumn==-2&&i==_menuIndex,fg=focused?const Color(0xFF10151D):Colors.white;
-            return Container(margin:const EdgeInsets.only(bottom:2),padding:const EdgeInsets.symmetric(horizontal:8),decoration:BoxDecoration(color:focused?const Color(0xFFE3EEFF):Colors.transparent,borderRadius:BorderRadius.circular(6)),child:Row(children:[Icon(_menuIcons[i],color:fg,size:18),const SizedBox(width:8),Expanded(child:Text(_menuLabels[i],maxLines:2,overflow:TextOverflow.ellipsis,style:TextStyle(color:fg,fontSize:14))),if(i==7&&_visionRecorder.recordingCount>0)Text('● ${_visionRecorder.recordingCount}',style:const TextStyle(color:Colors.redAccent,fontSize:12))]));
+            final focused=_verticalColumn==-2&&i==_menuIndex,fg=focused? _iptvLegacy(_iptvColors.background,_iptvColors.focusedText) :_iptvColors.text;
+            return Container(margin:const EdgeInsets.only(bottom:2),padding:const EdgeInsets.symmetric(horizontal:8),decoration:BoxDecoration(color:focused?_iptvLegacy(const Color(0xFFE3EEFF),_iptvColors.focus):Colors.transparent,borderRadius:BorderRadius.circular(6)),child:Row(children:[Icon(_menuIcons[i],color:fg,size:18),SizedBox(width:8),Expanded(child:Text(_menuLabels[i],maxLines:2,overflow:TextOverflow.ellipsis,style:TextStyle(color:fg,fontSize:14))),if(i==7&&_visionRecorder.recordingCount>0)Text('● ${_visionRecorder.recordingCount}',style:TextStyle(color:Colors.redAccent,fontSize:12))]));
           })),
-          if(_menuStatus.isNotEmpty) Padding(padding:const EdgeInsets.all(8),child:Text(_menuStatus,style:const TextStyle(color:muted,fontSize:11))),
+          if(_menuStatus.isNotEmpty) Padding(padding:const EdgeInsets.all(8),child:Text(_menuStatus,style:TextStyle(color:muted,fontSize:11))),
         ])));
         return Row(crossAxisAlignment:CrossAxisAlignment.start,children:[
           SizedBox(width:movableWidth,height:constraints.maxHeight,child:ClipRect(child:Stack(children:[
             AnimatedPositioned(duration:const Duration(milliseconds:180),curve:Curves.easeOutCubic,left:_verticalColumn==-2?0:_verticalColumn==-1?-(menuWidth+10):-(menuWidth+10+groupWidth+10),top:0,bottom:0,width:menuWidth+10+groupWidth+10+movableWidth,child:Row(children:[
-          menuPanel,const SizedBox(width:10),groupPanel,const SizedBox(width:10),
+          menuPanel,SizedBox(width:10),groupPanel,SizedBox(width:10),
           SizedBox(width:leftWidth,child:panel(Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
-            Container(height:headerHeight,color:header,padding:const EdgeInsets.symmetric(horizontal:10),alignment:Alignment.centerLeft,child:Text(groupLabel,maxLines:2,overflow:TextOverflow.ellipsis,style:const TextStyle(color:Colors.white,fontSize:15,fontWeight:FontWeight.bold))),
-            const SizedBox(height:4),
-            Expanded(child:_preparingCatalog ? const Center(child:Text('Preparando guía…',style:TextStyle(color:muted))) :
-              rows.isEmpty ? const Center(child:Text('Sin canales',style:TextStyle(color:muted))) : ListView.builder(padding:const EdgeInsets.symmetric(horizontal:5),controller:_verticalChannelsScroll,itemExtent:_verticalChannelExtent,itemCount:rows.length,cacheExtent:_verticalChannelExtent*2,addAutomaticKeepAlives:false,itemBuilder:(_,i) {
+            Container(height:headerHeight,color:header,padding:const EdgeInsets.symmetric(horizontal:10),alignment:Alignment.centerLeft,child:Text(groupLabel,maxLines:2,overflow:TextOverflow.ellipsis,style:TextStyle(color:_iptvColors.text,fontSize:15,fontWeight:FontWeight.bold))),
+            SizedBox(height:4),
+            Expanded(child:_preparingCatalog ? Center(child:Text('Preparando guía…',style:TextStyle(color:muted))) :
+              rows.isEmpty ? Center(child:Text('Sin canales',style:TextStyle(color:muted))) : ListView.builder(padding:const EdgeInsets.symmetric(horizontal:5),controller:_verticalChannelsScroll,itemExtent:_verticalChannelExtent,itemCount:rows.length,cacheExtent:_verticalChannelExtent*2,addAutomaticKeepAlives:false,itemBuilder:(_,i) {
                 final index = rows[i], c = widget.channels[index];
                 final chosen = index == _verticalSelected, focused = chosen && _verticalColumn == 0;
-                final fg = focused ? const Color(0xFF10151D) : Colors.white;
+                final fg = focused ? _iptvLegacy(_iptvColors.background,_iptvColors.focusedText) : _iptvColors.text;
                 final live = currentFor(c);
                 final h = _verticalChannelExtent;
                 return Container(key:ValueKey(c.favoriteId),margin:const EdgeInsets.only(bottom:2),padding:const EdgeInsets.symmetric(horizontal:7),
-                  decoration:BoxDecoration(color:focused?(_editingChannelOrder?blue:const Color(0xFFE3EEFF)):chosen?const Color(0xFF39485B):Colors.transparent,borderRadius:BorderRadius.circular(7)),
+                  decoration:BoxDecoration(color:focused?(_editingChannelOrder?blue:_iptvLegacy(const Color(0xFFE3EEFF),_iptvColors.focus)):chosen?_iptvLegacy(const Color(0xFF39485B),_iptvColors.button):Colors.transparent,borderRadius:BorderRadius.circular(7)),
                   child:Row(children:[
                     logoFor(c,(h*.82).clamp(24.0,54.0).toDouble(),(h*.64).clamp(20.0,42.0).toDouble(),fg),
-                    const SizedBox(width:7),Expanded(child:Column(mainAxisAlignment:MainAxisAlignment.center,crossAxisAlignment:CrossAxisAlignment.start,children:[
+                    SizedBox(width:7),Expanded(child:Column(mainAxisAlignment:MainAxisAlignment.center,crossAxisAlignment:CrossAxisAlignment.start,children:[
                       _IptvMarquee(text:'${i+1}  ${_name(c)}',active:focused,style:TextStyle(color:fg,fontSize:14,fontWeight:FontWeight.w600)),
                       if (live != null) ...[
-                        EpgColorText(live.title,maxLines:1,overflow:TextOverflow.ellipsis,style:TextStyle(color:focused?const Color(0xFF34485E):blue,fontSize:12)),
-                        const SizedBox(height:3),
-                        LinearProgressIndicator(value:progress(live),minHeight:2,color:focused?const Color(0xFF307BD6):blue,backgroundColor:focused?Colors.black26:Colors.white24),
+                        EpgColorText(live.title,maxLines:1,overflow:TextOverflow.ellipsis,style:TextStyle(color:focused?_iptvLegacy(const Color(0xFF34485E),_iptvColors.focusedText):blue,fontSize:12)),
+                        SizedBox(height:3),
+                        LinearProgressIndicator(value:progress(live),minHeight:2,color:focused?_iptvLegacy(const Color(0xFF307BD6),_iptvColors.accent):blue,backgroundColor:focused?Colors.black26:Colors.white24),
                       ],
                     ])),
                     if(_editingChannelOrder&&focused&&_channelOrderPicked)Icon(Icons.swap_vert,color:fg,size:20),
-                    if(_associatedIds(c.favoriteId).length>1)const Icon(Icons.link,color:Color(0xFF90CAF9),size:15),
-                    if (widget.isFavorite(c)) const Padding(padding:EdgeInsets.only(left:3),child:Icon(Icons.star,color:Colors.amber,size:12)),
+                    if(_associatedIds(c.favoriteId).length>1)Icon(Icons.link,color:_iptvColors.focus,size:15),
+                    if (widget.isFavorite(c)) Padding(padding:EdgeInsets.only(left:3),child:Icon(Icons.star,color:Colors.amber,size:12)),
                     if (index == _channelIndex) Icon(Icons.play_arrow,color:fg,size:15),
                   ]));
               })),
-            const SizedBox(height:4),
+            SizedBox(height:4),
           ]))),
-          const SizedBox(width:10),
+          SizedBox(width:10),
           SizedBox(width:programmeWidth,child:panel(Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
             Container(height:headerHeight,color:header,padding:const EdgeInsets.symmetric(horizontal:9),child:Row(children:[
-              logoFor(focusedChannel,headerHeight*.85,headerHeight*.75,Colors.white),
-              const SizedBox(width:8),Expanded(child:Column(mainAxisAlignment:MainAxisAlignment.center,crossAxisAlignment:CrossAxisAlignment.start,children:[
-                Text(_name(focusedChannel),maxLines:1,overflow:TextOverflow.ellipsis,style:const TextStyle(color:Colors.white,fontSize:16,fontWeight:FontWeight.bold)),
-                Text([focusedChannel.sourceName,focusedChannel.group].where((v)=>v.isNotEmpty).join(' • '),maxLines:1,overflow:TextOverflow.ellipsis,style:const TextStyle(color:muted,fontSize:12)),
+              logoFor(focusedChannel,headerHeight*.85,headerHeight*.75,_iptvColors.text),
+              SizedBox(width:8),Expanded(child:Column(mainAxisAlignment:MainAxisAlignment.center,crossAxisAlignment:CrossAxisAlignment.start,children:[
+                Text(_name(focusedChannel),maxLines:1,overflow:TextOverflow.ellipsis,style:TextStyle(color:_iptvColors.text,fontSize:16,fontWeight:FontWeight.bold)),
+                Text([focusedChannel.sourceName,focusedChannel.group].where((v)=>v.isNotEmpty).join(' • '),maxLines:1,overflow:TextOverflow.ellipsis,style:TextStyle(color:muted,fontSize:12)),
               ])),
             ])),
-            const SizedBox(height:4),
-            Expanded(child:programmes.isEmpty?const Center(child:Text('Sin programación',style:TextStyle(color:muted))):
+            SizedBox(height:4),
+            Expanded(child:programmes.isEmpty?Center(child:Text('Sin programación',style:TextStyle(color:muted))):
               ListView.builder(padding:const EdgeInsets.symmetric(horizontal:5),controller:_verticalProgrammesScroll,itemExtent:_verticalProgrammeExtent,itemCount:programmeRows.length,cacheExtent:_verticalProgrammeExtent*2,addAutomaticKeepAlives:false,itemBuilder:(_,row) {
                 final i = programmeRows[row];
-                if (i == null) { final next = programmeRows[row+1]!; return Padding(padding:const EdgeInsets.symmetric(horizontal:7),child:Align(alignment:Alignment.centerLeft,child:Text(dayLabel(programmes[next].start),maxLines:1,overflow:TextOverflow.ellipsis,style:const TextStyle(color:blue,fontSize:14,fontWeight:FontWeight.bold)))); }
+                if (i == null) { final next = programmeRows[row+1]!; return Padding(padding:const EdgeInsets.symmetric(horizontal:7),child:Align(alignment:Alignment.centerLeft,child:Text(dayLabel(programmes[next].start),maxLines:1,overflow:TextOverflow.ellipsis,style:TextStyle(color:blue,fontSize:14,fontWeight:FontWeight.bold)))); }
                 final p = programmes[i], chosen = i == _verticalProgrammeIndex, focused = chosen && _verticalColumn == 1;
                 final live = !now.isBefore(p.start) && now.isBefore(p.stop);
-                final fg = focused?const Color(0xFF10151D):live?blue:Colors.white;
+                final fg = focused? _iptvLegacy(_iptvColors.background,_iptvColors.focusedText) :live?blue:_iptvColors.text;
                 return Container(margin:const EdgeInsets.only(bottom:2),padding:const EdgeInsets.symmetric(horizontal:7),
-                  decoration:BoxDecoration(color:focused?const Color(0xFFE3EEFF):chosen?const Color(0xFF39485B):Colors.transparent,borderRadius:BorderRadius.circular(6)),
+                  decoration:BoxDecoration(color:focused?_iptvLegacy(const Color(0xFFE3EEFF),_iptvColors.focus):chosen?_iptvLegacy(const Color(0xFF39485B),_iptvColors.button):Colors.transparent,borderRadius:BorderRadius.circular(6)),
                   child:Row(children:[
                     SizedBox(width:50,child:Text(_clock(p.start),style:TextStyle(color:fg,fontSize:13))),
                     Expanded(child:EpgColorText(p.title,maxLines:1,overflow:TextOverflow.ellipsis,style:TextStyle(color:fg,fontSize:14,fontWeight:focused?FontWeight.w600:FontWeight.normal))),
                     _recordingMark(widget.channels[_verticalSelected],p),
-                    if(_reminders.containsKey(_reminderId(widget.channels[_verticalSelected],p)))const Icon(Icons.notifications,color:Colors.amber,size:14),
+                    if(_reminders.containsKey(_reminderId(widget.channels[_verticalSelected],p)))Icon(Icons.notifications,color:Colors.amber,size:14),
                     if (live) Icon(Icons.play_arrow,color:fg,size:13),
                   ]));
               })),
-            const SizedBox(height:4),
+            SizedBox(height:4),
           ]))),
           ])),
           if (_settingsOpen) Positioned.fill(child:_iptvSettingsPanel()),
           ]))),
-          const SizedBox(width:12),
+          SizedBox(width:12),
           SizedBox(width:rightWidth,child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
-            if (_showGuidePreview) SizedBox(height:video.height) else if (selected!=null && selected.poster.startsWith('http')) SizedBox(height:(constraints.maxHeight*.48).clamp(1.0,constraints.maxHeight).toDouble(),width:rightWidth,child:Padding(padding:const EdgeInsets.all(3),child:ClipRRect(borderRadius:BorderRadius.circular(9),child:Image.network(selected.poster,cacheHeight:512,fit:BoxFit.contain,errorBuilder:(_,__,___)=>const SizedBox.shrink())))),
-            const SizedBox(height:10),
-            Expanded(child:DecoratedBox(decoration:BoxDecoration(color:surface,borderRadius:BorderRadius.circular(9),border:Border.all(color:_verticalColumn==2?blue:Colors.transparent,width:2)),child:Padding(padding:const EdgeInsets.all(10),child:selected==null?const Center(child:Text('Sin programación',style:TextStyle(color:muted))):Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
-              EpgColorText(selected.title,maxLines:2,overflow:TextOverflow.ellipsis,style:const TextStyle(color:Colors.white,fontSize:17,fontWeight:FontWeight.bold)),
-              const SizedBox(height:5),
+            if (_showGuidePreview) SizedBox(height:video.height) else if (selected!=null && selected.poster.startsWith('http')) SizedBox(height:(constraints.maxHeight*.48).clamp(1.0,constraints.maxHeight).toDouble(),width:rightWidth,child:Padding(padding:const EdgeInsets.all(3),child:ClipRRect(borderRadius:BorderRadius.circular(9),child:Image.network(selected.poster,cacheHeight:512,fit:BoxFit.contain,errorBuilder:(_,__,___)=>SizedBox.shrink())))),
+            SizedBox(height:10),
+            Expanded(child:DecoratedBox(decoration:BoxDecoration(color:surface,borderRadius:BorderRadius.circular(9),border:Border.all(color:_verticalColumn==2?blue:Colors.transparent,width:2)),child:Padding(padding:const EdgeInsets.all(10),child:selected==null?Center(child:Text('Sin programación',style:TextStyle(color:muted))):Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
+              EpgColorText(selected.title,maxLines:2,overflow:TextOverflow.ellipsis,style:TextStyle(color:_iptvColors.text,fontSize:17,fontWeight:FontWeight.bold)),
+              SizedBox(height:5),
               Row(children:[
-                Text('${_clock(selected.start)} – ${_clock(selected.stop)}',style:const TextStyle(color:muted,fontSize:12)),
+                Text('${_clock(selected.start)} – ${_clock(selected.stop)}',style:TextStyle(color:muted,fontSize:12)),
                 if (!now.isBefore(selected.start)&&now.isBefore(selected.stop)) ...[
-                  const SizedBox(width:7),Expanded(child:LinearProgressIndicator(value:progress(selected),minHeight:3,color:blue,backgroundColor:Colors.white24)),
-                  const SizedBox(width:7),Text('${selected.stop.difference(now).inMinutes} min',style:const TextStyle(color:muted,fontSize:12)),
+                  SizedBox(width:7),Expanded(child:LinearProgressIndicator(value:progress(selected),minHeight:3,color:blue,backgroundColor:Colors.white24)),
+                  SizedBox(width:7),Text('${selected.stop.difference(now).inMinutes} min',style:TextStyle(color:muted,fontSize:12)),
                 ],
               ]),
-              if (selected.subtitle.isNotEmpty) Padding(padding: const EdgeInsets.only(top: 4), child: EpgColorText(selected.subtitle, maxLines: 2, overflow: TextOverflow.ellipsis, style: const TextStyle(color: Colors.white70, fontSize: 12))),
-              const SizedBox(height:8),
+              if (selected.subtitle.isNotEmpty) Padding(padding: const EdgeInsets.only(top: 4), child: EpgColorText(selected.subtitle, maxLines: 2, overflow: TextOverflow.ellipsis, style: TextStyle(color: _iptvColors.secondary, fontSize: 12))),
+              SizedBox(height:8),
               Expanded(child:LayoutBuilder(builder:(_,c) => Row(crossAxisAlignment:CrossAxisAlignment.start,children:[
                 if (_showGuidePreview && selected.poster.startsWith('http') && c.maxWidth>=170 && c.maxHeight>=65 && !_fastScroll) ...[
-                  SizedBox(width:(c.maxWidth*.29).clamp(40.0,112.0).toDouble(),height:c.maxHeight,child:ClipRRect(borderRadius:BorderRadius.circular(6),child:Image.network(selected.poster,cacheHeight:256,fit:BoxFit.contain,alignment:Alignment.topCenter,errorBuilder:(_,__,___)=>const SizedBox.shrink()))),
-                  const SizedBox(width:9),
+                  SizedBox(width:(c.maxWidth*.29).clamp(40.0,112.0).toDouble(),height:c.maxHeight,child:ClipRRect(borderRadius:BorderRadius.circular(6),child:Image.network(selected.poster,cacheHeight:256,fit:BoxFit.contain,alignment:Alignment.topCenter,errorBuilder:(_,__,___)=>SizedBox.shrink()))),
+                  SizedBox(width:9),
                 ],
-                Expanded(child:Scrollbar(controller:_verticalSynopsisScroll,thumbVisibility:_verticalColumn==2,child:SingleChildScrollView(controller:_verticalSynopsisScroll,padding:const EdgeInsets.only(right:8),child:EpgColorText(selected.displayDescription,style:const TextStyle(color:Colors.white,fontSize:14,height:1.22))))),
+                Expanded(child:Scrollbar(controller:_verticalSynopsisScroll,thumbVisibility:_verticalColumn==2,child:SingleChildScrollView(controller:_verticalSynopsisScroll,padding:const EdgeInsets.only(right:8),child:EpgColorText(selected.displayDescription,style:TextStyle(color:_iptvColors.text,fontSize:14,height:1.22))))),
               ]))),
             ])))),
           ])),
@@ -6384,70 +6419,70 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
     final poster = p?.poster ?? '';
     final details = Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
       Row(children: [
-        Expanded(child: EpgColorText(p?.title ?? _name(channel), maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 17, fontWeight: FontWeight.bold))),
-        if (widget.isFavorite(channel)) const Icon(Icons.star, color: Colors.amber, size: 20),
+        Expanded(child: EpgColorText(p?.title ?? _name(channel), maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 17, fontWeight: FontWeight.bold))),
+        if (widget.isFavorite(channel)) Icon(Icons.star, color: Colors.amber, size: 20),
       ]),
-      const SizedBox(height: 5),
+      SizedBox(height: 5),
       Row(children: [
-        if (p != null) Text('${_clock(p.start)} – ${_clock(p.stop)}', style: const TextStyle(color: Colors.white70, fontSize: 14)),
+        if (p != null) Text('${_clock(p.start)} – ${_clock(p.stop)}', style: TextStyle(color: _iptvColors.secondary, fontSize: 14)),
         if (live) ...[
-          const SizedBox(width: 10),
-          SizedBox(width: 45, child: LinearProgressIndicator(value: progress, color: const Color(0xFF90CAF9), backgroundColor: Colors.white24)),
-          const SizedBox(width: 8),
-          Text('${p!.stop.difference(now).inMinutes} min', style: const TextStyle(color: Colors.white70)),
+          SizedBox(width: 10),
+          SizedBox(width: 45, child: LinearProgressIndicator(value: progress, color: _iptvColors.accent, backgroundColor: Colors.white24)),
+          SizedBox(width: 8),
+          Text('${p!.stop.difference(now).inMinutes} min', style: TextStyle(color: _iptvColors.secondary)),
         ],
         const Spacer(),
-        Flexible(child: Text([channel.sourceName, channel.group].where((v) => v.isNotEmpty).join(' - '), maxLines: 1, overflow: TextOverflow.ellipsis, textAlign: TextAlign.right, style: const TextStyle(color: Colors.white70, fontSize: 12))),
+        Flexible(child: Text([channel.sourceName, channel.group].where((v) => v.isNotEmpty).join(' - '), maxLines: 1, overflow: TextOverflow.ellipsis, textAlign: TextAlign.right, style: TextStyle(color: _iptvColors.secondary, fontSize: 12))),
       ]),
-      if (p != null && p.subtitle.isNotEmpty) EpgColorText(p.subtitle, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(color: Colors.white70, fontSize: 12)),
-      const SizedBox(height: 7),
-      Expanded(child: EpgColorText(p?.displayDescription ?? '', maxLines: 6, overflow: TextOverflow.ellipsis, style: const TextStyle(color: Colors.white70, fontSize: 14))),
+      if (p != null && p.subtitle.isNotEmpty) EpgColorText(p.subtitle, maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(color: _iptvColors.secondary, fontSize: 12)),
+      SizedBox(height: 7),
+      Expanded(child: EpgColorText(p?.displayDescription ?? '', maxLines: 6, overflow: TextOverflow.ellipsis, style: TextStyle(color: _iptvColors.secondary, fontSize: 14))),
     ]);
     if (!includePoster || poster.isEmpty || _fastScroll || !poster.startsWith('http')) return details;
-    return Row(children: [Expanded(child: details), const SizedBox(width: 12), SizedBox(width: 108, height: 162, child: ClipRRect(borderRadius: BorderRadius.circular(9), child: Image.network(poster, cacheHeight: 324, fit: BoxFit.contain, errorBuilder: (_, _, _) => const SizedBox.shrink())))]);
+    return Row(children: [Expanded(child: details), SizedBox(width: 12), SizedBox(width: 108, height: 162, child: ClipRRect(borderRadius: BorderRadius.circular(9), child: Image.network(poster, cacheHeight: 324, fit: BoxFit.contain, errorBuilder: (_, _, _) => SizedBox.shrink())))]);
   }
 
   Widget _gridPoster() {
     final c=widget.channels[_highlightIndex];
     final poster=(_selectedProgramme ?? (_guide[widget.epgId(c)]??const <_Programme>[]).where(_isOnAir).firstOrNull)?.poster??'';
-    return poster.startsWith('http')&&!_fastScroll?Image.network(poster,cacheHeight:324,fit:BoxFit.contain,errorBuilder:(_,__,___)=>const SizedBox.shrink()):const SizedBox.shrink();
+    return poster.startsWith('http')&&!_fastScroll?Image.network(poster,cacheHeight:324,fit:BoxFit.contain,errorBuilder:(_,__,___)=>SizedBox.shrink()):SizedBox.shrink();
   }
 
   Widget _groupTile(int index, Color focus, Color surface) {
     final key = _groups[index], p = _groupParts(key);
     final header = p != null && p[1] == null;
     final selected = index == _groupIndex;
-    final fg = selected ? Colors.black : Colors.white;
+    final fg = selected ? _iptvColors.focusedText : _iptvColors.text;
     return Container(height: 36, margin: const EdgeInsets.only(bottom: 2), padding: EdgeInsets.only(left: p != null && !header ? 20 : 9, right: 6),
-      decoration: BoxDecoration(color: selected ? focus : header ? const Color(0xFF343A45) : surface, borderRadius: BorderRadius.circular(7)),
+      decoration: BoxDecoration(color: selected ? focus : header ? _iptvLegacy(const Color(0xFF343A45),_iptvColors.button) : surface, borderRadius: BorderRadius.circular(7)),
       child: Row(children: [
-        if (key == 'Favoritos') Icon(Icons.star, size: 16, color: selected ? Colors.black : Colors.amber),
+        if (key == 'Favoritos') Icon(Icons.star, size: 16, color: selected ? _iptvColors.focusedText : Colors.amber),
         if (header) Icon(_expandedSources.contains(p[0]) ? Icons.expand_more : Icons.chevron_right, size: 17, color: fg),
-        if (header || key == 'Favoritos') const SizedBox(width: 5),
+        if (header || key == 'Favoritos') SizedBox(width: 5),
         Expanded(child: Text(_groupLabel(key), maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(color: fg, fontSize: 13, fontWeight: header ? FontWeight.bold : FontWeight.normal))),
         if(_editingGroupOrder&&selected&&_groupOrderPicked)Icon(Icons.swap_vert,color:fg,size:20),
       ]));
   }
 
   Widget _previewGuide() {
-    if (_preparingCatalog) return const Center(child: Column(mainAxisSize: MainAxisSize.min, children: [CircularProgressIndicator(), SizedBox(height: 12), Text('Preparando guía…', style: TextStyle(color: Colors.white70))]));
-    if (_catalogError != null && !_menuOpen && !_settingsOpen) return Center(child: Text(_catalogError!, style: const TextStyle(color: Colors.white70)));
+    if (_preparingCatalog) return Center(child: Column(mainAxisSize: MainAxisSize.min, children: [CircularProgressIndicator(), SizedBox(height: 12), Text('Preparando guía…', style: TextStyle(color: _iptvColors.secondary))]));
+    if (_catalogError != null && !_menuOpen && !_settingsOpen) return Center(child: Text(_catalogError!, style: TextStyle(color: _iptvColors.secondary)));
     final now = DateTime.now(), start = _windowStart;
     final end = start.add(const Duration(hours: 2));
     final rows = _visibleIndices;
-    const surface = Color(0xFF242A36), focus = Color(0xFF90CAF9);
+    final surface = _iptvColors.button, focus = _iptvColors.focus;
     Widget side(double width,bool shown,Widget child) => TweenAnimationBuilder<double>(
       tween:Tween<double>(end:shown?width:0),duration:const Duration(milliseconds:180),curve:Curves.easeOutCubic,
       builder:(_,value,content)=>SizedBox(width:value,child:ClipRect(child:OverflowBox(alignment:Alignment.centerRight,minWidth:width,maxWidth:width,child:content))),child:child);
     final groupIndices=_visibleGroupIndices.where((i)=>i>=2).toList();
     return Row(children:[
-      side(236,_menuOpen||_settingsOpen,Row(children:[_iptvMenu(),const SizedBox(width:12)])),
+      side(236,_menuOpen||_settingsOpen,Row(children:[_iptvMenu(),SizedBox(width:12)])),
       side(180,_groupFocus&&!_menuOpen&&!_settingsOpen,Row(children:[
         SizedBox(width:170,child:Column(children:[
           _groupTile(1,focus,surface),
           if(_showAllGroups)_groupTile(0,focus,surface),
           Expanded(child:ListView.builder(controller:_groupScroll,itemExtent:38,itemCount:groupIndices.length,itemBuilder:(_,i)=>_groupTile(groupIndices[i],focus,surface))),
-        ])),const SizedBox(width:10),
+        ])),SizedBox(width:10),
       ])),
       Expanded(child:_settingsOpen?_iptvSettingsPanel():_guideGrid(rows,now,start,end,surface,focus)),
     ]);
@@ -6461,10 +6496,10 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
         return Column(children: [
           if(_editingChannelOrder||_editingGroupOrder)SizedBox(height:22,child:Align(alignment:Alignment.centerLeft,child:Text(_editingGroupOrder?'Ordenando grupos · $_groupOrderHint':'Ordenando canales · $_channelOrderHint',maxLines:1,overflow:TextOverflow.ellipsis,style:TextStyle(color:focus,fontSize:13,fontWeight:FontWeight.bold)))),
           SizedBox(height: 25, child: Row(children: [
-            SizedBox(width: channelWidth, child: Text('${_dateLabel(now)} ${_clock(now)}', style: const TextStyle(color: Color(0xFF90CAF9), fontWeight: FontWeight.bold))),
-            for (var i = 0; i < 4; i++) SizedBox(width: width / 4, child: Text(_slotLabel(start.add(Duration(minutes: 30 * i))), maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(color: Colors.white70))),
+            SizedBox(width: channelWidth, child: Text('${_dateLabel(now)} ${_clock(now)}', style: TextStyle(color: _iptvColors.focus, fontWeight: FontWeight.bold))),
+            for (var i = 0; i < 4; i++) SizedBox(width: width / 4, child: Text(_slotLabel(start.add(Duration(minutes: 30 * i))), maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(color: _iptvColors.secondary))),
           ])),
-          Expanded(child: rows.isEmpty ? const Center(child: Text('No hay canales en este grupo', style: TextStyle(color: Colors.white))) :
+          Expanded(child: rows.isEmpty ? Center(child: Text('No hay canales en este grupo', style: TextStyle(color: _iptvColors.text))) :
             ListView.builder(controller: _previewScroll, itemExtent: 54, cacheExtent: 108, addAutomaticKeepAlives: false, itemCount: rows.length, itemBuilder: (_, row) {
               final i = rows[row], channel = widget.channels[i];
               final focused = !_menuOpen && !_groupFocus && i == _highlightIndex;
@@ -6472,27 +6507,27 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
               final channelFocused = focused && !_inProgrammes;
               return Row(key:ValueKey(channel.favoriteId),children: [
                 Container(width: channelWidth, margin: const EdgeInsets.symmetric(vertical: 2), padding: const EdgeInsets.all(6),
-                  decoration:_editingChannelOrder&&focused?BoxDecoration(color:const Color(0xFF30465B),border:Border.all(color:focus),borderRadius:BorderRadius.circular(6)):null,
+                  decoration:_editingChannelOrder&&focused?BoxDecoration(color:_iptvLegacy(const Color(0xFF30465B),_iptvColors.button),border:Border.all(color:focus),borderRadius:BorderRadius.circular(6)):null,
                   child: Row(children: [
-                    SizedBox(width: 28, child: Text('${row+1}', style: TextStyle(color: channelFocused ? const Color(0xFF2196F3) : (_tuned && i == _channelIndex ? focus : Colors.white70)))),
-                    SizedBox(width: 42, height: 30, child: _logo(channel).isEmpty ? Icon(Icons.tv, color: channelFocused ? const Color(0xFF2196F3) : Colors.white) : Image.network(_logo(channel), cacheWidth: 128, fit: BoxFit.contain, errorBuilder: (_, _, _) => Icon(Icons.tv, color: channelFocused ? const Color(0xFF2196F3) : Colors.white))),
-                    const SizedBox(width: 7),
-                    Expanded(child:_IptvMarquee(text:_name(channel),active:focused,style:TextStyle(color:channelFocused?const Color(0xFF2196F3):Colors.white,fontSize:13))),
+                    SizedBox(width: 28, child: Text('${row+1}', style: TextStyle(color: channelFocused ? _iptvLegacy(const Color(0xFF2196F3),_iptvColors.accent) : (_tuned && i == _channelIndex ? focus : _iptvColors.secondary)))),
+                    SizedBox(width: 42, height: 30, child: _logo(channel).isEmpty ? Icon(Icons.tv, color: channelFocused ? _iptvLegacy(const Color(0xFF2196F3),_iptvColors.accent) : _iptvColors.text) : Image.network(_logo(channel), cacheWidth: 128, fit: BoxFit.contain, errorBuilder: (_, _, _) => Icon(Icons.tv, color: channelFocused ? _iptvLegacy(const Color(0xFF2196F3),_iptvColors.accent) : _iptvColors.text))),
+                    SizedBox(width: 7),
+                    Expanded(child:_IptvMarquee(text:_name(channel),active:focused,style:TextStyle(color:channelFocused?_iptvLegacy(const Color(0xFF2196F3),_iptvColors.accent):_iptvColors.text,fontSize:13))),
                     if(_editingChannelOrder&&focused&&_channelOrderPicked)Icon(Icons.swap_vert,color:focus,size:20),
-                    if(_associatedIds(channel.favoriteId).length>1)const Icon(Icons.link,color:Color(0xFF90CAF9),size:15),
-                    if (_tuned && i == _channelIndex) Icon(Icons.play_arrow, color: channelFocused ? const Color(0xFF2196F3) : focus, size: 15),
-                    if (widget.isFavorite(channel)) const Icon(Icons.star, color: Colors.amber, size: 14),
+                    if(_associatedIds(channel.favoriteId).length>1)Icon(Icons.link,color:_iptvColors.focus,size:15),
+                    if (_tuned && i == _channelIndex) Icon(Icons.play_arrow, color: channelFocused ? _iptvLegacy(const Color(0xFF2196F3),_iptvColors.accent) : focus, size: 15),
+                    if (widget.isFavorite(channel)) Icon(Icons.star, color: Colors.amber, size: 14),
                   ])),
                 SizedBox(width: width, child: Stack(fit: StackFit.expand, children: [
                   if (programmes.isEmpty) Container(margin: const EdgeInsets.all(2), alignment: Alignment.centerLeft, padding: const EdgeInsets.all(8),
-                    decoration: BoxDecoration(color: focused && _inProgrammes ? focus : surface, borderRadius: BorderRadius.circular(6)), child: Text('Sin programación', style: TextStyle(color: focused ? Colors.black : Colors.white70))),
+                    decoration: BoxDecoration(color: focused && _inProgrammes ? focus : surface, borderRadius: BorderRadius.circular(6)), child: Text('Sin programación', style: TextStyle(color: focused ? _iptvColors.focusedText : _iptvColors.secondary))),
                   for (var j = 0; j < programmes.length; j++)
                     if (x(programmes[j].stop) - x(programmes[j].start) > 3) Positioned(left: x(programmes[j].start), width: x(programmes[j].stop) - x(programmes[j].start), top: 2, bottom: 2,
                       child: Container(margin: const EdgeInsets.symmetric(horizontal: 2), padding: const EdgeInsets.all(4),
-                        decoration: BoxDecoration(color: _editingChannelOrder&&focused&&_channelOrderPicked?const Color(0xFF30465B):focused && _inProgrammes && _programmeIndex == j ? focus : (!now.isBefore(programmes[j].start) && now.isBefore(programmes[j].stop) ? const Color(0xFF656565) : surface),
-                          border: Border.all(color: const Color(0xFF485467)), borderRadius: BorderRadius.horizontal(left: programmes[j].start.isBefore(start) ? Radius.zero : const Radius.circular(6), right: programmes[j].stop.isAfter(end) ? Radius.zero : const Radius.circular(6))),
+                        decoration: BoxDecoration(color: _editingChannelOrder&&focused&&_channelOrderPicked?_iptvLegacy(const Color(0xFF30465B),_iptvColors.button):focused && _inProgrammes && _programmeIndex == j ? focus : (!now.isBefore(programmes[j].start) && now.isBefore(programmes[j].stop) ? _iptvLegacy(const Color(0xFF656565),_iptvColors.button) : surface),
+                          border: Border.all(color: _iptvLegacy(const Color(0xFF485467),_iptvColors.secondary)), borderRadius: BorderRadius.horizontal(left: programmes[j].start.isBefore(start) ? Radius.zero : const Radius.circular(6), right: programmes[j].stop.isAfter(end) ? Radius.zero : const Radius.circular(6))),
                         child: Align(alignment: Alignment.centerLeft, child: EpgColorText((_visionRecorder.marker(channel,programmes[j])=='rec'?'🔴 ':_visionRecorder.marker(channel,programmes[j])=='scheduled'?'◷ ':'')+(_reminders.containsKey(_reminderId(channel,programmes[j]))?'🔔 ':'')+programmes[j].title, maxLines: 2, overflow: TextOverflow.ellipsis,
-                          style: TextStyle(color: focused && _inProgrammes && _programmeIndex == j ? Colors.black : Colors.white, fontSize: 12))))),
+                          style: TextStyle(color: focused && _inProgrammes && _programmeIndex == j ? _iptvColors.focusedText : _iptvColors.text, fontSize: 12))))),
                   if (focused && _inProgrammes && _programmeIndex < 0 && programmes.isNotEmpty)
                     Builder(builder: (_) {
                       final at = _guideAnchor ?? now;
@@ -6503,11 +6538,11 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
                         if (p.start.isAfter(at) && p.start.isBefore(right)) right = p.start;
                       }
                       final w = x(right) - x(left);
-                      if (w <= 3) return const SizedBox.shrink();
+                      if (w <= 3) return SizedBox.shrink();
                       return Positioned(left: x(left), width: w, top: 2, bottom: 2,
                         child: Container(margin: const EdgeInsets.symmetric(horizontal: 2), padding: const EdgeInsets.all(4),
                           decoration: BoxDecoration(color: focus, borderRadius: BorderRadius.circular(6)),
-                          alignment: Alignment.centerLeft, child: const Text('Sin programación', maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(color: Colors.black, fontSize: 12))));
+                          alignment: Alignment.centerLeft, child: Text('Sin programación', maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(color:_iptvColors.focusedText,fontSize:12))));
                     }),
                   if (!now.isBefore(start) && now.isBefore(end)) Positioned(left: x(now), top: 0, bottom: 0, child: IgnorePointer(child: Container(width: 2, color: focus.withAlpha(160)))),
                 ])),
@@ -6546,60 +6581,60 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
     final live = current != null && !now.isBefore(current.start) && now.isBefore(current.stop);
     final source=_bannerIndex==_channelIndex?_playingSource:channel;
     final sourceLabel='Fuente: ${source.sourceName} / ${source.group}';
-    Widget sourceText()=>Text(sourceLabel,maxLines:1,overflow:TextOverflow.ellipsis,textAlign:TextAlign.right,style:const TextStyle(color:Colors.white70,fontSize:12));
+    Widget sourceText()=>Text(sourceLabel,maxLines:1,overflow:TextOverflow.ellipsis,textAlign:TextAlign.right,style:TextStyle(color:_iptvColors.secondary,fontSize:12));
     return Container(
       padding: const EdgeInsets.all(16),
-      decoration: BoxDecoration(color: const Color(0xFF10151D).withAlpha((_bannerOpacity*255/100).round()), borderRadius: BorderRadius.circular(14)),
+      decoration: BoxDecoration(color: _iptvColors.background.withAlpha((_bannerOpacity*255/100).round()), borderRadius: BorderRadius.circular(14)),
       child: Column(crossAxisAlignment: CrossAxisAlignment.start, mainAxisSize: MainAxisSize.min, children: [
         if (current != null) ...[
           Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
             if (_showBannerPoster && poster.startsWith('http')) ...[
-              ClipRRect(borderRadius: BorderRadius.circular(7), child: Image.network(poster, width: 96, height: 144, cacheHeight: 288, fit: BoxFit.contain, errorBuilder: (_, _, _) => const SizedBox.shrink())),
-              const SizedBox(width: 16),
+              ClipRRect(borderRadius: BorderRadius.circular(7), child: Image.network(poster, width: 96, height: 144, cacheHeight: 288, fit: BoxFit.contain, errorBuilder: (_, _, _) => SizedBox.shrink())),
+              SizedBox(width: 16),
             ],
             Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, mainAxisSize: MainAxisSize.min, children: [
-              Row(crossAxisAlignment:CrossAxisAlignment.start,children:[if(index>0)const Padding(padding:EdgeInsets.only(right:6),child:Icon(Icons.chevron_left,color:Color(0xFF90CAF9))),Expanded(child:EpgColorText(current.title, maxLines: 2, overflow: TextOverflow.ellipsis, style: const TextStyle(color: Colors.white, fontSize: 19, fontWeight: FontWeight.bold))),if(index>=0&&index+1<entries.length)const Padding(padding:EdgeInsets.only(left:6),child:Icon(Icons.chevron_right,color:Color(0xFF90CAF9))),const SizedBox(width:12),Text(_clock(now),style:const TextStyle(color:Colors.white,fontSize:19,fontWeight:FontWeight.bold))]),
-              const SizedBox(height: 5),
-              if (live) Text('En emisión · Quedan $remaining min', maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(color: Colors.white70, fontSize: 14)),
+              Row(crossAxisAlignment:CrossAxisAlignment.start,children:[if(index>0)Padding(padding:EdgeInsets.only(right:6),child:Icon(Icons.chevron_left,color:_iptvColors.focus)),Expanded(child:EpgColorText(current.title, maxLines: 2, overflow: TextOverflow.ellipsis, style: TextStyle(color: _iptvColors.text, fontSize: 19, fontWeight: FontWeight.bold))),if(index>=0&&index+1<entries.length)Padding(padding:EdgeInsets.only(left:6),child:Icon(Icons.chevron_right,color:_iptvColors.focus)),SizedBox(width:12),Text(_clock(now),style:TextStyle(color:_iptvColors.text,fontSize:19,fontWeight:FontWeight.bold))]),
+              SizedBox(height: 5),
+              if (live) Text('En emisión · Quedan $remaining min', maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(color: _iptvColors.secondary, fontSize: 14)),
               Row(children:[
-                Expanded(flex:3,child:current.subtitle.isEmpty?const SizedBox.shrink():EpgColorText(current.subtitle,maxLines:2,overflow:TextOverflow.ellipsis,style:const TextStyle(color:Colors.white70,fontSize:13))),
-                const SizedBox(width:12),
+                Expanded(flex:3,child:current.subtitle.isEmpty?SizedBox.shrink():EpgColorText(current.subtitle,maxLines:2,overflow:TextOverflow.ellipsis,style:TextStyle(color:_iptvColors.secondary,fontSize:13))),
+                SizedBox(width:12),
                 Flexible(flex:2,child:Align(alignment:Alignment.centerRight,child:sourceText())),
               ]),
               if (current.displayDescription.isNotEmpty) ...[
-                const SizedBox(height: 8),
-                EpgColorText(current.displayDescription, maxLines: 4, overflow: TextOverflow.ellipsis, style: const TextStyle(color: Colors.white, fontSize: 14)),
+                SizedBox(height: 8),
+                EpgColorText(current.displayDescription, maxLines: 4, overflow: TextOverflow.ellipsis, style: TextStyle(color: _iptvColors.text, fontSize: 14)),
               ],
-              if (next != null) Padding(padding: const EdgeInsets.only(top: 8), child: EpgColorText('A continuación · ${_clock(next.start)} · ${next.title}', maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(color: Colors.white70, fontSize: 13))),
+              if (next != null) Padding(padding: const EdgeInsets.only(top: 8), child: EpgColorText('A continuación · ${_clock(next.start)} · ${next.title}', maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(color: _iptvColors.secondary, fontSize: 13))),
             ])),
           ]),
         ] else ...[
-          const SizedBox(height: 6),
-          Row(children:[const Expanded(child:Text('Sin programación',style:TextStyle(color:Colors.white70,fontSize:14))),Expanded(child:sourceText()),const SizedBox(width:12),Text(_clock(now),style:const TextStyle(color:Colors.white,fontSize:19,fontWeight:FontWeight.bold))]),
-          if (next != null) Padding(padding: const EdgeInsets.only(top: 8), child: EpgColorText('A continuación · ${_clock(next.start)} · ${next.title}', maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(color: Colors.white70))),
+          SizedBox(height: 6),
+          Row(children:[Expanded(child:Text('Sin programación',style:TextStyle(color:_iptvColors.secondary,fontSize:14))),Expanded(child:sourceText()),SizedBox(width:12),Text(_clock(now),style:TextStyle(color:_iptvColors.text,fontSize:19,fontWeight:FontWeight.bold))]),
+          if (next != null) Padding(padding: const EdgeInsets.only(top: 8), child: EpgColorText('A continuación · ${_clock(next.start)} · ${next.title}', maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(color: _iptvColors.secondary))),
         ],
-        const SizedBox(height: 12),
+        SizedBox(height: 12),
         Row(crossAxisAlignment: CrossAxisAlignment.center, children: [
-          SizedBox(width: 96, height: 64, child: logo.isEmpty ? const Icon(Icons.tv, color: Colors.white, size: 36) : Image.network(logo, cacheWidth: 240, fit: BoxFit.contain, errorBuilder: (_, _, _) => const Icon(Icons.tv, color: Colors.white, size: 36))),
-          const SizedBox(width: 16),
+          SizedBox(width: 96, height: 64, child: logo.isEmpty ? Icon(Icons.tv, color: _iptvColors.text, size: 36) : Image.network(logo, cacheWidth: 240, fit: BoxFit.contain, errorBuilder: (_, _, _) => Icon(Icons.tv, color: _iptvColors.text, size: 36))),
+          SizedBox(width: 16),
           Expanded(child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
             Row(children: [
-              SizedBox(width:58,child:Text(current==null?'':_clock(current.start),style:const TextStyle(color:Colors.white70,fontSize:14))),
+              SizedBox(width:58,child:Text(current==null?'':_clock(current.start),style:TextStyle(color:_iptvColors.secondary,fontSize:14))),
               Expanded(child:Row(mainAxisAlignment:MainAxisAlignment.center,children:[
-                Flexible(child:Text('$number · ${_name(channel)}',maxLines:1,overflow:TextOverflow.ellipsis,style:const TextStyle(color:Colors.white,fontSize:21,fontWeight:FontWeight.bold))),
-                if(_bannerIndex==_channelIndex&&_associatedIds(channel.favoriteId).length>1&&_playingSource.favoriteId!=_associatedIds(channel.favoriteId).first)...[const SizedBox(width:8),const Icon(Icons.link,color:Color(0xFF90CAF9),size:21)],
-                if (widget.isFavorite(channel)) ...[const SizedBox(width:8),const Icon(Icons.star,color:Colors.amber,size:22)],
-                if(_showBannerTechnical&&_bannerIndex==_channelIndex&&_compactTechnical.isNotEmpty)...[const SizedBox(width:12),Text(_compactTechnical,style:const TextStyle(color:Colors.white70,fontSize:13))],
+                Flexible(child:Text('$number · ${_name(channel)}',maxLines:1,overflow:TextOverflow.ellipsis,style:TextStyle(color:_iptvColors.text,fontSize:21,fontWeight:FontWeight.bold))),
+                if(_bannerIndex==_channelIndex&&_associatedIds(channel.favoriteId).length>1&&_playingSource.favoriteId!=_associatedIds(channel.favoriteId).first)...[SizedBox(width:8),Icon(Icons.link,color:_iptvColors.focus,size:21)],
+                if (widget.isFavorite(channel)) ...[SizedBox(width:8),Icon(Icons.star,color:Colors.amber,size:22)],
+                if(_showBannerTechnical&&_bannerIndex==_channelIndex&&_compactTechnical.isNotEmpty)...[SizedBox(width:12),Text(_compactTechnical,style:TextStyle(color:_iptvColors.secondary,fontSize:13))],
               ])),
-              SizedBox(width:58,child:Text(current==null?'':_clock(current.stop),textAlign:TextAlign.right,style:const TextStyle(color:Colors.white70,fontSize:14))),
+              SizedBox(width:58,child:Text(current==null?'':_clock(current.stop),textAlign:TextAlign.right,style:TextStyle(color:_iptvColors.secondary,fontSize:14))),
             ]),
             if (current != null) ...[
-              const SizedBox(height: 8),
-              ClipRRect(borderRadius: BorderRadius.circular(4), child: LinearProgressIndicator(value: progress, minHeight: 6, color: const Color(0xFF90CAF9), backgroundColor: Colors.white24)),
+              SizedBox(height: 8),
+              ClipRRect(borderRadius: BorderRadius.circular(4), child: LinearProgressIndicator(value: progress, minHeight: 6, color: _iptvColors.accent, backgroundColor: Colors.white24)),
             ],
           ])),
         ]),
-        if (_technicalVisible && _technical.isNotEmpty) Padding(padding: const EdgeInsets.only(top: 6), child: Text(_technical, style: const TextStyle(color: Colors.white70, fontSize: 12))),
+        if (_technicalVisible && _technical.isNotEmpty) Padding(padding: const EdgeInsets.only(top: 6), child: Text(_technical, style: TextStyle(color: _iptvColors.secondary, fontSize: 12))),
       ]),
     );
   }
@@ -6607,7 +6642,7 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
   @override
   Widget build(BuildContext context) {
     if (widget.settingsOnly) return _standaloneSettings();
-    if(_recordingPlayback)return PopScope(canPop:false,child:Scaffold(backgroundColor:Colors.transparent,body:_associationPlayer==null?const ColoredBox(color:Colors.black):Video(player:_associationPlayer!)));
+    if(_recordingPlayback)return PopScope(canPop:false,child:Scaffold(backgroundColor:Colors.transparent,body:_associationPlayer==null?ColoredBox(color:Colors.black):Video(player:_associationPlayer!)));
     final verticalVideo = _verticalVideoRect(MediaQuery.sizeOf(context));
     return PopScope(
     canPop: _exiting,
@@ -6779,16 +6814,16 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
         return KeyEventResult.ignored;
       }, child: Stack(fit: StackFit.expand, children: [
         if (_verticalGuide && _showGuidePreview) Positioned.fill(child: IgnorePointer(child: CustomPaint(painter: _ZoomAperture(verticalVideo)))),
-        if (_verticalGuide && !_showGuidePreview) const Positioned.fill(child:ColoredBox(color:Color(0xFF10151D))),
+        if (_verticalGuide && !_showGuidePreview) Positioned.fill(child:ColoredBox(color:_iptvColors.background)),
         if (_verticalGuide) Positioned.fill(child:_verticalGuidePanel(verticalVideo)),
         if (_zooming && _zoomRect != null) Positioned.fill(child: IgnorePointer(child: CustomPaint(painter: _ZoomAperture(_zoomRect!)))),
-        if (_preview && !_zooming) const Positioned(left: 0, right: 0, top: 0, height: 16, child: ColoredBox(color: Color(0xFF10151D))),
-        if (_preview && !_zooming) const Positioned(right: 0, left: 308, top: 16, height: 162, child: ColoredBox(color: Color(0xFF10151D))),
-        if (_preview && !_zooming) const Positioned(left: 0, width: 20, top: 16, height: 162, child: ColoredBox(color: Color(0xFF10151D))),
-        if (_preview && !_zooming) const Positioned(left: 0, right: 0, top: 178, bottom: 0, child: ColoredBox(color: Color(0xFF10151D))),
-        if (_preview && !_showGuidePreview && !_zooming) Positioned(left:20,top:16,width:288,height:162,child:ColoredBox(color:const Color(0xFF10151D),child:_gridPoster())),
-        if (_preview && _showGuidePreview && !_tuned) const Positioned(left: 20, width: 288, top: 16, height: 162, child: ColoredBox(color: Color(0xFF242A36), child: Center(child: Text('Selecciona un canal', style: TextStyle(color: Colors.white70))))),
-        if (_preview && !_zooming) Positioned(left: 328, right: 20, top: 16, height: 162, child: DefaultTextStyle.merge(style: const TextStyle(color: Colors.white), child: _previewDetails(includePoster:_showGuidePreview))),
+        if (_preview && !_zooming) Positioned(left: 0, right: 0, top: 0, height: 16, child: ColoredBox(color: _iptvColors.background)),
+        if (_preview && !_zooming) Positioned(right: 0, left: 308, top: 16, height: 162, child: ColoredBox(color: _iptvColors.background)),
+        if (_preview && !_zooming) Positioned(left: 0, width: 20, top: 16, height: 162, child: ColoredBox(color: _iptvColors.background)),
+        if (_preview && !_zooming) Positioned(left: 0, right: 0, top: 178, bottom: 0, child: ColoredBox(color: _iptvColors.background)),
+        if (_preview && !_showGuidePreview && !_zooming) Positioned(left:20,top:16,width:288,height:162,child:ColoredBox(color:_iptvColors.background,child:_gridPoster())),
+        if (_preview && _showGuidePreview && !_tuned) Positioned(left: 20, width: 288, top: 16, height: 162, child: ColoredBox(color: _iptvColors.button, child: Center(child: Text('Selecciona un canal', style: TextStyle(color: _iptvColors.secondary))))),
+        if (_preview && !_zooming) Positioned(left: 328, right: 20, top: 16, height: 162, child: DefaultTextStyle.merge(style: TextStyle(color: _iptvColors.text), child: _previewDetails(includePoster:_showGuidePreview))),
         if (_preview && !_zooming) Positioned(left: 20, right: 20, top: 184, bottom: 20, child: _previewGuide()),
         if (_player != null) Positioned(
           key: const ValueKey('vision-iptv-video'),
@@ -6801,29 +6836,29 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
           width:_verticalGuide?verticalVideo.width:(_preview?288:null),height:_verticalGuide?verticalVideo.height:(_preview?162:null),
           right:_smallVideo?null:0,bottom:_smallVideo?null:0,
           child:IgnorePointer(child:ColoredBox(color:Colors.black,child:Image.memory(_tsFrozenFrame!,fit:BoxFit.contain,gaplessPlayback:true)))),
-        if(_tsBuffer!=null&&_tsPaused&&!_tsPanel&&!_preview&&!_verticalGuide)const Center(child:IgnorePointer(child:Icon(Icons.pause_circle_filled,size:68,color:Colors.white70))),
-        if (_preview && _showGuidePreview && !_zooming) const Positioned(left: 20, top: 16, width: 288, height: 162, child: IgnorePointer(child: CustomPaint(painter: _PreviewCornerMask()))),
-        if (_verticalGuide && _showGuidePreview) Positioned.fromRect(rect:verticalVideo,child:const IgnorePointer(child:CustomPaint(painter:_PreviewCornerMask()))),
+        if(_tsBuffer!=null&&_tsPaused&&!_tsPanel&&!_preview&&!_verticalGuide)Center(child:IgnorePointer(child:Icon(Icons.pause_circle_filled,size:68,color:_iptvColors.secondary))),
+        if (_preview && _showGuidePreview && !_zooming) Positioned(left: 20, top: 16, width: 288, height: 162, child: IgnorePointer(child: CustomPaint(painter: _PreviewCornerMask()))),
+        if (_verticalGuide && _showGuidePreview) Positioned.fromRect(rect:verticalVideo,child:IgnorePointer(child:CustomPaint(painter:_PreviewCornerMask()))),
         if ((_showGuidePreview || !_smallVideo) && _showLoadingIndicator && _tuned && !_ready && !_failed && (_smallVideo || _autoFirstReady!=null)) Positioned(
           top: _verticalGuide ? verticalVideo.top + verticalVideo.height/2-14 : _preview ? 70 : 0, right: _smallVideo ? null : 0,
           left: _verticalGuide ? verticalVideo.left + verticalVideo.width/2-14 : _preview ? 140 : 0, bottom: _smallVideo ? null : 0,
-          child: const Center(child: CircularProgressIndicator())),
-        if(!_smallVideo&&!_settingsOpen&&_visionRecorder.recordingCount>0)Positioned(top:20,right:24,child:Material(color:const Color(0xCC10151D),borderRadius:BorderRadius.circular(6),child:const Padding(padding:EdgeInsets.symmetric(horizontal:10,vertical:6),child:Text('● REC',style:TextStyle(color:Colors.redAccent,fontWeight:FontWeight.bold))))),
+          child: Center(child: CircularProgressIndicator())),
+        if(!_smallVideo&&!_settingsOpen&&_visionRecorder.recordingCount>0)Positioned(top:20,right:24,child:Material(color:_iptvColors.background.withAlpha(0xCC),borderRadius:BorderRadius.circular(6),child:Padding(padding:EdgeInsets.symmetric(horizontal:10,vertical:6),child:Text('● REC',style:TextStyle(color:Colors.redAccent,fontWeight:FontWeight.bold))))),
         if(_recNotices.isNotEmpty&&!_settingsOpen)Positioned(top:54,right:24,child:_recordingNotice()),
-        if(_sourceNotice.isNotEmpty&&!_settingsOpen)Positioned(top:24,right:24,child:Material(color:const Color(0xDD10151D),borderRadius:BorderRadius.circular(8),child:Padding(padding:const EdgeInsets.all(12),child:Text(_sourceNotice,style:const TextStyle(color:Colors.white))))),
+        if(_sourceNotice.isNotEmpty&&!_settingsOpen)Positioned(top:24,right:24,child:Material(color:_iptvColors.background.withAlpha(0xDD),borderRadius:BorderRadius.circular(8),child:Padding(padding:const EdgeInsets.all(12),child:Text(_sourceNotice,style:TextStyle(color:_iptvColors.text))))),
         if (_failed && (_showGuidePreview || !_smallVideo)) Positioned(top: _verticalGuide ? verticalVideo.top + 12 : _preview ? 70 : 0, right: _verticalGuide ? 20 : _preview ? null : 0,
           left: _verticalGuide ? verticalVideo.left : _preview ? 20 : 0, bottom: _smallVideo ? null : 0,
-          child: const Center(child: Text('No se pudo reproducir el canal.'))),
+          child: Center(child: Text('No se pudo reproducir el canal.'))),
         if(_tsBuffer!=null&&_tsPanel&&!_preview&&!_verticalGuide)Positioned(left:24,right:24,bottom:24,child:_tsOverlay()),
         if(_tsBuffer!=null&&_tsProgress&&!_tsPanel&&!_preview&&!_verticalGuide)Positioned(left:24,right:24,bottom:24,child:_tsSeekProgress()),
-        if(_tsBuffer==null&&_tsMessage.isNotEmpty&&!_preview&&!_verticalGuide)Positioned(left:24,right:24,bottom:24,child:Center(child:Text(_tsMessage,style:const TextStyle(color:Colors.amber)))),
+        if(_tsBuffer==null&&_tsMessage.isNotEmpty&&!_preview&&!_verticalGuide)Positioned(left:24,right:24,bottom:24,child:Center(child:Text(_tsMessage,style:TextStyle(color:Colors.amber)))),
         if (_tsBuffer==null && !_preview && !_verticalGuide && _showName && !_showChannels) Positioned(left: 24, right: 24, bottom: 24, child: _infoBanner()),
-        if ((_preview || _verticalGuide) && _technicalVisible && _showName) Positioned(left: 20, bottom: 20, right: 20, child: ColoredBox(color: Colors.black87, child: Padding(padding: const EdgeInsets.all(12), child: Text(_technical, style: const TextStyle(color: Colors.white))))),
+        if ((_preview || _verticalGuide) && _technicalVisible && _showName) Positioned(left: 20, bottom: 20, right: 20, child: ColoredBox(color: Colors.black87, child: Padding(padding: const EdgeInsets.all(12), child: Text(_technical, style: TextStyle(color: _iptvColors.text))))),
         if (_showChannels) Align(alignment: Alignment.centerLeft, child: SizedBox(
           width: 340,
-          child: ColoredBox(color: const Color(0xEB000000),
+          child: ColoredBox(color: _iptvLegacy(const Color(0xEB000000),_iptvColors.panel.withAlpha(0xEB)),
             child: SafeArea(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-              const Padding(padding: EdgeInsets.all(16), child: Text('Canales IPTV', style: TextStyle(color: Colors.white, fontSize: 22))),
+              Padding(padding: EdgeInsets.all(16), child: Text('Canales IPTV', style: TextStyle(color: _iptvColors.text, fontSize: 22))),
               Expanded(child: ListView.builder(
                 controller: _channelScroll,
                 itemExtent: 56,
@@ -6835,21 +6870,21 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
                   final focused = index == _highlightIndex;
                   final current = index == _channelIndex;
                   return Container(
-                    color: focused ? Colors.blue.shade700 : Colors.transparent,
+                    color: focused ? _iptvLegacy(Colors.blue.shade700,_iptvColors.focus) : Colors.transparent,
                     padding: const EdgeInsets.symmetric(horizontal: 12),
                     child: Row(children: [
-                      SizedBox(width: 32, child: Text('${_channelNumber(index)}', style: const TextStyle(color: Colors.white70))),
+                      SizedBox(width: 32, child: Text('${_channelNumber(index)}', style: TextStyle(color: _iptvColors.secondary))),
                       SizedBox(width: 40, height: 32, child: _logo(channel).isEmpty
-                        ? const Icon(Icons.tv, color: Colors.white70)
-                        : Image.network(_logo(channel), cacheWidth: 128, fit: BoxFit.contain, errorBuilder: (_, _, _) => const Icon(Icons.tv, color: Colors.white70))),
-                      const SizedBox(width: 10),
-                      Expanded(child: Text(_name(channel), maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(color: Colors.white))),
-                      if (current) const Icon(Icons.play_arrow, color: Colors.white),
+                        ? Icon(Icons.tv, color: _iptvColors.secondary)
+                        : Image.network(_logo(channel), cacheWidth: 128, fit: BoxFit.contain, errorBuilder: (_, _, _) => Icon(Icons.tv, color: _iptvColors.secondary))),
+                      SizedBox(width: 10),
+                      Expanded(child: Text(_name(channel), maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(color: _iptvColors.text))),
+                      if (current) Icon(Icons.play_arrow, color: _iptvColors.text),
                     ]),
                   );
                 },
               )),
-              const Padding(padding: EdgeInsets.all(12), child: Text('OK: sintonizar · Atrás: cerrar', style: TextStyle(color: Colors.white70))),
+              Padding(padding: EdgeInsets.all(12), child: Text('OK: sintonizar · Atrás: cerrar', style: TextStyle(color: _iptvColors.secondary))),
             ])),
           ),
         )),
@@ -6867,10 +6902,10 @@ class _PreviewCornerMask extends CustomPainter {
     final bounds = Offset.zero & size;
     final outside = Path()..addRect(bounds);
     final inside = Path()..addRRect(RRect.fromRectAndRadius(bounds, const Radius.circular(12)));
-    canvas.drawPath(Path.combine(PathOperation.difference, outside, inside), Paint()..color = const Color(0xFF10151D));
+    canvas.drawPath(Path.combine(PathOperation.difference, outside, inside), Paint()..color = _iptvColors.background);
   }
   @override
-  bool shouldRepaint(covariant _PreviewCornerMask oldDelegate) => false;
+  bool shouldRepaint(covariant _PreviewCornerMask oldDelegate) => true;
 }
 
 class _ZoomAperture extends CustomPainter {
@@ -6880,10 +6915,10 @@ class _ZoomAperture extends CustomPainter {
   void paint(Canvas canvas, Size size) {
     final outside = Path()..addRect(Offset.zero & size);
     final inside = Path()..addRect(rect);
-    canvas.drawPath(Path.combine(PathOperation.difference, outside, inside), Paint()..color = const Color(0xFF10151D));
+    canvas.drawPath(Path.combine(PathOperation.difference, outside, inside), Paint()..color = _iptvColors.background);
   }
   @override
-  bool shouldRepaint(covariant _ZoomAperture oldDelegate) => oldDelegate.rect != rect;
+  bool shouldRepaint(covariant _ZoomAperture oldDelegate) => true;
 }
 
 class _EpgChannelPicker extends StatefulWidget {
@@ -6943,17 +6978,17 @@ class _EpgChannelPickerState extends State<_EpgChannelPicker> {
   Widget build(BuildContext context) {
     final rows = _filtered;
     return AlertDialog(
-      backgroundColor: const Color(0xFF1B202A), shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)), title: Text('Asignar EPG · ${widget.title}', style: const TextStyle(color: Colors.white, fontSize: 18, fontWeight: FontWeight.bold)),
+      backgroundColor: _iptvColors.panel, shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)), title: Text('Asignar EPG · ${widget.title}', style: TextStyle(color: _iptvColors.text, fontSize: 18, fontWeight: FontWeight.bold)),
       content: SizedBox(width: 500, height: (MediaQuery.sizeOf(context).height - 150).clamp(180.0, 420.0).toDouble(), child: Column(children: [
         Focus(onKeyEvent: (_, e) {
           if (e is KeyDownEvent && e.logicalKey == LogicalKeyboardKey.arrowDown) { _results.requestFocus(); return KeyEventResult.handled; }
           return KeyEventResult.ignored;
-        }, child: TextField(controller: _queryController, focusNode: _search, style: const TextStyle(color: Colors.white, fontSize: 14),
-          decoration: InputDecoration(prefixIcon: const Icon(Icons.search, color: Color(0xFF90CAF9)), hintText: 'Buscar canal EPG',
-            filled: true, fillColor: const Color(0xFF242A36), isDense: true,
+        }, child: TextField(controller: _queryController, focusNode: _search, style: TextStyle(color: _iptvColors.text, fontSize: 14),
+          decoration: InputDecoration(prefixIcon: Icon(Icons.search, color: _iptvColors.focus), hintText: 'Buscar canal EPG',
+            filled: true, fillColor: _iptvColors.button, isDense: true,
             enabledBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(7), borderSide: BorderSide.none),
-            focusedBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(7), borderSide: const BorderSide(color: Color(0xFF90CAF9))),
-            suffixIcon: IconButton(onPressed: () { _queryController.clear(); _filter(''); }, icon: const Icon(Icons.clear, size: 18))),
+            focusedBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(7), borderSide: BorderSide(color: _iptvColors.focus)),
+            suffixIcon: IconButton(onPressed: () { _queryController.clear(); _filter(''); }, icon: Icon(Icons.clear, size: 18))),
 
           onSubmitted: (_) => _results.requestFocus(),
           onChanged: _filter)),
@@ -6968,25 +7003,25 @@ class _EpgChannelPickerState extends State<_EpgChannelPicker> {
             return KeyEventResult.handled;
           }
           return KeyEventResult.ignored;
-        }, child: ExcludeFocus(child: rows.isEmpty ? const Center(child: Text('No hay canales EPG disponibles')) : ListView.builder(
+        }, child: ExcludeFocus(child: rows.isEmpty ? Center(child: Text('No hay canales EPG disponibles')) : ListView.builder(
           controller: _scroll, itemExtent: 44, itemCount: rows.length, itemBuilder: (_, i) {
             final id = rows[i];
             final focused = _results.hasFocus && i == _index;
-            final color = focused ? Colors.black : Colors.white;
+            final color = focused ? _iptvColors.focusedText : _iptvColors.text;
             return GestureDetector(onTap: () => Navigator.pop(context, id), child: Container(
               margin: const EdgeInsets.only(bottom: 2), padding: const EdgeInsets.symmetric(horizontal: 9),
-              decoration: BoxDecoration(color: focused ? const Color(0xFF90CAF9) : Colors.transparent, borderRadius: BorderRadius.circular(7)),
+              decoration: BoxDecoration(color: focused ? _iptvColors.focus : Colors.transparent, borderRadius: BorderRadius.circular(7)),
               child: Row(children: [
                 Expanded(child: Column(mainAxisAlignment: MainAxisAlignment.center, crossAxisAlignment: CrossAxisAlignment.start, children: [
                   Text(widget.names[id] ?? id, maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(color: color, fontSize: 13)),
-                  Text(id, maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(color: focused ? Colors.black87 : Colors.white70, fontSize: 11)),
+                  Text(id, maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(color: focused ? _iptvLegacy(Colors.black87,_iptvColors.focusedText) : _iptvColors.secondary, fontSize: 11)),
                 ])),
                 if (id == widget.selectedId) Icon(Icons.check, color: color, size: 17),
               ])));
           })))),
       ])),
-      actions: [TextButton(style: _iptvDialogButtonStyle, onPressed: () => Navigator.pop(context), child: const Text('Cancelar')),
-        TextButton(style: _iptvDialogButtonStyle, onPressed: () => Navigator.pop(context, ''), child: const Text('Restablecer automática'))],
+      actions: [TextButton(style: _iptvDialogButtonStyle, onPressed: () => Navigator.pop(context), child: Text('Cancelar')),
+        TextButton(style: _iptvDialogButtonStyle, onPressed: () => Navigator.pop(context, ''), child: Text('Restablecer automática'))],
     );
   }
 }
@@ -7052,27 +7087,27 @@ class _IptvBatchDialogState extends State<_IptvBatchDialog>{
   }
   Widget _row(int i){
     final id=_order[i],focused=!_actions&&i==_index;
-    final color=focused?Colors.black:Colors.white;
+    final color=focused? _iptvColors.focusedText :_iptvColors.text;
     final logo=widget.logos?[id]??'';
     return GestureDetector(onTap:(){setState((){_actions=false;_index=i;});_activate();},child:Container(
       margin:const EdgeInsets.only(bottom:4),padding:const EdgeInsets.symmetric(horizontal:10),
-      decoration:BoxDecoration(color:focused?const Color(0xFF90CAF9):const Color(0xFF242A36),borderRadius:BorderRadius.circular(8)),
+      decoration:BoxDecoration(color:focused?_iptvColors.focus:_iptvColors.button,borderRadius:BorderRadius.circular(8)),
       child:Row(children:[
         if(_checks)Icon(_selected.contains(id)?Icons.check_box:Icons.check_box_outline_blank,color:color)else SizedBox(width:30,child:Text('${i+1}',style:TextStyle(color:color))),
-        if(logo.isNotEmpty)...[const SizedBox(width:8),SizedBox(width:44,height:30,child:Image.network(logo,fit:BoxFit.contain,cacheWidth:128,errorBuilder:(_,__,___)=>const SizedBox.shrink()))],
-        const SizedBox(width:8),Expanded(child:Text(widget.names[id],maxLines:1,overflow:TextOverflow.ellipsis,style:TextStyle(color:color,fontSize:14))),
-        if(widget.linked?.contains(id)==true)Icon(Icons.link,color:focused?Colors.black:const Color(0xFF90CAF9),size:18),
+        if(logo.isNotEmpty)...[SizedBox(width:8),SizedBox(width:44,height:30,child:Image.network(logo,fit:BoxFit.contain,cacheWidth:128,errorBuilder:(_,__,___)=>SizedBox.shrink()))],
+        SizedBox(width:8),Expanded(child:Text(widget.names[id],maxLines:1,overflow:TextOverflow.ellipsis,style:TextStyle(color:color,fontSize:14))),
+        if(widget.linked?.contains(id)==true)Icon(Icons.link,color:focused? _iptvColors.focusedText :_iptvColors.focus,size:18),
         if(!_checks)Icon(focused&&_moving?Icons.swap_vert:Icons.drag_handle,color:color,size:18),
       ])));
   }
-  @override Widget build(BuildContext context)=>Dialog(backgroundColor:const Color(0xFF1B202A),insetPadding:const EdgeInsets.all(16),shape:RoundedRectangleBorder(borderRadius:BorderRadius.circular(14)),child:SizedBox(width:680,height:(MediaQuery.sizeOf(context).height-40).clamp(240.0,500.0).toDouble(),child:Padding(padding:const EdgeInsets.all(16),child:Focus(autofocus:true,onKeyEvent:_key,child:Column(crossAxisAlignment:CrossAxisAlignment.stretch,children:[
-    Text(widget.title,maxLines:1,overflow:TextOverflow.ellipsis,style:const TextStyle(fontSize:20,fontWeight:FontWeight.bold)),
-    Text(_checks?'${_selected.length} de ${_order.length} favoritos':_moving?'Moviendo · OK para soltar':'${_order.length} elementos · OK para seleccionar',style:const TextStyle(color:Colors.white70,fontSize:12)),
-    const SizedBox(height:10),
+  @override Widget build(BuildContext context)=>Dialog(backgroundColor:_iptvColors.panel,insetPadding:const EdgeInsets.all(16),shape:RoundedRectangleBorder(borderRadius:BorderRadius.circular(14)),child:SizedBox(width:680,height:(MediaQuery.sizeOf(context).height-40).clamp(240.0,500.0).toDouble(),child:Padding(padding:const EdgeInsets.all(16),child:Focus(autofocus:true,onKeyEvent:_key,child:Column(crossAxisAlignment:CrossAxisAlignment.stretch,children:[
+    Text(widget.title,maxLines:1,overflow:TextOverflow.ellipsis,style:TextStyle(fontSize:20,fontWeight:FontWeight.bold)),
+    Text(_checks?'${_selected.length} de ${_order.length} favoritos':_moving?'Moviendo · OK para soltar':'${_order.length} elementos · OK para seleccionar',style:TextStyle(color:_iptvColors.secondary,fontSize:12)),
+    SizedBox(height:10),
     Expanded(child:ListView.builder(controller:_scroll,itemExtent:48,itemCount:_order.length,itemBuilder:(_,i)=>_row(i))),
-    const SizedBox(height:8),
-    Row(children:[for(var i=0;i<_buttons.length;i++)Expanded(child:GestureDetector(onTap:(){setState((){_actions=true;_action=i;});_activate();},child:Container(margin:const EdgeInsets.symmetric(horizontal:3),padding:const EdgeInsets.symmetric(vertical:10,horizontal:4),decoration:BoxDecoration(color:_actions&&_action==i?const Color(0xFF90CAF9):const Color(0xFF303B4D),borderRadius:BorderRadius.circular(8)),child:Text(_buttons[i],textAlign:TextAlign.center,maxLines:2,style:TextStyle(color:_actions&&_action==i?Colors.black:Colors.white,fontSize:12,fontWeight:FontWeight.w600)))))]),
-    const SizedBox(height:6),Text(_checks?'↑ ↓ Navegar · OK Marcar · ← → Acciones':'↑ ↓ Navegar / mover · OK Seleccionar / soltar · ← → Acciones',textAlign:TextAlign.center,style:const TextStyle(color:Colors.white70,fontSize:11)),
+    SizedBox(height:8),
+    Row(children:[for(var i=0;i<_buttons.length;i++)Expanded(child:GestureDetector(onTap:(){setState((){_actions=true;_action=i;});_activate();},child:Container(margin:const EdgeInsets.symmetric(horizontal:3),padding:const EdgeInsets.symmetric(vertical:10,horizontal:4),decoration:BoxDecoration(color:_actions&&_action==i?_iptvColors.focus:_iptvLegacy(const Color(0xFF303B4D),_iptvColors.button),borderRadius:BorderRadius.circular(8)),child:Text(_buttons[i],textAlign:TextAlign.center,maxLines:2,style:TextStyle(color:_actions&&_action==i? _iptvColors.focusedText :_iptvColors.text,fontSize:12,fontWeight:FontWeight.w600)))))]),
+    SizedBox(height:6),Text(_checks?'↑ ↓ Navegar · OK Marcar · ← → Acciones':'↑ ↓ Navegar / mover · OK Seleccionar / soltar · ← → Acciones',textAlign:TextAlign.center,style:TextStyle(color:_iptvColors.secondary,fontSize:11)),
   ]))))); 
 }
 
@@ -7151,21 +7186,21 @@ class _IptvSearchDialogState extends State<_IptvSearchDialog>{
     return KeyEventResult.ignored;
   }
   void _finishEdit(){setState((){_editing=false;_zone=2;});WidgetsBinding.instance.addPostFrameCallback((_){if(mounted)_focus.requestFocus();});}
-  Widget _bar(String text,int zone)=>GestureDetector(onTap:(){setState(()=>_zone=zone);unawaited(_activate());},child:Container(padding:const EdgeInsets.all(10),decoration:BoxDecoration(color:_zone==zone?const Color(0xFF90CAF9):const Color(0xFF242A36),borderRadius:BorderRadius.circular(8)),child:Text(text,style:TextStyle(color:_zone==zone?Colors.black:Colors.white))));
-  @override Widget build(BuildContext context)=>Dialog(backgroundColor:const Color(0xFF1B202A),child:SizedBox(width:700,height:(MediaQuery.sizeOf(context).height-50).clamp(240.0,500.0).toDouble(),child:Padding(padding:const EdgeInsets.all(16),child:Focus(focusNode:_focus,autofocus:true,onKeyEvent:_key,child:Column(crossAxisAlignment:CrossAxisAlignment.stretch,children:[
-    const Text('Buscar en TV en vivo',style:TextStyle(fontSize:20,fontWeight:FontWeight.bold)),const SizedBox(height:8),
-    _bar(_programmes?'Buscar programas  ·  ← → Cambiar':'Buscar canales  ·  ← → Cambiar',0),const SizedBox(height:6),
+  Widget _bar(String text,int zone)=>GestureDetector(onTap:(){setState(()=>_zone=zone);unawaited(_activate());},child:Container(padding:const EdgeInsets.all(10),decoration:BoxDecoration(color:_zone==zone?_iptvColors.focus:_iptvColors.button,borderRadius:BorderRadius.circular(8)),child:Text(text,style:TextStyle(color:_zone==zone? _iptvColors.focusedText :_iptvColors.text))));
+  @override Widget build(BuildContext context)=>Dialog(backgroundColor:_iptvColors.panel,child:SizedBox(width:700,height:(MediaQuery.sizeOf(context).height-50).clamp(240.0,500.0).toDouble(),child:Padding(padding:const EdgeInsets.all(16),child:Focus(focusNode:_focus,autofocus:true,onKeyEvent:_key,child:Column(crossAxisAlignment:CrossAxisAlignment.stretch,children:[
+    Text('Buscar en TV en vivo',style:TextStyle(fontSize:20,fontWeight:FontWeight.bold)),SizedBox(height:8),
+    _bar(_programmes?'Buscar programas  ·  ← → Cambiar':'Buscar canales  ·  ← → Cambiar',0),SizedBox(height:6),
     _bar(_query.text.isEmpty?'Introducir búsqueda':_query.text,1),
-    const SizedBox(height:8),
-    Expanded(child:_busy?const Center(child:CircularProgressIndicator()):_hits.isEmpty?const Center(child:Text('Sin resultados')):ListView.builder(controller:_scroll,itemExtent:_resultExtent,itemCount:_hits.length,itemBuilder:(_,i){
-      final hit=_hits[i],c=hit.channel,p=hit.programme,active=_zone==2&&_index==i;final color=active?Colors.black:Colors.white;final logo=widget.logo(c);
-      return GestureDetector(onTap:(){setState((){_zone=2;_index=i;});unawaited(_activate());},onLongPress:(){setState((){_zone=2;_index=i;});unawaited(_context());},child:Container(margin:const EdgeInsets.only(bottom:4),padding:const EdgeInsets.all(6),decoration:BoxDecoration(color:active?const Color(0xFF90CAF9):const Color(0xFF242A36),borderRadius:BorderRadius.circular(8)),child:Row(children:[
+    SizedBox(height:8),
+    Expanded(child:_busy?Center(child:CircularProgressIndicator()):_hits.isEmpty?Center(child:Text('Sin resultados')):ListView.builder(controller:_scroll,itemExtent:_resultExtent,itemCount:_hits.length,itemBuilder:(_,i){
+      final hit=_hits[i],c=hit.channel,p=hit.programme,active=_zone==2&&_index==i;final color=active? _iptvColors.focusedText :_iptvColors.text;final logo=widget.logo(c);
+      return GestureDetector(onTap:(){setState((){_zone=2;_index=i;});unawaited(_activate());},onLongPress:(){setState((){_zone=2;_index=i;});unawaited(_context());},child:Container(margin:const EdgeInsets.only(bottom:4),padding:const EdgeInsets.all(6),decoration:BoxDecoration(color:active?_iptvColors.focus:_iptvColors.button,borderRadius:BorderRadius.circular(8)),child:Row(children:[
         SizedBox(width:48,height:36,child:logo.isEmpty?Icon(Icons.tv,color:color):Image.network(logo,fit:BoxFit.contain,cacheWidth:128,errorBuilder:(_,__,___)=>Icon(Icons.tv,color:color))),
-        const SizedBox(width:8),Expanded(child:Column(mainAxisAlignment:MainAxisAlignment.center,crossAxisAlignment:CrossAxisAlignment.start,children:[Text(p==null?widget.name(c):epgPlainText(p.title),maxLines:1,overflow:TextOverflow.ellipsis,style:TextStyle(color:color,fontWeight:FontWeight.bold)),if(p!=null)Text('${widget.name(c)} · ${p.start.toLocal().day}/${p.start.toLocal().month} ${p.start.toLocal().hour.toString().padLeft(2,'0')}:${p.start.toLocal().minute.toString().padLeft(2,'0')}',maxLines:1,overflow:TextOverflow.ellipsis,style:TextStyle(color:color,fontSize:12)),Text('${c.sourceName} / ${c.group}',maxLines:1,overflow:TextOverflow.ellipsis,style:TextStyle(color:active?Colors.black87:const Color(0xFF90CAF9),fontSize:12))])),
-        if(widget.associated(c))Icon(Icons.link,color:active?Colors.black:const Color(0xFF90CAF9)),
+        SizedBox(width:8),Expanded(child:Column(mainAxisAlignment:MainAxisAlignment.center,crossAxisAlignment:CrossAxisAlignment.start,children:[Text(p==null?widget.name(c):epgPlainText(p.title),maxLines:1,overflow:TextOverflow.ellipsis,style:TextStyle(color:color,fontWeight:FontWeight.bold)),if(p!=null)Text('${widget.name(c)} · ${p.start.toLocal().day}/${p.start.toLocal().month} ${p.start.toLocal().hour.toString().padLeft(2,'0')}:${p.start.toLocal().minute.toString().padLeft(2,'0')}',maxLines:1,overflow:TextOverflow.ellipsis,style:TextStyle(color:color,fontSize:12)),Text('${c.sourceName} / ${c.group}',maxLines:1,overflow:TextOverflow.ellipsis,style:TextStyle(color:active? _iptvLegacy(Colors.black87,_iptvColors.focusedText) :_iptvColors.focus,fontSize:12))])),
+        if(widget.associated(c))Icon(Icons.link,color:active? _iptvColors.focusedText :_iptvColors.focus),
       ])));
     })),
-    const Text('OK Abrir · OK prolongado / MENÚ Opciones · ATRÁS Volver',textAlign:TextAlign.center,style:TextStyle(fontSize:11,color:Colors.white70)),
+    Text('OK Abrir · OK prolongado / MENÚ Opciones · ATRÁS Volver',textAlign:TextAlign.center,style:TextStyle(fontSize:11,color:_iptvColors.secondary)),
   ])))));
 }
 
@@ -7211,32 +7246,32 @@ class _ExistingSourceGroupPickerState extends State<_ExistingSourceGroupPicker> 
     return KeyEventResult.ignored;
   }
   @override Widget build(BuildContext context) => Dialog(
-    backgroundColor: const Color(0xFF1B202A),
+    backgroundColor: _iptvColors.panel,
     child: SizedBox(width: 650, height: (MediaQuery.sizeOf(context).height - 70).clamp(200.0, 460.0).toDouble(),
       child: Padding(padding: const EdgeInsets.all(16), child: Focus(focusNode: _focus, autofocus: true, onKeyEvent: _key,
         child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-          const Text('Añadir a grupo de fuentes alternativas', style: TextStyle(fontSize:20,fontWeight:FontWeight.bold)),
-          const SizedBox(height:6),
-          Text('Canal: ${widget.channelName}', maxLines:1, overflow:TextOverflow.ellipsis, style:const TextStyle(color:Colors.white70)),
-          const SizedBox(height:12),
+          Text('Añadir a grupo de fuentes alternativas', style: TextStyle(fontSize:20,fontWeight:FontWeight.bold)),
+          SizedBox(height:6),
+          Text('Canal: ${widget.channelName}', maxLines:1, overflow:TextOverflow.ellipsis, style:TextStyle(color:_iptvColors.secondary)),
+          SizedBox(height:12),
           Expanded(child: ListView.builder(controller:_scroll,itemExtent:_extent,itemCount:widget.entries.length,itemBuilder:(_,i) {
             final entry=widget.entries[i], active=i==_index;
-            final color=active?Colors.black:Colors.white;
+            final color=active? _iptvColors.focusedText :_iptvColors.text;
             return GestureDetector(onTap:(){setState(()=>_index=i);_choose();},child:Container(
               margin:const EdgeInsets.only(bottom:4),padding:const EdgeInsets.all(8),
-              decoration:BoxDecoration(color:active?const Color(0xFF90CAF9):const Color(0xFF242A36),borderRadius:BorderRadius.circular(8)),
+              decoration:BoxDecoration(color:active?_iptvColors.focus:_iptvColors.button,borderRadius:BorderRadius.circular(8)),
               child:Row(children:[
                 SizedBox(width:48,height:38,child:entry.logo.isEmpty?Icon(Icons.tv,color:color):Image.network(entry.logo,fit:BoxFit.contain,cacheWidth:128,errorBuilder:(_,__,___)=>Icon(Icons.tv,color:color))),
-                const SizedBox(width:10),
+                SizedBox(width:10),
                 Expanded(child:Column(mainAxisAlignment:MainAxisAlignment.center,crossAxisAlignment:CrossAxisAlignment.start,children:[
                   Text(entry.name,maxLines:1,overflow:TextOverflow.ellipsis,style:TextStyle(color:color,fontWeight:FontWeight.bold)),
-                  Text(entry.origin,maxLines:1,overflow:TextOverflow.ellipsis,style:TextStyle(color:active?Colors.black87:const Color(0xFF90CAF9),fontSize:12)),
+                  Text(entry.origin,maxLines:1,overflow:TextOverflow.ellipsis,style:TextStyle(color:active? _iptvLegacy(Colors.black87,_iptvColors.focusedText) :_iptvColors.focus,fontSize:12)),
                 ])),
                 Text('${entry.count} fuentes',style:TextStyle(color:color,fontSize:12)),
               ])));
           })),
-          const SizedBox(height:8),
-          const Text('OK Añadir · ATRÁS Cancelar',textAlign:TextAlign.center,style:TextStyle(fontSize:12,color:Colors.white70)),
+          SizedBox(height:8),
+          Text('OK Añadir · ATRÁS Cancelar',textAlign:TextAlign.center,style:TextStyle(fontSize:12,color:_iptvColors.secondary)),
         ])))));
 }
 
@@ -7358,73 +7393,73 @@ class _SourceAssociationDialogState extends State<_SourceAssociationDialog> {
     onKeyEvent:(_,event)=>_keys(zone,event),child:child);
   Widget _tile({required bool focused,required Widget child,required VoidCallback action,double height=54})=>GestureDetector(
     onTap:action,child:Container(height:height,margin:const EdgeInsets.symmetric(vertical:3),padding:const EdgeInsets.symmetric(horizontal:9),
-      decoration:BoxDecoration(color:focused?const Color(0xFF90CAF9):const Color(0xFF242A36),borderRadius:BorderRadius.circular(8)),
-      child:DefaultTextStyle.merge(style:TextStyle(color:focused?Colors.black:Colors.white,fontSize:13),child:IconTheme.merge(data:IconThemeData(color:focused?Colors.black:Colors.white70,size:18),child:child))));
+      decoration:BoxDecoration(color:focused?_iptvColors.focus:_iptvColors.button,borderRadius:BorderRadius.circular(8)),
+      child:DefaultTextStyle.merge(style:TextStyle(color:focused? _iptvColors.focusedText :_iptvColors.text,fontSize:13),child:IconTheme.merge(data:IconThemeData(color:focused? _iptvColors.focusedText :_iptvColors.secondary,size:18),child:child))));
   Widget _channelText(String id)=>Expanded(child:Column(mainAxisAlignment:MainAxisAlignment.center,crossAxisAlignment:CrossAxisAlignment.start,children:[
-    Text(widget.name(id),maxLines:1,overflow:TextOverflow.ellipsis,style:const TextStyle(fontWeight:FontWeight.w600)),
-    Text(widget.origin(id),maxLines:1,overflow:TextOverflow.ellipsis,style:const TextStyle(fontSize:11)),
+    Text(widget.name(id),maxLines:1,overflow:TextOverflow.ellipsis,style:TextStyle(fontWeight:FontWeight.w600)),
+    Text(widget.origin(id),maxLines:1,overflow:TextOverflow.ellipsis,style:TextStyle(fontSize:11)),
   ]));
-  Widget _panel(String title,Widget child)=>Expanded(child:Container(padding:const EdgeInsets.all(10),decoration:BoxDecoration(color:const Color(0xFF171C25),borderRadius:BorderRadius.circular(12)),child:Column(crossAxisAlignment:CrossAxisAlignment.stretch,children:[
-    Text(title,style:const TextStyle(color:Color(0xFF90CAF9),fontSize:14,fontWeight:FontWeight.bold)),const SizedBox(height:8),Expanded(child:child),
+  Widget _panel(String title,Widget child)=>Expanded(child:Container(padding:const EdgeInsets.all(10),decoration:BoxDecoration(color:_iptvLegacy(const Color(0xFF171C25),_iptvColors.panel),borderRadius:BorderRadius.circular(12)),child:Column(crossAxisAlignment:CrossAxisAlignment.stretch,children:[
+    Text(title,style:TextStyle(color:_iptvColors.focus,fontSize:14,fontWeight:FontWeight.bold)),SizedBox(height:8),Expanded(child:child),
   ])));
   @override Widget build(BuildContext context){
     final screen=MediaQuery.sizeOf(context);
     final settings=['Conmutación automática','Tiempo de espera','Última fuente válida','Aviso de cambio','Guardar asociación','Cancelar'];
     final values=[_auto?'Sí':'No','${_seconds}s',_prefer?'Sí':'No',_notice?'Sí':'No','',''];
-    return Dialog(backgroundColor:const Color(0xFF1B202A),insetPadding:const EdgeInsets.all(14),shape:RoundedRectangleBorder(borderRadius:BorderRadius.circular(14)),
+    return Dialog(backgroundColor:_iptvColors.panel,insetPadding:const EdgeInsets.all(14),shape:RoundedRectangleBorder(borderRadius:BorderRadius.circular(14)),
       child:SizedBox(width:screen.width-28,height:screen.height-28,child:Padding(padding:const EdgeInsets.all(12),child:Column(crossAxisAlignment:CrossAxisAlignment.stretch,children:[
         Row(children:[
-          SizedBox(width:72,height:44,child:widget.channelLogo.isEmpty?const Icon(Icons.tv,size:32):Image.network(widget.channelLogo,fit:BoxFit.contain,cacheWidth:192,errorBuilder:(_,__,___)=>const Icon(Icons.tv,size:32))),
-          const SizedBox(width:12),Expanded(child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
-            Text(widget.channelName,maxLines:1,overflow:TextOverflow.ellipsis,style:const TextStyle(fontSize:21,fontWeight:FontWeight.bold)),
-            Text('Fuentes alternativas · ${_ids.length-1} asociadas',style:const TextStyle(color:Colors.white70,fontSize:12)),
+          SizedBox(width:72,height:44,child:widget.channelLogo.isEmpty?Icon(Icons.tv,size:32):Image.network(widget.channelLogo,fit:BoxFit.contain,cacheWidth:192,errorBuilder:(_,__,___)=>Icon(Icons.tv,size:32))),
+          SizedBox(width:12),Expanded(child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
+            Text(widget.channelName,maxLines:1,overflow:TextOverflow.ellipsis,style:TextStyle(fontSize:21,fontWeight:FontWeight.bold)),
+            Text('Fuentes alternativas · ${_ids.length-1} asociadas',style:TextStyle(color:_iptvColors.secondary,fontSize:12)),
           ])),
-        ]),const SizedBox(height:10),
+        ]),SizedBox(height:10),
         Expanded(child:Row(crossAxisAlignment:CrossAxisAlignment.stretch,children:[
           _panel('Buscar canales',Column(crossAxisAlignment:CrossAxisAlignment.stretch,children:[
-            _editing?TextField(controller:_query,autofocus:true,textInputAction:TextInputAction.search,onChanged:(q)=>setState((){_results=widget.search(q);_result=0;}),onSubmitted:(_){setState(()=>_editing=false);WidgetsBinding.instance.addPostFrameCallback((_) {if(mounted)(_results.isEmpty?_searchFocus:_resultsFocus).requestFocus();});},decoration:const InputDecoration(isDense:true,prefixIcon:Icon(Icons.search),hintText:'Buscar',border:OutlineInputBorder())):
-            _zone(_searchFocus,0,_tile(focused:_searchFocus.hasFocus,height:38,action:()=>setState(()=>_editing=true),child:Row(children:[const Icon(Icons.search),const SizedBox(width:7),Expanded(child:Text(_query.text.isEmpty?'Buscar canal':_query.text,maxLines:1,overflow:TextOverflow.ellipsis))]))),
-            const SizedBox(height:4),
-            Expanded(child:_zone(_resultsFocus,1,_results.isEmpty?const Center(child:Text('Sin resultados')):ListView.builder(controller:_resultScroll,itemExtent:54,itemCount:_results.length,itemBuilder:(_,i){
-              final id=_results[i];return _tile(height:48,focused:_resultsFocus.hasFocus&&_result==i,action:(){_resultsFocus.requestFocus();setState(()=>_result=i);_selectResult(i);},child:Row(children:[Icon(_ids.contains(id)?Icons.check_box:Icons.check_box_outline_blank),const SizedBox(width:7),_channelText(id)]));
+            _editing?TextField(controller:_query,autofocus:true,textInputAction:TextInputAction.search,onChanged:(q)=>setState((){_results=widget.search(q);_result=0;}),onSubmitted:(_){setState(()=>_editing=false);WidgetsBinding.instance.addPostFrameCallback((_) {if(mounted)(_results.isEmpty?_searchFocus:_resultsFocus).requestFocus();});},decoration:InputDecoration(isDense:true,prefixIcon:Icon(Icons.search),hintText:'Buscar',border:OutlineInputBorder())):
+            _zone(_searchFocus,0,_tile(focused:_searchFocus.hasFocus,height:38,action:()=>setState(()=>_editing=true),child:Row(children:[Icon(Icons.search),SizedBox(width:7),Expanded(child:Text(_query.text.isEmpty?'Buscar canal':_query.text,maxLines:1,overflow:TextOverflow.ellipsis))]))),
+            SizedBox(height:4),
+            Expanded(child:_zone(_resultsFocus,1,_results.isEmpty?Center(child:Text('Sin resultados')):ListView.builder(controller:_resultScroll,itemExtent:54,itemCount:_results.length,itemBuilder:(_,i){
+              final id=_results[i];return _tile(height:48,focused:_resultsFocus.hasFocus&&_result==i,action:(){_resultsFocus.requestFocus();setState(()=>_result=i);_selectResult(i);},child:Row(children:[Icon(_ids.contains(id)?Icons.check_box:Icons.check_box_outline_blank),SizedBox(width:7),_channelText(id)]));
             }))),
           ])),
-          const SizedBox(width:10),
+          SizedBox(width:10),
           _panel('Prioridad de fuentes',Column(crossAxisAlignment:CrossAxisAlignment.stretch,children:[
-            const Text('1 = principal · EPG compartida',style:TextStyle(fontSize:11,color:Colors.white70)),
+            Text('1 = principal · EPG compartida',style:TextStyle(fontSize:11,color:_iptvColors.secondary)),
             Expanded(child:_zone(_sourcesFocus,2,ListView.builder(controller:_sourceScroll,itemExtent:54,itemCount:_ids.length,itemBuilder:(_,i){
-              final id=_ids[i];return _tile(height:48,focused:_sourcesFocus.hasFocus&&_source==i,action:(){_sourcesFocus.requestFocus();setState(()=>_source=i);},child:Row(children:[Text('${i+1}',style:const TextStyle(fontWeight:FontWeight.bold)),const SizedBox(width:8),_channelText(id),if(id!=widget.channelId)GestureDetector(onTap:(){setState((){_ids.remove(id);_source=_source.clamp(0,_ids.length-1).toInt();_reorder=false;});},child:const Icon(Icons.delete_outline)),if(_sourcesFocus.hasFocus&&_source==i)Icon(_reorder?Icons.swap_vert:Icons.unfold_more)]));
+              final id=_ids[i];return _tile(height:48,focused:_sourcesFocus.hasFocus&&_source==i,action:(){_sourcesFocus.requestFocus();setState(()=>_source=i);},child:Row(children:[Text('${i+1}',style:TextStyle(fontWeight:FontWeight.bold)),SizedBox(width:8),_channelText(id),if(id!=widget.channelId)GestureDetector(onTap:(){setState((){_ids.remove(id);_source=_source.clamp(0,_ids.length-1).toInt();_reorder=false;});},child:Icon(Icons.delete_outline)),if(_sourcesFocus.hasFocus&&_source==i)Icon(_reorder?Icons.swap_vert:Icons.unfold_more)]));
             }),autofocus:true)),
             Row(children:[
-              Expanded(child:Text(_reorder?'↑ ↓ Cambiar orden · OK Terminar':'OK Reordenar · MENÚ Quitar',style:const TextStyle(fontSize:11,color:Colors.white70))),
-              GestureDetector(onTap:(){setState(()=>_reorder=true);_moveSource(-1);setState(()=>_reorder=false);},child:const Icon(Icons.arrow_upward,size:20)),
-              const SizedBox(width:10),
-              GestureDetector(onTap:(){setState(()=>_reorder=true);_moveSource(1);setState(()=>_reorder=false);},child:const Icon(Icons.arrow_downward,size:20)),
+              Expanded(child:Text(_reorder?'↑ ↓ Cambiar orden · OK Terminar':'OK Reordenar · MENÚ Quitar',style:TextStyle(fontSize:11,color:_iptvColors.secondary))),
+              GestureDetector(onTap:(){setState(()=>_reorder=true);_moveSource(-1);setState(()=>_reorder=false);},child:Icon(Icons.arrow_upward,size:20)),
+              SizedBox(width:10),
+              GestureDetector(onTap:(){setState(()=>_reorder=true);_moveSource(1);setState(()=>_reorder=false);},child:Icon(Icons.arrow_downward,size:20)),
             ]),
           ])),
-          const SizedBox(width:10),
+          SizedBox(width:10),
           _panel('Vista previa y configuración',LayoutBuilder(builder:(context,box){
             final rowHeight=((box.maxHeight-62)/6).clamp(24.0,38.0).toDouble();
             final videoHeight=(box.maxHeight-6*rowHeight-22).clamp(0.0,box.maxWidth*9/16).toDouble();
             return Column(crossAxisAlignment:CrossAxisAlignment.stretch,children:[
-              widget.preview(videoHeight),const SizedBox(height:4),
+              widget.preview(videoHeight),SizedBox(height:4),
               Expanded(child:_zone(_settingsFocus,3,ListView(controller:_settingsPanelScroll,itemExtent:rowHeight,padding:EdgeInsets.zero,physics:const ClampingScrollPhysics(),children:[
                 for(int i=0;i<6;i++)_tile(height:rowHeight-6,focused:_settingsFocus.hasFocus&&_setting==i,action:(){_settingsFocus.requestFocus();setState(()=>_setting=i);_settingAction(i);},child:Row(children:[
                   Expanded(child:Text(settings[i],maxLines:1,overflow:TextOverflow.ellipsis,style:TextStyle(fontWeight:i==4?FontWeight.bold:FontWeight.normal))),
-                  if(i<4)Text(values[i],style:const TextStyle(fontWeight:FontWeight.bold)),if(i==4)const Icon(Icons.check),if(i==5)const Icon(Icons.close),
+                  if(i<4)Text(values[i],style:TextStyle(fontWeight:FontWeight.bold)),if(i==4)Icon(Icons.check),if(i==5)Icon(Icons.close),
                 ])),
               ]))),
             ]);
           })),
-        ])),const SizedBox(height:8),
-        const Text('← → Cambiar panel    ↑ ↓ Navegar    OK Seleccionar    OK largo Probar    MENÚ Quitar    ATRÁS Cancelar',textAlign:TextAlign.center,style:TextStyle(fontSize:11,color:Colors.white70)),
+        ])),SizedBox(height:8),
+        Text('← → Cambiar panel    ↑ ↓ Navegar    OK Seleccionar    OK largo Probar    MENÚ Quitar    ATRÁS Cancelar',textAlign:TextAlign.center,style:TextStyle(fontSize:11,color:_iptvColors.secondary)),
       ]))));
   }
 }
 
-final _iptvDialogButtonStyle = ButtonStyle(
-  backgroundColor: WidgetStateProperty.resolveWith((states) => states.contains(WidgetState.focused) ? const Color(0xFF90CAF9) : Colors.transparent),
-  foregroundColor: WidgetStateProperty.resolveWith((states) => states.contains(WidgetState.focused) ? Colors.black : Colors.white),
+ButtonStyle get _iptvDialogButtonStyle => ButtonStyle(
+  backgroundColor: WidgetStateProperty.resolveWith((states) => states.contains(WidgetState.focused) ? _iptvColors.focus : Colors.transparent),
+  foregroundColor: WidgetStateProperty.resolveWith((states) => states.contains(WidgetState.focused) ? _iptvColors.focusedText : _iptvColors.text),
   shape: WidgetStatePropertyAll(RoundedRectangleBorder(borderRadius: BorderRadius.circular(7))),
 );
 
@@ -7448,7 +7483,7 @@ class _ProgrammeInfoDialogState extends State<_ProgrammeInfoDialog>{
   bool _actionBusy=false;
   List<int> get _actions {final p=widget.entries[_index];return [if(widget.canRecord(p)||widget.isRecorded(p))0,if(p.start.isAfter(DateTime.now())||widget.isReminded(p))1];}
   Future<void> _runAction(int action) async {if(_actionBusy||!_actions.contains(action))return;setState((){_action=-1;_actionBusy=true;});try{final p=widget.entries[_index];if(action==0){await widget.onRecord(p);}else{await widget.onReminder(p);}}finally{if(mounted){setState(()=>_actionBusy=false);_focus.requestFocus();}}}
-  Widget _actionButton(int id,bool marked)=>GestureDetector(onTap:()=>unawaited(_runAction(id)),child:Container(width:34,height:30,decoration:BoxDecoration(color:_action==id?const Color(0xFF90CAF9):const Color(0xFF303948),borderRadius:BorderRadius.circular(6)),child:Icon(id==0?(marked?Icons.fiber_manual_record:Icons.radio_button_unchecked):marked?Icons.notifications_active:Icons.notifications_none,size:20,color:id==0?(marked?Colors.redAccent:_action==id?Colors.black:Colors.white):_action==id?Colors.black:marked?const Color(0xFF90CAF9):Colors.white)));
+  Widget _actionButton(int id,bool marked)=>GestureDetector(onTap:()=>unawaited(_runAction(id)),child:Container(width:34,height:30,decoration:BoxDecoration(color:_action==id?_iptvColors.focus:_iptvLegacy(const Color(0xFF303948),_iptvColors.button),borderRadius:BorderRadius.circular(6)),child:Icon(id==0?(marked?Icons.fiber_manual_record:Icons.radio_button_unchecked):marked?Icons.notifications_active:Icons.notifications_none,size:20,color:id==0?(marked?Colors.redAccent:_action==id? _iptvColors.focusedText :_iptvColors.text):_action==id? _iptvColors.focusedText :marked?_iptvColors.focus:_iptvColors.text)));
   final _scroll=ScrollController();
   final _focus=FocusNode();
   String _time(DateTime d){final t=d.toLocal();return '${t.hour.toString().padLeft(2,'0')}:${t.minute.toString().padLeft(2,'0')}';}
@@ -7459,8 +7494,8 @@ class _ProgrammeInfoDialogState extends State<_ProgrammeInfoDialog>{
     final p=widget.entries[_index],now=DateTime.now();
     final live=!now.isBefore(p.start)&&now.isBefore(p.stop);
     final minutes=p.stop.difference(p.start).inMinutes;
-    const blue=Color(0xFF90CAF9);
-    return Dialog(backgroundColor:const Color(0xFF1B202A),insetPadding:const EdgeInsets.symmetric(horizontal:28,vertical:24),shape:RoundedRectangleBorder(borderRadius:BorderRadius.circular(14)),child:Focus(focusNode:_focus,autofocus:true,onKeyEvent:(_,event){
+    final blue =_iptvColors.focus;
+    return Dialog(backgroundColor:_iptvColors.panel,insetPadding:const EdgeInsets.symmetric(horizontal:28,vertical:24),shape:RoundedRectangleBorder(borderRadius:BorderRadius.circular(14)),child:Focus(focusNode:_focus,autofocus:true,onKeyEvent:(_,event){
       final k=event.logicalKey;
       final actions=_actions;
       if(_actionBusy)return KeyEventResult.handled;
@@ -7486,9 +7521,9 @@ class _ProgrammeInfoDialogState extends State<_ProgrammeInfoDialog>{
         }
       }return KeyEventResult.ignored;
     },child:ConstrainedBox(constraints:const BoxConstraints(maxWidth:900,maxHeight:490),child:Padding(padding:const EdgeInsets.all(20),child:Column(crossAxisAlignment:CrossAxisAlignment.stretch,children:[
-      Row(children:[const Expanded(child:Text('Información del programa',style:TextStyle(color:Colors.white70,fontSize:14))),Text(_time(now),style:const TextStyle(color:blue,fontSize:15))]),
-      const SizedBox(height:7),
-      const Divider(color:Colors.white24),
+      Row(children:[Expanded(child:Text('Información del programa',style:TextStyle(color:_iptvColors.secondary,fontSize:14))),Text(_time(now),style:TextStyle(color:blue,fontSize:15))]),
+      SizedBox(height:7),
+      Divider(color:Colors.white24),
       Expanded(child:Row(crossAxisAlignment:CrossAxisAlignment.start,children:[
         SizedBox(width:30,child:Center(child:Icon(Icons.chevron_left,size:30,color:_index>0?blue:Colors.white24))),
         Flexible(flex:3,child:LayoutBuilder(builder:(_,constraints){
@@ -7496,33 +7531,33 @@ class _ProgrammeInfoDialogState extends State<_ProgrammeInfoDialog>{
           final posterHeight=(h*(_actions.isEmpty ? 0.575 : 0.50)).clamp(0.0,212.75).toDouble();
           return Column(mainAxisAlignment:MainAxisAlignment.center,children:[
             if(p.poster.startsWith('http'))...[
-              SizedBox(height:posterHeight,width:posterHeight*2/3,child:ClipRRect(borderRadius:BorderRadius.circular(10),child:Image.network(p.poster,key:ValueKey(p.poster),fit:BoxFit.cover,cacheHeight:480,errorBuilder:(_,__,___)=>const Icon(Icons.image_not_supported_outlined,color:Colors.white38,size:42)))),
+              SizedBox(height:posterHeight,width:posterHeight*2/3,child:ClipRRect(borderRadius:BorderRadius.circular(10),child:Image.network(p.poster,key:ValueKey(p.poster),fit:BoxFit.cover,cacheHeight:480,errorBuilder:(_,__,___)=>Icon(Icons.image_not_supported_outlined,color:Colors.white38,size:42)))),
               SizedBox(height:h*.025),
             ],
-            SizedBox(height:(h*.15).clamp(0.0,62.0).toDouble(),width:112,child:widget.channelLogo.isNotEmpty?Image.network(widget.channelLogo,fit:BoxFit.contain,cacheWidth:256,errorBuilder:(_,__,___)=>const Icon(Icons.tv,color:Colors.white54)):const Icon(Icons.tv,color:Colors.white54)),
-            if(_actions.isNotEmpty)...[SizedBox(height:h*.045),Row(mainAxisAlignment:MainAxisAlignment.center,children:[for(final id in _actions)...[if(id!=_actions.first)const SizedBox(width:8),_actionButton(id,id==0?widget.isRecorded(p):widget.isReminded(p))]])],
-            const SizedBox(height:8),
+            SizedBox(height:(h*.15).clamp(0.0,62.0).toDouble(),width:112,child:widget.channelLogo.isNotEmpty?Image.network(widget.channelLogo,fit:BoxFit.contain,cacheWidth:256,errorBuilder:(_,__,___)=>Icon(Icons.tv,color:_iptvLegacy(Colors.white54,_iptvColors.secondary))):Icon(Icons.tv,color:_iptvLegacy(Colors.white54,_iptvColors.secondary))),
+            if(_actions.isNotEmpty)...[SizedBox(height:h*.045),Row(mainAxisAlignment:MainAxisAlignment.center,children:[for(final id in _actions)...[if(id!=_actions.first)SizedBox(width:8),_actionButton(id,id==0?widget.isRecorded(p):widget.isReminded(p))]])],
+            SizedBox(height:8),
           ]);
-        })),const SizedBox(width:18),
+        })),SizedBox(width:18),
         Expanded(flex:8,child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
-          EpgColorText(p.title,maxLines:2,overflow:TextOverflow.ellipsis,style:const TextStyle(color:Colors.white,fontSize:25,fontWeight:FontWeight.bold)),
-          const SizedBox(height:5),Text('${_date(p.start)}',style:const TextStyle(color:blue,fontSize:14)),
-          const SizedBox(height:5),Text('${_time(p.start)} – ${_time(p.stop)} · $minutes min',style:const TextStyle(color:Colors.white70,fontSize:14)),
-          if(live)...[const SizedBox(height:6),Row(children:[const Text('En emisión',style:TextStyle(color:blue)),const Spacer(),Text('${p.stop.difference(now).inMinutes} min restantes',style:const TextStyle(color:Colors.white70,fontSize:12))]),const SizedBox(height:4),LinearProgressIndicator(value:(now.difference(p.start).inSeconds/p.stop.difference(p.start).inSeconds.clamp(1,99999999)).clamp(0.0,1.0).toDouble(),color:blue,backgroundColor:Colors.white24,minHeight:3)],
-          if (p.subtitle.isNotEmpty) Padding(padding: const EdgeInsets.only(top: 6), child: EpgColorText(p.subtitle, maxLines: 2, overflow: TextOverflow.ellipsis, style: const TextStyle(color: Colors.white70, fontSize: 14))),
-          const SizedBox(height:18),
-          Expanded(child:Scrollbar(controller:_scroll,thumbVisibility:true,child:SingleChildScrollView(controller:_scroll,padding:const EdgeInsets.only(right:12),child:EpgColorText(p.displayDescription.isEmpty?'Sin información adicional.':p.displayDescription,style:const TextStyle(color:Colors.white,fontSize:15,height:1.35))))),
+          EpgColorText(p.title,maxLines:2,overflow:TextOverflow.ellipsis,style:TextStyle(color:_iptvColors.text,fontSize:25,fontWeight:FontWeight.bold)),
+          SizedBox(height:5),Text('${_date(p.start)}',style:TextStyle(color:blue,fontSize:14)),
+          SizedBox(height:5),Text('${_time(p.start)} – ${_time(p.stop)} · $minutes min',style:TextStyle(color:_iptvColors.secondary,fontSize:14)),
+          if(live)...[SizedBox(height:6),Row(children:[Text('En emisión',style:TextStyle(color:blue)),const Spacer(),Text('${p.stop.difference(now).inMinutes} min restantes',style:TextStyle(color:_iptvColors.secondary,fontSize:12))]),SizedBox(height:4),LinearProgressIndicator(value:(now.difference(p.start).inSeconds/p.stop.difference(p.start).inSeconds.clamp(1,99999999)).clamp(0.0,1.0).toDouble(),color:blue,backgroundColor:Colors.white24,minHeight:3)],
+          if (p.subtitle.isNotEmpty) Padding(padding: const EdgeInsets.only(top: 6), child: EpgColorText(p.subtitle, maxLines: 2, overflow: TextOverflow.ellipsis, style: TextStyle(color: _iptvColors.secondary, fontSize: 14))),
+          SizedBox(height:18),
+          Expanded(child:Scrollbar(controller:_scroll,thumbVisibility:true,child:SingleChildScrollView(controller:_scroll,padding:const EdgeInsets.only(right:12),child:EpgColorText(p.displayDescription.isEmpty?'Sin información adicional.':p.displayDescription,style:TextStyle(color:_iptvColors.text,fontSize:15,height:1.35))))),
         ])),
         SizedBox(width:30,child:Center(child:Icon(Icons.chevron_right,size:30,color:_index<widget.entries.length-1?blue:Colors.white24))),
       ])),
-      const Divider(color:Colors.white24),
-      const SizedBox(height:7),
+      Divider(color:Colors.white24),
+      SizedBox(height:7),
       Row(children:[
-        Expanded(child:EpgColorText(_index>0?widget.entries[_index-1].title:'',maxLines:1,overflow:TextOverflow.ellipsis,style:const TextStyle(color:Colors.white70,fontSize:12))),
-        Text('${_index+1} / ${widget.entries.length}',style:const TextStyle(color:blue,fontWeight:FontWeight.bold)),
-        Expanded(child:EpgColorText(_index+1<widget.entries.length?widget.entries[_index+1].title:'',textAlign:TextAlign.right,maxLines:1,overflow:TextOverflow.ellipsis,style:const TextStyle(color:Colors.white70,fontSize:12))),
+        Expanded(child:EpgColorText(_index>0?widget.entries[_index-1].title:'',maxLines:1,overflow:TextOverflow.ellipsis,style:TextStyle(color:_iptvColors.secondary,fontSize:12))),
+        Text('${_index+1} / ${widget.entries.length}',style:TextStyle(color:blue,fontWeight:FontWeight.bold)),
+        Expanded(child:EpgColorText(_index+1<widget.entries.length?widget.entries[_index+1].title:'',textAlign:TextAlign.right,maxLines:1,overflow:TextOverflow.ellipsis,style:TextStyle(color:_iptvColors.secondary,fontSize:12))),
       ]),
-      const SizedBox(height:11),const Center(child:Text('← Anterior   ·   Siguiente →   ·   Atrás: volver a la guía',style:TextStyle(color:Colors.white54,fontSize:11))),
+      SizedBox(height:11),Center(child:Text('← Anterior   ·   Siguiente →   ·   Atrás: volver a la guía',style:TextStyle(color:_iptvLegacy(Colors.white54,_iptvColors.secondary),fontSize:11))),
     ]))))); 
   }
 }
@@ -7558,7 +7593,7 @@ class _ChannelOrderDialogState extends State<_ChannelOrderDialog> {
   void dispose() { _scroll.dispose(); super.dispose(); }
   @override
   Widget build(BuildContext context) => AlertDialog(
-    backgroundColor: const Color(0xFF1B202A), title: const Text('Mover canal'),
+    backgroundColor: _iptvColors.panel, title: Text('Mover canal'),
     content: SizedBox(width: 480, height: (MediaQuery.sizeOf(context).height - 150).clamp(160.0, 380.0).toDouble(),
       child: Focus(autofocus: true, onKeyEvent: (_, e) {
         final k = e.logicalKey;
@@ -7573,12 +7608,12 @@ class _ChannelOrderDialogState extends State<_ChannelOrderDialog> {
         }
         return KeyEventResult.ignored;
       }, child: Column(children: [
-        const Text('Arriba / Abajo: mover · OK: guardar · Atrás: cancelar'),
+        Text('Arriba / Abajo: mover · OK: guardar · Atrás: cancelar'),
         Expanded(child: ListView.builder(controller: _scroll, itemExtent: 38, itemCount: _names.length, itemBuilder: (_, i) =>
           Container(margin: const EdgeInsets.only(bottom: 2), padding: const EdgeInsets.symmetric(horizontal: 9),
-            decoration: BoxDecoration(color: i == _position ? const Color(0xFF90CAF9) : Colors.transparent, borderRadius: BorderRadius.circular(7)),
+            decoration: BoxDecoration(color: i == _position ? _iptvColors.focus : Colors.transparent, borderRadius: BorderRadius.circular(7)),
             alignment: Alignment.centerLeft,
-            child: Text('${i+1} · ${_names[i]}', maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(color: i == _position ? Colors.black : Colors.white))))),
+            child: Text('${i+1} · ${_names[i]}', maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(color: i == _position ? _iptvColors.focusedText : _iptvColors.text))))),
       ]))));
 }
 class _VisionRecordingPlayback extends StatefulWidget {
@@ -7726,17 +7761,17 @@ class _VisionRecordingPlaybackState extends State<_VisionRecordingPlayback> {
     final focused=_selected==i;
     return Semantics(button:true,label:label,child:GestureDetector(onTap:(){setState(()=>_selected=i);unawaited(_action(i));},child:Container(
       width:52,height:32,margin:const EdgeInsets.symmetric(horizontal:4),
-      decoration:BoxDecoration(color:focused?const Color(0xFF90CAF9):const Color(0xFF242A36),borderRadius:BorderRadius.circular(8)),
-      child:Center(child:Icon(icon,size:22,color:focused?Colors.black:Colors.white)),
+      decoration:BoxDecoration(color:focused?_iptvColors.focus:_iptvColors.button,borderRadius:BorderRadius.circular(8)),
+      child:Center(child:Icon(icon,size:22,color:focused? _iptvColors.focusedText :_iptvColors.text)),
     )));
   }
   Widget _seekProgress(Duration position,Duration duration){
-    return IgnorePointer(child:Container(padding:const EdgeInsets.symmetric(horizontal:20,vertical:12),decoration:BoxDecoration(color:const Color(0xDD10151D),borderRadius:BorderRadius.circular(10)),child:Column(mainAxisSize:MainAxisSize.min,children:[
-      Row(mainAxisAlignment:MainAxisAlignment.center,children:[Icon(_seekDelta<0?Icons.fast_rewind:Icons.fast_forward,color:Colors.white,size:22),const SizedBox(width:8),Text(_seekDelta<0?'−30 s':'+30 s',style:const TextStyle(color:Colors.white,fontSize:15))]),
-      const SizedBox(height:8),
-      Row(children:[Text(clock(position),style:const TextStyle(color:Colors.white70,fontSize:13)),const Spacer(),Text(clock(duration),style:const TextStyle(color:Colors.white70,fontSize:13))]),
-      const SizedBox(height:6),
-      ClipRRect(borderRadius:BorderRadius.circular(4),child:LinearProgressIndicator(value:duration.inMilliseconds>0?(position.inMilliseconds/duration.inMilliseconds).clamp(0.0,1.0).toDouble():0.0,minHeight:5,color:const Color(0xFF90CAF9),backgroundColor:Colors.white24)),
+    return IgnorePointer(child:Container(padding:const EdgeInsets.symmetric(horizontal:20,vertical:12),decoration:BoxDecoration(color:_iptvColors.background.withAlpha(0xDD),borderRadius:BorderRadius.circular(10)),child:Column(mainAxisSize:MainAxisSize.min,children:[
+      Row(mainAxisAlignment:MainAxisAlignment.center,children:[Icon(_seekDelta<0?Icons.fast_rewind:Icons.fast_forward,color:_iptvColors.text,size:22),SizedBox(width:8),Text(_seekDelta<0?'−30 s':'+30 s',style:TextStyle(color:_iptvColors.text,fontSize:15))]),
+      SizedBox(height:8),
+      Row(children:[Text(clock(position),style:TextStyle(color:_iptvColors.secondary,fontSize:13)),const Spacer(),Text(clock(duration),style:TextStyle(color:_iptvColors.secondary,fontSize:13))]),
+      SizedBox(height:6),
+      ClipRRect(borderRadius:BorderRadius.circular(4),child:LinearProgressIndicator(value:duration.inMilliseconds>0?(position.inMilliseconds/duration.inMilliseconds).clamp(0.0,1.0).toDouble():0.0,minHeight:5,color:_iptvColors.accent,backgroundColor:Colors.white24)),
     ])));
   }
   @override Widget build(BuildContext context){
@@ -7769,33 +7804,33 @@ class _VisionRecordingPlaybackState extends State<_VisionRecordingPlayback> {
       }
       return KeyEventResult.ignored;
     },child:Stack(fit:StackFit.expand,children:[
-      ValueListenableBuilder<String>(valueListenable:widget.status,builder:(_,status,__)=>status.isEmpty?const SizedBox.expand():ColoredBox(color:Colors.black,child:Center(child:Text(status,style:const TextStyle(color:Colors.white,fontSize:18))))),
+      ValueListenableBuilder<String>(valueListenable:widget.status,builder:(_,status,__)=>status.isEmpty?SizedBox.expand():ColoredBox(color:Colors.black,child:Center(child:Text(status,style:TextStyle(color:_iptvColors.text,fontSize:18))))),
       if(!_controls&&_progress)Positioned(left:24,right:24,bottom:24,child:_seekProgress(position,duration)),
-      if(_controls)Positioned(left:24,right:24,bottom:24,child:Container(padding:const EdgeInsets.all(16),decoration:BoxDecoration(color:const Color(0xFF10151D).withAlpha((widget.opacity*255/100).round()),borderRadius:BorderRadius.circular(14)),child:Column(mainAxisSize:MainAxisSize.min,crossAxisAlignment:CrossAxisAlignment.start,children:[
+      if(_controls)Positioned(left:24,right:24,bottom:24,child:Container(padding:const EdgeInsets.all(16),decoration:BoxDecoration(color:_iptvColors.background.withAlpha((widget.opacity*255/100).round()),borderRadius:BorderRadius.circular(14)),child:Column(mainAxisSize:MainAxisSize.min,crossAxisAlignment:CrossAxisAlignment.start,children:[
         Row(crossAxisAlignment:CrossAxisAlignment.start,children:[
           if(widget.showPoster&&widget.poster.startsWith('http'))...[
-            ClipRRect(borderRadius:BorderRadius.circular(7),child:Image.network(widget.poster,width:96,height:144,cacheHeight:288,fit:BoxFit.contain,errorBuilder:(_,__,___)=>const SizedBox.shrink())),const SizedBox(width:16)],
+            ClipRRect(borderRadius:BorderRadius.circular(7),child:Image.network(widget.poster,width:96,height:144,cacheHeight:288,fit:BoxFit.contain,errorBuilder:(_,__,___)=>SizedBox.shrink())),SizedBox(width:16)],
           Expanded(child:Column(crossAxisAlignment:CrossAxisAlignment.start,mainAxisSize:MainAxisSize.min,children:[
-            Row(children:[const Expanded(child:Text('Información del programa',style:TextStyle(color:Color(0xFF90CAF9),fontSize:13))),Text(widget.date,style:const TextStyle(color:Colors.white70,fontSize:13))]),
-            const SizedBox(height:5),
-            EpgColorText(widget.title,maxLines:2,overflow:TextOverflow.ellipsis,style:const TextStyle(color:Colors.white,fontSize:19,fontWeight:FontWeight.bold)),
-            const SizedBox(height:5),
-            Text('${widget.chase?.recording==true?'● Grabando · ': 'Grabación · '}${p.state.playing?'En reproducción':'En pausa'}',style:const TextStyle(color:Colors.white70,fontSize:14)),
-            Row(children:[Expanded(flex:3,child:EpgColorText(widget.subtitle,maxLines:2,overflow:TextOverflow.ellipsis,style:const TextStyle(color:Colors.white70,fontSize:13))),const SizedBox(width:12),Flexible(flex:2,child:Align(alignment:Alignment.centerRight,child:Text(widget.source,maxLines:1,overflow:TextOverflow.ellipsis,style:const TextStyle(color:Colors.white70,fontSize:12))))]),
-            if(widget.description.isNotEmpty)...[const SizedBox(height:8),EpgColorText(widget.description,maxLines:4,overflow:TextOverflow.ellipsis,style:const TextStyle(color:Colors.white,fontSize:14))],
+            Row(children:[Expanded(child:Text('Información del programa',style:TextStyle(color:_iptvColors.focus,fontSize:13))),Text(widget.date,style:TextStyle(color:_iptvColors.secondary,fontSize:13))]),
+            SizedBox(height:5),
+            EpgColorText(widget.title,maxLines:2,overflow:TextOverflow.ellipsis,style:TextStyle(color:_iptvColors.text,fontSize:19,fontWeight:FontWeight.bold)),
+            SizedBox(height:5),
+            Text('${widget.chase?.recording==true?'● Grabando · ': 'Grabación · '}${p.state.playing?'En reproducción':'En pausa'}',style:TextStyle(color:_iptvColors.secondary,fontSize:14)),
+            Row(children:[Expanded(flex:3,child:EpgColorText(widget.subtitle,maxLines:2,overflow:TextOverflow.ellipsis,style:TextStyle(color:_iptvColors.secondary,fontSize:13))),SizedBox(width:12),Flexible(flex:2,child:Align(alignment:Alignment.centerRight,child:Text(widget.source,maxLines:1,overflow:TextOverflow.ellipsis,style:TextStyle(color:_iptvColors.secondary,fontSize:12))))]),
+            if(widget.description.isNotEmpty)...[SizedBox(height:8),EpgColorText(widget.description,maxLines:4,overflow:TextOverflow.ellipsis,style:TextStyle(color:_iptvColors.text,fontSize:14))],
           ])),
         ]),
-        const SizedBox(height:12),
+        SizedBox(height:12),
         Row(crossAxisAlignment:CrossAxisAlignment.center,children:[
-          SizedBox(width:96,height:64,child:widget.logo.isEmpty?const Icon(Icons.tv,color:Colors.white,size:36):Image.network(widget.logo,cacheWidth:240,fit:BoxFit.contain,errorBuilder:(_,__,___)=>const Icon(Icons.tv,color:Colors.white,size:36))),
-          const SizedBox(width:16),
+          SizedBox(width:96,height:64,child:widget.logo.isEmpty?Icon(Icons.tv,color:_iptvColors.text,size:36):Image.network(widget.logo,cacheWidth:240,fit:BoxFit.contain,errorBuilder:(_,__,___)=>Icon(Icons.tv,color:_iptvColors.text,size:36))),
+          SizedBox(width:16),
           Expanded(child:Column(mainAxisSize:MainAxisSize.min,children:[
-            Row(children:[Text(clock(position),style:const TextStyle(color:Colors.white70,fontSize:14)),Expanded(child:Row(mainAxisAlignment:MainAxisAlignment.center,children:[Flexible(child:Text(widget.channel,maxLines:1,overflow:TextOverflow.ellipsis,style:const TextStyle(color:Colors.white,fontSize:21,fontWeight:FontWeight.bold))),if(widget.showTechnical&&_technical.isNotEmpty)...[const SizedBox(width:12),Flexible(child:Text(_technical,maxLines:1,overflow:TextOverflow.ellipsis,style:const TextStyle(color:Colors.white70,fontSize:13)))]])),Text(clock(duration),style:const TextStyle(color:Colors.white70,fontSize:14))]),
-            const SizedBox(height:8),
-            ClipRRect(borderRadius:BorderRadius.circular(4),child:LinearProgressIndicator(value:duration.inMilliseconds>0?(position.inMilliseconds/duration.inMilliseconds).clamp(0.0,1.0).toDouble():0.0,minHeight:6,color:const Color(0xFF90CAF9),backgroundColor:Colors.white24)),
+            Row(children:[Text(clock(position),style:TextStyle(color:_iptvColors.secondary,fontSize:14)),Expanded(child:Row(mainAxisAlignment:MainAxisAlignment.center,children:[Flexible(child:Text(widget.channel,maxLines:1,overflow:TextOverflow.ellipsis,style:TextStyle(color:_iptvColors.text,fontSize:21,fontWeight:FontWeight.bold))),if(widget.showTechnical&&_technical.isNotEmpty)...[SizedBox(width:12),Flexible(child:Text(_technical,maxLines:1,overflow:TextOverflow.ellipsis,style:TextStyle(color:_iptvColors.secondary,fontSize:13)))]])),Text(clock(duration),style:TextStyle(color:_iptvColors.secondary,fontSize:14))]),
+            SizedBox(height:8),
+            ClipRRect(borderRadius:BorderRadius.circular(4),child:LinearProgressIndicator(value:duration.inMilliseconds>0?(position.inMilliseconds/duration.inMilliseconds).clamp(0.0,1.0).toDouble():0.0,minHeight:6,color:_iptvColors.accent,backgroundColor:Colors.white24)),
           ])),
         ]),
-        const SizedBox(height:12),
+        SizedBox(height:12),
         Row(mainAxisAlignment:MainAxisAlignment.center,children:[_control(0,Icons.fast_rewind,'−30 s'),_control(1,p.state.playing?Icons.pause:Icons.play_arrow,p.state.playing?'Pausa':'Reproducir'),_control(2,Icons.fast_forward,'+30 s'),_control(3,Icons.stop,'Salir')]),
       ]))),
     ])));
@@ -7825,7 +7860,7 @@ class _VisionReminderMenuState extends State<_VisionReminderMenu>{
   }
   @override void dispose(){_focus.dispose();_scroll.dispose();super.dispose();}
   @override Widget build(BuildContext context)=>Dialog(
-    backgroundColor:const Color(0xFF1B202A),shape:RoundedRectangleBorder(borderRadius:BorderRadius.circular(10)),
+    backgroundColor:_iptvColors.panel,shape:RoundedRectangleBorder(borderRadius:BorderRadius.circular(10)),
     child:Focus(focusNode:_focus,autofocus:true,onKeyEvent:(_,event){
       final k=event.logicalKey;
       if(k==LogicalKeyboardKey.arrowRight){if(event is KeyUpEvent&&_rows.isNotEmpty&&widget.submenuIds.contains(_rows[_index].$1))Navigator.pop(context,_rows[_index].$1);return KeyEventResult.handled;}
@@ -7842,39 +7877,39 @@ class _VisionReminderMenuState extends State<_VisionReminderMenu>{
       return KeyEventResult.ignored;
     },child:ConstrainedBox(constraints:BoxConstraints(maxWidth:widget.programmeAlert?790:570,maxHeight:widget.programmeAlert?540:440),child:Padding(padding:const EdgeInsets.all(16),child:Column(mainAxisSize:MainAxisSize.min,crossAxisAlignment:CrossAxisAlignment.stretch,children:[
       if(widget.programmeAlert)...[
-        Row(children:[Icon(widget.recordingInfo?Icons.fiber_manual_record:Icons.notifications_active,color:const Color(0xFF90CAF9),size:22),const SizedBox(width:8),Text(widget.recordingInfo?'Información de la grabación':'Recordatorio de programa',style:const TextStyle(color:Color(0xFF90CAF9),fontSize:15,fontWeight:FontWeight.w600))]),
-        const SizedBox(height:12),
+        Row(children:[Icon(widget.recordingInfo?Icons.fiber_manual_record:Icons.notifications_active,color:_iptvColors.focus,size:22),SizedBox(width:8),Text(widget.recordingInfo?'Información de la grabación':'Recordatorio de programa',style:TextStyle(color:_iptvColors.focus,fontSize:15,fontWeight:FontWeight.w600))]),
+        SizedBox(height:12),
         Row(crossAxisAlignment:CrossAxisAlignment.start,children:[
           if(widget.poster.startsWith('http'))...[
-            SizedBox(width:108,height:158,child:ClipRRect(borderRadius:BorderRadius.circular(8),child:Image.network(widget.poster,fit:BoxFit.cover,cacheHeight:360,errorBuilder:(_,__,___)=>const Icon(Icons.image_not_supported_outlined,color:Colors.white38)))),
-            const SizedBox(width:16),
+            SizedBox(width:108,height:158,child:ClipRRect(borderRadius:BorderRadius.circular(8),child:Image.network(widget.poster,fit:BoxFit.cover,cacheHeight:360,errorBuilder:(_,__,___)=>Icon(Icons.image_not_supported_outlined,color:Colors.white38)))),
+            SizedBox(width:16),
           ],
           Expanded(child:Column(crossAxisAlignment:CrossAxisAlignment.start,mainAxisSize:MainAxisSize.min,children:[
-            Text(widget.title,maxLines:2,overflow:TextOverflow.ellipsis,style:const TextStyle(color:Colors.white,fontSize:23,fontWeight:FontWeight.bold)),
-            const SizedBox(height:6),
-            Text(widget.subtitle,maxLines:2,overflow:TextOverflow.ellipsis,style:const TextStyle(color:Color(0xFF90CAF9),fontSize:14)),
+            Text(widget.title,maxLines:2,overflow:TextOverflow.ellipsis,style:TextStyle(color:_iptvColors.text,fontSize:23,fontWeight:FontWeight.bold)),
+            SizedBox(height:6),
+            Text(widget.subtitle,maxLines:2,overflow:TextOverflow.ellipsis,style:TextStyle(color:_iptvColors.focus,fontSize:14)),
             if(widget.description.isNotEmpty)...[
-              const SizedBox(height:8),
-              EpgColorText(widget.description,maxLines:4,overflow:TextOverflow.ellipsis,style:const TextStyle(color:Colors.white70,fontSize:14,height:1.25)),
+              SizedBox(height:8),
+              EpgColorText(widget.description,maxLines:4,overflow:TextOverflow.ellipsis,style:TextStyle(color:_iptvColors.secondary,fontSize:14,height:1.25)),
             ],
-            if(widget.automatic)const Padding(padding:EdgeInsets.only(top:6),child:Text('Cambio automático al comenzar',style:TextStyle(color:Color(0xFF90CAF9),fontSize:12))),
+            if(widget.automatic)Padding(padding:EdgeInsets.only(top:6),child:Text('Cambio automático al comenzar',style:TextStyle(color:_iptvColors.focus,fontSize:12))),
           ])),
-          const SizedBox(width:12),
-          SizedBox(width:65,height:44,child:widget.logo.startsWith('http')?Image.network(widget.logo,fit:BoxFit.contain,cacheWidth:180,errorBuilder:(_,__,___)=>const Icon(Icons.tv,color:Colors.white54)):const Icon(Icons.tv,color:Colors.white54)),
+          SizedBox(width:12),
+          SizedBox(width:65,height:44,child:widget.logo.startsWith('http')?Image.network(widget.logo,fit:BoxFit.contain,cacheWidth:180,errorBuilder:(_,__,___)=>Icon(Icons.tv,color:_iptvLegacy(Colors.white54,_iptvColors.secondary))):Icon(Icons.tv,color:_iptvLegacy(Colors.white54,_iptvColors.secondary))),
         ]),
-        const SizedBox(height:8),const Divider(color:Colors.white24),
+        SizedBox(height:8),Divider(color:Colors.white24),
       ]else...[
-        Text(widget.title,maxLines:2,overflow:TextOverflow.ellipsis,style:const TextStyle(color:Colors.white,fontSize:20,fontWeight:FontWeight.bold)),
-        if(widget.subtitle.isNotEmpty)Text(widget.subtitle,style:const TextStyle(color:Colors.white70,fontSize:13)),
+        Text(widget.title,maxLines:2,overflow:TextOverflow.ellipsis,style:TextStyle(color:_iptvColors.text,fontSize:20,fontWeight:FontWeight.bold)),
+        if(widget.subtitle.isNotEmpty)Text(widget.subtitle,style:TextStyle(color:_iptvColors.secondary,fontSize:13)),
       ],
-      const SizedBox(height:12),
+      SizedBox(height:12),
       Flexible(child:ListView.builder(shrinkWrap:true,controller:_scroll,itemExtent:58,itemCount:_rows.length,itemBuilder:(_,i){
-        final row=_rows[i],focused=i==_index,fg=focused?Colors.black:Colors.white;
-        return GestureDetector(onTap:()=>Navigator.pop(context,row.$1),child:Container(margin:const EdgeInsets.only(bottom:4),padding:const EdgeInsets.symmetric(horizontal:12),decoration:BoxDecoration(color:focused?const Color(0xFF90CAF9):const Color(0xFF242A36),borderRadius:BorderRadius.circular(7)),child:Row(children:[
-          Icon(row.$4,color:fg,size:19),const SizedBox(width:10),Expanded(child:Column(mainAxisAlignment:MainAxisAlignment.center,crossAxisAlignment:CrossAxisAlignment.start,children:[Text(row.$2,maxLines:1,overflow:TextOverflow.ellipsis,style:TextStyle(color:fg,fontSize:14)),if(row.$3.isNotEmpty)Text(row.$3,maxLines:1,overflow:TextOverflow.ellipsis,style:TextStyle(color:focused?Colors.black87:Colors.white70,fontSize:12))])),if(widget.submenuIds.contains(row.$1))Icon(Icons.chevron_right,color:fg,size:18) else const SizedBox(width:18),
+        final row=_rows[i],focused=i==_index,fg=focused? _iptvColors.focusedText :_iptvColors.text;
+        return GestureDetector(onTap:()=>Navigator.pop(context,row.$1),child:Container(margin:const EdgeInsets.only(bottom:4),padding:const EdgeInsets.symmetric(horizontal:12),decoration:BoxDecoration(color:focused?_iptvColors.focus:_iptvColors.button,borderRadius:BorderRadius.circular(7)),child:Row(children:[
+          Icon(row.$4,color:fg,size:19),SizedBox(width:10),Expanded(child:Column(mainAxisAlignment:MainAxisAlignment.center,crossAxisAlignment:CrossAxisAlignment.start,children:[Text(row.$2,maxLines:1,overflow:TextOverflow.ellipsis,style:TextStyle(color:fg,fontSize:14)),if(row.$3.isNotEmpty)Text(row.$3,maxLines:1,overflow:TextOverflow.ellipsis,style:TextStyle(color:focused? _iptvLegacy(Colors.black87,_iptvColors.focusedText) :_iptvColors.secondary,fontSize:12))])),if(widget.submenuIds.contains(row.$1))Icon(Icons.chevron_right,color:fg,size:18) else SizedBox(width:18),
         ])));
       })),
-      const SizedBox(height:6),const Text('↑↓ Mover · OK: seleccionar · Atrás: volver',style:TextStyle(color:Colors.white70,fontSize:12)),
+      SizedBox(height:6),Text('↑↓ Mover · OK: seleccionar · Atrás: volver',style:TextStyle(color:_iptvColors.secondary,fontSize:12)),
     ])))));
 }
 class _VisionReminderMinutes extends StatefulWidget{
@@ -7888,7 +7923,7 @@ class _VisionReminderMinutesState extends State<_VisionReminderMinutes>{
   bool _down=false;
   final _focus=FocusNode();
   @override void dispose(){_focus.dispose();super.dispose();}
-  @override Widget build(BuildContext context)=>Dialog(backgroundColor:const Color(0xFF1B202A),child:Focus(focusNode:_focus,autofocus:true,onKeyEvent:(_,event){
+  @override Widget build(BuildContext context)=>Dialog(backgroundColor:_iptvColors.panel,child:Focus(focusNode:_focus,autofocus:true,onKeyEvent:(_,event){
     final k=event.logicalKey;
     if(k==LogicalKeyboardKey.select||k==LogicalKeyboardKey.enter||k==LogicalKeyboardKey.numpadEnter){
       if(event is KeyDownEvent)_down=true;
@@ -7902,8 +7937,8 @@ class _VisionReminderMinutesState extends State<_VisionReminderMinutes>{
     }
     return KeyEventResult.ignored;
   },child:SizedBox(width:420,child:Padding(padding:const EdgeInsets.all(16),child:Column(mainAxisSize:MainAxisSize.min,crossAxisAlignment:CrossAxisAlignment.stretch,children:[
-    const Text('Antelación personalizada',style:TextStyle(color:Colors.white,fontSize:20,fontWeight:FontWeight.bold)),const SizedBox(height:12),
-    for(var i=0;i<3;i++)Container(height:44,margin:const EdgeInsets.only(bottom:4),padding:const EdgeInsets.symmetric(horizontal:12),alignment:Alignment.centerLeft,decoration:BoxDecoration(color:i==_index?const Color(0xFF90CAF9):const Color(0xFF242A36),borderRadius:BorderRadius.circular(7)),child:Text(i==0?'‹   $_minutes minutos   ›':i==1?'Guardar':'Cancelar',style:TextStyle(color:i==_index?Colors.black:Colors.white,fontSize:14))),
-    const Text('←→ Ajustar minutos · ↑↓ Mover · OK: seleccionar',style:TextStyle(color:Colors.white70,fontSize:12)),
+    Text('Antelación personalizada',style:TextStyle(color:_iptvColors.text,fontSize:20,fontWeight:FontWeight.bold)),SizedBox(height:12),
+    for(var i=0;i<3;i++)Container(height:44,margin:const EdgeInsets.only(bottom:4),padding:const EdgeInsets.symmetric(horizontal:12),alignment:Alignment.centerLeft,decoration:BoxDecoration(color:i==_index?_iptvColors.focus:_iptvColors.button,borderRadius:BorderRadius.circular(7)),child:Text(i==0?'‹   $_minutes minutos   ›':i==1?'Guardar':'Cancelar',style:TextStyle(color:i==_index? _iptvColors.focusedText :_iptvColors.text,fontSize:14))),
+    Text('←→ Ajustar minutos · ↑↓ Mover · OK: seleccionar',style:TextStyle(color:_iptvColors.secondary,fontSize:12)),
   ])))));
 }
