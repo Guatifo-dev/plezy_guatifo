@@ -30,9 +30,13 @@ import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 import java.io.ByteArrayOutputStream
+import org.json.JSONObject
+import java.util.concurrent.ConcurrentHashMap
 
 object VisionSmbChannel {
   private val worker = Executors.newSingleThreadExecutor()
+  private val videoWorker = Executors.newSingleThreadExecutor()
+  private val readers = ConcurrentHashMap<String, RemoteReader>()
   private val main = Handler(Looper.getMainLooper())
   private const val alias = "vision_smb_password_v1"
   private const val maxBytes = 10 * 1024 * 1024
@@ -137,6 +141,105 @@ object VisionSmbChannel {
     return join(dir,name)
   }
   internal fun prepareRecordingFolder(disk:DiskShare,dir:String){ensureDirectory(disk,dir)}
+  private fun sidecar(dir:String,name:String):String{
+    recordingPath(dir,name)
+    require(name.endsWith(".ts"))
+    return join(dir,name+".vision.json")
+  }
+  internal fun publishRecording(disk:DiskShare,dir:String,name:String,job:JSONObject){
+    val metadata=JSONObject().put("version",1).put("smbFile",name)
+    for(k in listOf("title","name","poster","logo","displayLogo","coloredTitle","subtitle","description","sourceLabel","start","stop","programmeStart","programmeStop","captureStart","captureEnd","bytes","state")){
+      if(job.has(k))metadata.put(k,job.get(k))
+    }
+    val target=sidecar(dir,name)
+    val temp=join(dir,".vision-rec-"+UUID.randomUUID()+".tmp")
+    try{
+      write(disk,temp,metadata.toString().toByteArray(Charsets.UTF_8))
+      disk.openFile(temp,EnumSet.of(AccessMask.DELETE),null,SMB2ShareAccess.ALL,SMB2CreateDisposition.FILE_OPEN,null).use{it.rename(target,false)}
+    }finally{if(disk.fileExists(temp))disk.rm(temp)}
+  }
+  private fun targetFrom(context:Context,raw:String?):Map<String,String>{
+    if(raw==null)return recordingTarget(context)
+    val j=JSONObject(raw)
+    return listOf("host","share","dir","user","domain").associateWith{j.getString(it)}
+  }
+  private fun catalog(context:Context):String{
+    val target=recordingTarget(context)
+    return withRecordingShare(context,target){disk,dir->
+      val result=JSONObject()
+      if(dir.isNotEmpty()&&!disk.folderExists(dir))return@withRecordingShare result.toString()
+      for(item in disk.list(dir)){
+        val side=item.fileName
+        if(!side.endsWith(".ts.vision.json")||item.endOfFile>1024*1024)continue
+        val name=side.removeSuffix(".vision.json")
+        try{
+          val file=recordingPath(dir,name)
+          if(!disk.fileExists(file))continue
+          val meta=JSONObject(String(read(disk,sidecar(dir,name)),Charsets.UTF_8))
+          if(meta.optInt("version")!=1||meta.optString("smbFile")!=name)continue
+          // Construct a strict allowlist; do not import scheduler state.
+          val row=JSONObject()
+          for(k in listOf("title","name","poster","logo","displayLogo","coloredTitle","subtitle","description","sourceLabel","start","stop","programmeStart","programmeStop","captureStart","captureEnd")){
+            if(meta.has(k))row.put(k,meta.get(k))
+          }
+          row.put("title",meta.optString("title",name)).put("name",meta.optString("name","SMB"))
+            .put("start",meta.optLong("start",0)).put("stop",meta.optLong("stop",0))
+            .put("url","").put("state",if(meta.optString("state")=="stopped")"stopped" else "completed")
+            .put("storage","smb").put("smbFile",name).put("smbTarget",JSONObject(target))
+            .put("bytes",disk.getFileInformation(file).standardInformation.endOfFile)
+          result.put("smb:"+name,row)
+        }catch(e:Exception){Log.w(TAG,"Skipping invalid recording metadata: "+e.javaClass.simpleName)}
+      }
+      result.toString()
+    }
+  }
+  internal fun deleteRecording(context:Context,target:Map<String,String>,name:String){
+    require(name.endsWith(".ts"))
+    withRecordingShare(context,target){disk,dir->
+      val video=recordingPath(dir,name)
+      if(disk.fileExists(video))disk.rm(video)
+      val metadata=sidecar(dir,name)
+      if(disk.fileExists(metadata))disk.rm(metadata)
+    }
+  }
+  private class RemoteReader(val client:SMBClient,val connection:com.hierynomus.smbj.connection.Connection,
+    val disk:DiskShare,val file:com.hierynomus.smbj.share.File,val size:Long){
+    fun close(){try{file.close()}finally{try{disk.close()}finally{try{connection.close()}finally{client.close()}}}}
+  }
+  private fun openReader(context:Context,target:Map<String,String>,name:String):Map<String,Any>{
+    require(name.endsWith(".ts"))
+    val prefs=context.getSharedPreferences("vision_smb",Context.MODE_PRIVATE)
+    val host=prefs.getString("host","").orEmpty()
+    val user=prefs.getString("user","").orEmpty()
+    val domain=prefs.getString("domain","").orEmpty()
+    require(host.isNotBlank()&&host==target["host"]&&user==target["user"]&&domain==target["domain"])
+    val share=target["share"].orEmpty()
+    require(share.isNotBlank()&&share.none{it in "/\\"})
+    val remote=recordingPath(path(target["dir"].orEmpty()),name)
+    val password=decrypt(prefs.getString("password","").orEmpty()).toCharArray()
+    val config=SmbConfig.builder().withAuthenticators(NtlmAuthenticator.Factory()).withTimeout(15,TimeUnit.SECONDS).withSoTimeout(15,TimeUnit.SECONDS).withSigningRequired(true).build()
+    val client=SMBClient(config)
+    var connection:com.hierynomus.smbj.connection.Connection?=null
+    var disk:DiskShare?=null
+    var file:com.hierynomus.smbj.share.File?=null
+    try{
+      val conn=client.connect(host);connection=conn
+      val session=conn.authenticate(AuthenticationContext(user,password,domain))
+      val shared=session.connectShare(share) as DiskShare;disk=shared
+      val size=shared.getFileInformation(remote).standardInformation.endOfFile
+      require(size>0)
+      val opened=shared.openFile(remote,EnumSet.of(AccessMask.GENERIC_READ),null,SMB2ShareAccess.ALL,SMB2CreateDisposition.FILE_OPEN,null);file=opened
+      val id=UUID.randomUUID().toString()
+      readers[id]=RemoteReader(client,conn,shared,opened,size)
+      return mapOf("id" to id,"size" to size)
+    }catch(e:Throwable){
+      try{file?.close()}catch(_:Exception){}
+      try{disk?.close()}catch(_:Exception){}
+      try{connection?.close()}catch(_:Exception){}
+      try{client.close()}catch(_:Exception){}
+      throw e
+    }finally{password.fill('\u0000')}
+  }
   private fun <T> withShare(context: Context, action: (DiskShare, String) -> T): T {
     val prefs = context.getSharedPreferences("vision_smb", Context.MODE_PRIVATE)
     val share = prefs.getString("backupShare",prefs.getString("share","")).orEmpty()
@@ -182,6 +285,30 @@ object VisionSmbChannel {
   fun register(context: Context, messenger: BinaryMessenger) {
     val app = context.applicationContext
     MethodChannel(messenger,"plezy/vision_smb").setMethodCallHandler { call,result ->
+      if(call.method in listOf("recordingOpen","recordingRead","recordingClose")){
+        videoWorker.execute{
+          try{
+            val answer:Any?=when(call.method){
+              "recordingOpen"->openReader(app,targetFrom(app,call.argument<String>("target")),call.argument<String>("name")!!)
+              "recordingRead"->{
+                val reader=readers[call.argument<String>("id")!!]?:error("Sesión SMB cerrada")
+                val offset=call.argument<Number>("offset")!!.toLong()
+                val count=call.argument<Int>("count")!!
+                require(offset>=0&&count in 1..524288)
+                val size=minOf(count.toLong(),(reader.size-offset).coerceAtLeast(0)).toInt()
+                if(size==0)ByteArray(0)else{
+                  val bytes=ByteArray(size)
+                  val got=reader.file.read(bytes,offset,0,size)
+                  if(got<=0)ByteArray(0)else if(got==size)bytes else bytes.copyOf(got)
+                }
+              }
+              else->{readers.remove(call.argument<String>("id")!!)?.close();null}
+            }
+            main.post{result.success(answer)}
+          }catch(e:Throwable){Log.w(TAG,"Recording read: "+e.javaClass.simpleName);main.post{result.error("SMB_READ","No se pudo leer la grabación SMB",null)}}
+        }
+        return@setMethodCallHandler
+      }
       worker.execute {
         try {
           trace("Operation " + call.method)
@@ -237,6 +364,8 @@ object VisionSmbChannel {
               check(prefs.edit().putString(kind+"Share",share).putString(kind,dir).commit())
               true
             }
+            "recordingCatalog" -> catalog(app)
+            "recordingDelete" -> {deleteRecording(app,targetFrom(app,call.argument<String>("target")),call.argument<String>("name")!!);true}
             "testRecording" -> withRecordingShare(app,recordingTarget(app)){disk,dir->
               ensureDirectory(disk,dir)
               require(disk.shareInformation.freeSpace>500L*1024*1024){"Espacio insuficiente en SMB"}

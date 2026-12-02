@@ -122,7 +122,7 @@ internal object VisionRecordingStore {
         val all=read(c)
         val job=all.optJSONObject(key) ?: return
         require(job.optString("state") !in listOf("scheduled","recording","stopping"))
-        require(job.optString("storage")!="smb"){"Gestiona el archivo SMB desde el servidor en esta versión"}
+        // SMB file removal is performed by the SMB worker before forgetting the local record.
         val path=job.optString("path")
         if(path.isNotEmpty()) {
             val file=File(path)
@@ -427,8 +427,12 @@ class VisionRecordingService : Service() {
             VisionSmbChannel.withRecordingShare(this,target){disk,dir->
                 VisionSmbChannel.prepareRecordingFolder(disk,dir)
                 check(disk.shareInformation.freeSpace>VisionRecordingStore.RESERVE){"Low storage"}
-                val name=j.optString("title").replace(Regex("[^a-zA-Z0-9 _-]"),"_").take(90).ifBlank{"Programa"}
-                val finalName="${System.currentTimeMillis()}_${UUID.randomUUID()}_${name}.ts"
+                fun clean(value:String,limit:Int)=java.text.Normalizer.normalize(value,java.text.Normalizer.Form.NFD)
+                    .replace(Regex("\\p{M}+"),"").replace(Regex("[^a-zA-Z0-9 _-]"),"_").trim().take(limit)
+                val name=clean(j.optString("title"),85).ifBlank{"Programa"}
+                val channel=clean(j.optString("name"),30).ifBlank{"TV"}
+                val stamp=java.text.SimpleDateFormat("yyyy-MM-dd_HH-mm-ss",java.util.Locale.US).format(java.util.Date())
+                val finalName="${stamp}_${channel}_${name}_${UUID.randomUUID().toString().take(6)}.ts"
                 val partName=finalName+".part"
                 val partial=VisionSmbChannel.recordingPath(dir,partName)
                 val finished=VisionSmbChannel.recordingPath(dir,finalName)
@@ -476,6 +480,13 @@ class VisionRecordingService : Service() {
                 // A successfully closed remote stream can now be published as .ts.
                 disk.openFile(partial,EnumSet.of(AccessMask.DELETE),null,SMB2ShareAccess.ALL,SMB2CreateDisposition.FILE_OPEN,null).use{it.rename(finished,false)}
                 VisionRecordingStore.patch(this,key){it.put("smbFile",finalName);it.remove("smbPartial");it.put("bytes",bytes)}
+                // Publish only after the video has closed and been renamed.
+                try{
+                    val meta=JSONObject(j.toString()).put("bytes",bytes).put("captureEnd",System.currentTimeMillis())
+                        .put("captureStart",j.optLong("captureStart",j.optLong("start")))
+                        .put("state",if(capture.stopped)"stopped" else "completed")
+                    VisionSmbChannel.publishRecording(disk,dir,finalName,meta)
+                }catch(e:Exception){VisionRecordingStore.event(this,"SMB metadata publication failed: "+e.javaClass.simpleName)}
             }
         }catch(e:Throwable){
             failure=true
