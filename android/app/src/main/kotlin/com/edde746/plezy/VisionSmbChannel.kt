@@ -37,6 +37,62 @@ object VisionSmbChannel {
   private val worker = Executors.newSingleThreadExecutor()
   private val videoWorker = Executors.newSingleThreadExecutor()
   private val readers = ConcurrentHashMap<String, RemoteReader>()
+  private val tsWorker=Executors.newSingleThreadExecutor()
+  private var timeshift:TsSession?=null
+  private class TsSession(val id:String,val client:SMBClient,val connection:com.hierynomus.smbj.connection.Connection,val disk:DiskShare,val dir:String){
+    fun release(){try{disk.close()}finally{try{connection.close()}finally{client.close()}}}
+  }
+  private fun cleanupTs(disk:DiskShare,dir:String){
+    if(!disk.folderExists(dir))return
+    for(entry in disk.list(dir)){
+      val name=entry.fileName
+      if(name.matches(Regex("segment_[0-9]+\\.ts")))disk.rm(join(dir,name))
+    }
+    // Never recursively delete unknown files or other devices' folders.
+    disk.rmdir(dir,false)
+  }
+  private fun closeTs(){
+    val t=timeshift?:return;timeshift=null
+    try{cleanupTs(t.disk,t.dir)}finally{t.release()}
+  }
+  private fun openTs(context:Context):String{
+    closeTs()
+    val p=context.getSharedPreferences("vision_smb",Context.MODE_PRIVATE)
+    val host=p.getString("host","").orEmpty()
+    val share=p.getString("timeshiftShare",p.getString("share","")).orEmpty()
+    require(host.isNotBlank()&&share.isNotBlank()&&share.none{it in "/\\"})
+    val root=path(p.getString("timeshift","Timeshift").orEmpty())
+    val device=p.getString("tsDevice",null)?:UUID.randomUUID().toString().also{p.edit().putString("tsDevice",it).commit()}
+    val own=join(root,"vision_ts_"+device)
+    val password=decrypt(p.getString("password","").orEmpty()).toCharArray()
+    val config=SmbConfig.builder().withAuthenticators(NtlmAuthenticator.Factory()).withTimeout(15,TimeUnit.SECONDS).withSoTimeout(15,TimeUnit.SECONDS).withSigningRequired(true).build()
+    val client=SMBClient(config)
+    var connection:com.hierynomus.smbj.connection.Connection?=null
+    var disk:DiskShare?=null
+    try{
+      val conn=client.connect(host);connection=conn
+      val session=conn.authenticate(AuthenticationContext(p.getString("user","").orEmpty(),password,p.getString("domain","").orEmpty()))
+      val shared=session.connectShare(share) as DiskShare;disk=shared
+      ensureDirectory(shared,own)
+      // Previous crashed sessions belonging only to this installation.
+      for(entry in shared.list(own)){
+        val name=entry.fileName
+        if(name.matches(Regex("session_[a-f0-9-]{36}"))){
+          try{cleanupTs(shared,join(own,name))}catch(e:Exception){Log.w(TAG,"Stale timeshift cleanup: "+e.javaClass.simpleName)}
+        }
+      }
+      check(shared.shareInformation.freeSpace>532L*1024*1024){"Insufficient space"}
+      val id=UUID.randomUUID().toString()
+      val dir=join(own,"session_"+id);shared.mkdir(dir)
+      timeshift=TsSession(id,client,conn,shared,dir)
+      return id
+    }catch(e:Throwable){
+      try{disk?.close()}catch(_:Exception){}
+      try{connection?.close()}catch(_:Exception){}
+      try{client.close()}catch(_:Exception){}
+      throw e
+    }finally{password.fill('\u0000')}
+  }
   private val main = Handler(Looper.getMainLooper())
   private const val alias = "vision_smb_password_v1"
   private const val maxBytes = 10 * 1024 * 1024
@@ -287,6 +343,37 @@ object VisionSmbChannel {
   fun register(context: Context, messenger: BinaryMessenger) {
     val app = context.applicationContext
     MethodChannel(messenger,"plezy/vision_smb").setMethodCallHandler { call,result ->
+      if(call.method in listOf("tsOpen","tsWrite","tsRead","tsFree","tsClose")){
+        tsWorker.execute{
+          try{
+            val answer:Any?=if(call.method=="tsOpen")openTs(app) else {
+              val t=timeshift?:error("Timeshift cerrado")
+              require(t.id==call.argument<String>("id"))
+              when(call.method){
+                "tsClose"->{closeTs();null}
+                "tsFree"->t.disk.shareInformation.freeSpace
+                "tsWrite"->{
+                  val index=call.argument<Int>("index")!!;require(index>=0)
+                  val data=call.argument<ByteArray>("data")!!;require(data.size in 1..13*1024*1024)
+                  check(t.disk.shareInformation.freeSpace>500L*1024*1024+data.size)
+                  write(t.disk,join(t.dir,"segment_"+index+".ts"),data);true
+                }
+                else->{
+                  val index=call.argument<Int>("index")!!;require(index>=0)
+                  val offset=call.argument<Number>("offset")!!.toLong();val count=call.argument<Int>("count")!!
+                  require(offset>=0&&count in 1..524288)
+                  t.disk.openFile(join(t.dir,"segment_"+index+".ts"),EnumSet.of(AccessMask.GENERIC_READ),null,SMB2ShareAccess.ALL,SMB2CreateDisposition.FILE_OPEN,null).use{file->
+                    val data=ByteArray(count);val got=file.read(data,offset,0,count)
+                    if(got<=0)ByteArray(0)else if(got==count)data else data.copyOf(got)
+                  }
+                }
+              }
+            }
+            main.post{result.success(answer)}
+          }catch(e:Throwable){Log.w(TAG,"Timeshift SMB: "+e.javaClass.simpleName);main.post{result.error("SMB_TS","Error de almacenamiento Timeshift SMB",null)}}
+        }
+        return@setMethodCallHandler
+      }
       if(call.method in listOf("recordingOpen","recordingRead","recordingLength","recordingClose")){
         videoWorker.execute{
           try{
