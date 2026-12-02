@@ -581,7 +581,12 @@ class _VisionTimeshiftBuffer {
             }
           }
           final time=elapsed();
-          if(segment.length>377&&((time>=4&&(flags&64)!=0&&payloadStart)||time>=8||segment.length>=12*1024*1024)){
+          // Publish the first segment as early as possible at a random-access point.
+          // Keep the normal segment cadence for the rest of the session.
+          final firstSegment=_segments.isEmpty;
+          final minSeconds=firstSegment?0.5:4.0;
+          final maxSeconds=firstSegment?2.0:8.0;
+          if(segment.length>377&&((time>=minSeconds&&(flags&64)!=0&&payloadStart)||time>=maxSeconds||segment.length>=12*1024*1024)){
             if(!await canContinue()){reason='Búfer detenido: espacio o conexión reservada';_ending=true;break;}
             await flush();
             if(bytes>=maxBytes-12*1024*1024){reason='Límite de búfer alcanzado';_ending=true;}
