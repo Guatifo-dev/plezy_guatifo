@@ -129,6 +129,7 @@ class _VisionChasePlayback {
   _VisionChasePlayback(this.key,this.partial,{this.nearLive=false});
   final bool nearLive;
   int _lastManifestLog=0;
+  int? _liveFirst;
   final String key,partial;
   HttpServer? _server;
   Timer? _timer;
@@ -153,6 +154,12 @@ class _VisionChasePlayback {
     _server=await HttpServer.bind(InternetAddress.loopbackIPv4,0);
     if(_closed){await _server!.close(force:true);throw StateError('Sesión cerrada');}
     _server!.listen((r)=>unawaited(_serve(r)));
+    if(nearLive){
+      // MPEG-TS captures are packet-aligned. Read only the recent tail when
+      // rejoining a long recording; Chase Play still indexes from byte zero.
+      final length=await _file.length();
+      if(length>16*1024*1024){_offset=((length-16*1024*1024)~/188)*188;_start=_offset;}
+    }
     await _scan();
     if(nearLive){
       // Catch up to the growing file before exposing a live playlist. Each scan
@@ -160,12 +167,12 @@ class _VisionChasePlayback {
       final clock=Stopwatch()..start();
       while(!_closed&&!ended&&error==null&&clock.elapsedMilliseconds<20000){
         final length=await _file.length();
-        if(length-_offset<188)break;
+        if(length-_offset<256*1024)break;
         final previous=_offset;
         await _scan();
         if(_offset==previous)break;
       }
-      if(!_closed&&!ended&&error==null&&await _file.length()-_offset>=188)throw StateError('No se pudo alcanzar el directo grabado');
+      if(!_closed&&!ended&&error==null&&(await _file.length())-_offset>=256*1024)throw StateError('No se pudo alcanzar el directo grabado');
     }
     if(_closed)return;
     _timer=Timer.periodic(Duration(milliseconds:nearLive?300:700),(_)=>unawaited(_scan()));
@@ -259,11 +266,17 @@ class _VisionChasePlayback {
       response.headers.set('Cache-Control','no-store');
       if(request.uri.path=='/recording.m3u8'){
         response.headers.contentType=ContentType('application','vnd.apple.mpegurl');
-        // A live sliding playlist never advertises the beginning of the file.
-        // Keep at least three segments for HLS live buffering when available.
-        final first=nearLive?(_segments.length-3).clamp(0,_segments.length).toInt():0;
+        // Start near the edge; subsequently retain a safe live window so
+        // slower playlist reloads cannot discard segments still being played.
+        var first=0;
+        if(nearLive){
+          first=_liveFirst??(_segments.length-3).clamp(0,_segments.length).toInt();
+          var remaining=_segments.skip(first).fold<double>(0,(n,s)=>n+s.$3);
+          while(first<_segments.length-3&&remaining-_segments[first].$3>=45){remaining-=_segments[first].$3;first++;}
+          _liveFirst=first;
+        }
         final lines=['#EXTM3U','#EXT-X-VERSION:3','#EXT-X-TARGETDURATION:15','#EXT-X-MEDIA-SEQUENCE:$first',if(!nearLive)'#EXT-X-PLAYLIST-TYPE:EVENT',if(!nearLive)'#EXT-X-START:TIME-OFFSET=0.0,PRECISE=YES'];
-        if(nearLive){final now=DateTime.now().millisecondsSinceEpoch;if(now-_lastManifestLog>=10000){_lastManifestLog=now;debugPrint('[VisionChase] shared manifest segments=${_segments.length} duration=${seconds.toStringAsFixed(1)} ended=$ended');}}
+        if(nearLive){final now=DateTime.now().millisecondsSinceEpoch;if(now-_lastManifestLog>=10000){_lastManifestLog=now;debugPrint('[VisionChase] shared manifest first=$first last=${_segments.length-1} duration=${seconds.toStringAsFixed(1)} ended=$ended');}}
         for(var i=first;i<_segments.length;i++){lines.add('#EXTINF:${_segments[i].$3.toStringAsFixed(3)},');lines.add('segment_$i.ts');}
         if(ended)lines.add('#EXT-X-ENDLIST');
         response.write(lines.join('\n')+'\n');
@@ -5351,7 +5364,7 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
     _resizeAssociation();
     return Column(crossAxisAlignment:CrossAxisAlignment.stretch,children:[
       Center(child:SizedBox(height:videoHeight,width:videoHeight*16/9,child:Stack(fit:StackFit.expand,children:[
-        if(ready&&p!=null)CustomPaint(painter:const _DiscoverVideoHole(_iptvLegacy(const Color(0xFF171C25),_iptvColors.panel))),
+        if(ready&&p!=null)CustomPaint(painter:_DiscoverVideoHole(_iptvLegacy(const Color(0xFF171C25),_iptvColors.panel))),
         SizedBox(key:_associationVideoKey,child:ready&&p!=null?SizedBox.expand():ColoredBox(color:Colors.black,child:Center(child:Icon(Icons.play_arrow,color:_iptvColors.secondary)))),
         if(!ready&&p!=null)Center(child:Icon(Icons.tv,color:_iptvColors.secondary)),
       ]))),
@@ -6336,7 +6349,7 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
                       if (live != null) ...[
                         EpgColorText(live.title,maxLines:1,overflow:TextOverflow.ellipsis,style:TextStyle(color:focused?_iptvLegacy(const Color(0xFF34485E),_iptvColors.focusedText):blue,fontSize:12)),
                         SizedBox(height:3),
-                        LinearProgressIndicator(value:progress(live),minHeight:2,color:focused?_iptvLegacy(const Color(0xFF307BD6),_iptvColors.accent):blue,backgroundColor:focused?Colors.black26:Colors.white24),
+                        LinearProgressIndicator(value:progress(live),minHeight:2,color:focused?_iptvLegacy(const Color(0xFF307BD6),_iptvColors.accent):_iptvColors.accent,backgroundColor:focused?Colors.black26:Colors.white24),
                       ],
                     ])),
                     if(_editingChannelOrder&&focused&&_channelOrderPicked)Icon(Icons.swap_vert,color:fg,size:20),
@@ -6389,7 +6402,7 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
               Row(children:[
                 Text('${_clock(selected.start)} – ${_clock(selected.stop)}',style:TextStyle(color:muted,fontSize:12)),
                 if (!now.isBefore(selected.start)&&now.isBefore(selected.stop)) ...[
-                  SizedBox(width:7),Expanded(child:LinearProgressIndicator(value:progress(selected),minHeight:3,color:blue,backgroundColor:Colors.white24)),
+                  SizedBox(width:7),Expanded(child:LinearProgressIndicator(value:progress(selected),minHeight:3,color:_iptvColors.accent,backgroundColor:Colors.white24)),
                   SizedBox(width:7),Text('${selected.stop.difference(now).inMinutes} min',style:TextStyle(color:muted,fontSize:12)),
                 ],
               ]),
@@ -7543,7 +7556,7 @@ class _ProgrammeInfoDialogState extends State<_ProgrammeInfoDialog>{
           EpgColorText(p.title,maxLines:2,overflow:TextOverflow.ellipsis,style:TextStyle(color:_iptvColors.text,fontSize:25,fontWeight:FontWeight.bold)),
           SizedBox(height:5),Text('${_date(p.start)}',style:TextStyle(color:blue,fontSize:14)),
           SizedBox(height:5),Text('${_time(p.start)} – ${_time(p.stop)} · $minutes min',style:TextStyle(color:_iptvColors.secondary,fontSize:14)),
-          if(live)...[SizedBox(height:6),Row(children:[Text('En emisión',style:TextStyle(color:blue)),const Spacer(),Text('${p.stop.difference(now).inMinutes} min restantes',style:TextStyle(color:_iptvColors.secondary,fontSize:12))]),SizedBox(height:4),LinearProgressIndicator(value:(now.difference(p.start).inSeconds/p.stop.difference(p.start).inSeconds.clamp(1,99999999)).clamp(0.0,1.0).toDouble(),color:blue,backgroundColor:Colors.white24,minHeight:3)],
+          if(live)...[SizedBox(height:6),Row(children:[Text('En emisión',style:TextStyle(color:blue)),const Spacer(),Text('${p.stop.difference(now).inMinutes} min restantes',style:TextStyle(color:_iptvColors.secondary,fontSize:12))]),SizedBox(height:4),LinearProgressIndicator(value:(now.difference(p.start).inSeconds/p.stop.difference(p.start).inSeconds.clamp(1,99999999)).clamp(0.0,1.0).toDouble(),color:_iptvColors.accent,backgroundColor:Colors.white24,minHeight:3)],
           if (p.subtitle.isNotEmpty) Padding(padding: const EdgeInsets.only(top: 6), child: EpgColorText(p.subtitle, maxLines: 2, overflow: TextOverflow.ellipsis, style: TextStyle(color: _iptvColors.secondary, fontSize: 14))),
           SizedBox(height:18),
           Expanded(child:Scrollbar(controller:_scroll,thumbVisibility:true,child:SingleChildScrollView(controller:_scroll,padding:const EdgeInsets.only(right:12),child:EpgColorText(p.displayDescription.isEmpty?'Sin información adicional.':p.displayDescription,style:TextStyle(color:_iptvColors.text,fontSize:15,height:1.35))))),
