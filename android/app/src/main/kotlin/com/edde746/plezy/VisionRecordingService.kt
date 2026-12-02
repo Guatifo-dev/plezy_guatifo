@@ -123,10 +123,8 @@ internal object VisionRecordingStore {
         val job=all.optJSONObject(key) ?: return
         require(job.optString("state") !in listOf("scheduled","recording","stopping"))
         // SMB file removal is performed by the SMB worker before forgetting the local record.
-        val path=job.optString("path")
-        if(path.isNotEmpty()) {
-            val file=File(path)
-            require(file.canonicalFile.parentFile == directory(c).canonicalFile) { "Invalid recording path" }
+        for(path in listOf(job.optString("path"),job.optString("partial")).filter{it.isNotEmpty()}.distinct()){
+            val file=safeFile(c,path) ?: throw IllegalArgumentException("Invalid recording path")
             if(file.exists()) check(file.delete())
         }
         all.remove(key);write(c,all)
@@ -382,7 +380,7 @@ class VisionRecordingService : Service() {
                 FileOutputStream(file).use { output ->
                     synchronized(ioLock){if(dir.usableSpace<=VisionRecordingStore.RESERVE)throw IOException("Low storage");output.write(probe);bytes=probe.size.toLong()}
                     VisionRecordingStore.event(this,"First MPEG-TS bytes written")
-                    VisionRecordingStore.patch(this,key){it.put("writing",true)}
+                    VisionRecordingStore.patch(this,key){it.put("writing",true);it.put("bytes",bytes)}
                     val buffer=ByteArray(64*1024)
                     while(!capture.stopped&&!capture.completed&&System.currentTimeMillis()<end){
                         val count=input.read(buffer)
@@ -393,6 +391,7 @@ class VisionRecordingService : Service() {
                                 if(now-lastSpaceCheck>=500){lastSpaceCheck=now;if(dir.usableSpace<=VisionRecordingStore.RESERVE+4*1024*1024)throw IOException("Low storage")}
                                 output.write(buffer,0,count);bytes+=count
                             }
+                            if(bytes>=188*1024&&bytes-count<188*1024)VisionRecordingStore.patch(this,key){it.put("bytes",bytes)}
                         }
                     }
                 }
