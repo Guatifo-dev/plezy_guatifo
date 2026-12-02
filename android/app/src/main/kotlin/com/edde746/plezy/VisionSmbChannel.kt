@@ -208,7 +208,7 @@ object VisionSmbChannel {
   }
   internal fun publishRecording(disk:DiskShare,dir:String,name:String,job:JSONObject){
     val metadata=JSONObject().put("version",1).put("smbFile",name)
-    for(k in listOf("title","name","poster","logo","displayLogo","coloredTitle","subtitle","description","sourceLabel","start","stop","programmeStart","programmeStop","captureStart","captureEnd","bytes","state")){
+    for(k in listOf("title","name","poster","logo","displayLogo","coloredTitle","subtitle","description","year","sourceLabel","start","stop","programmeStart","programmeStop","captureStart","captureEnd","bytes","state")){
       if(job.has(k))metadata.put(k,job.get(k))
     }
     val target=sidecar(dir,name)
@@ -239,7 +239,7 @@ object VisionSmbChannel {
           if(meta.optInt("version")!=1||meta.optString("smbFile")!=name)continue
           // Construct a strict allowlist; do not import scheduler state.
           val row=JSONObject()
-          for(k in listOf("title","name","poster","logo","displayLogo","coloredTitle","subtitle","description","sourceLabel","start","stop","programmeStart","programmeStop","captureStart","captureEnd")){
+          for(k in listOf("title","name","poster","logo","displayLogo","coloredTitle","subtitle","description","year","sourceLabel","start","stop","programmeStart","programmeStop","captureStart","captureEnd")){
             if(meta.has(k))row.put(k,meta.get(k))
           }
           row.put("title",meta.optString("title",name)).put("name",meta.optString("name","SMB"))
@@ -254,12 +254,14 @@ object VisionSmbChannel {
     }
   }
   internal fun deleteRecording(context:Context,target:Map<String,String>,name:String){
-    require(name.endsWith(".ts"))
+    require(name.endsWith(".ts") || name.endsWith(".ts.part"))
     withRecordingShare(context,target){disk,dir->
       val video=recordingPath(dir,name)
       if(disk.fileExists(video))disk.rm(video)
-      val metadata=sidecar(dir,name)
-      if(disk.fileExists(metadata))disk.rm(metadata)
+      if(name.endsWith(".ts")){
+        val metadata=sidecar(dir,name)
+        if(disk.fileExists(metadata))disk.rm(metadata)
+      }
     }
   }
   private class RemoteReader(val client:SMBClient,val connection:com.hierynomus.smbj.connection.Connection,
