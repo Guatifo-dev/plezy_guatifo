@@ -3504,10 +3504,14 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
   Future<void> _editNames(String source,String? group,{Map<String,String>? list}) async{
     final key=jsonEncode([source,group]);
     final rules=Map<String,dynamic>.from(widget.custom['nameRules'] as Map? ?? {});
-    final old=Map<String,dynamic>.from(rules[key] as Map? ?? {});
-    final prefixes=_nameCriteria(old,'prefixes','prefix'),suffixes=_nameCriteria(old,'suffixes','suffix');
-    final replacements=_nameReplacements(old);
-    final draft=<String,dynamic>{'prefixes':prefixes,'suffixes':suffixes,'replacements':replacements};
+    final draft=Map<String,dynamic>.from(rules[key] as Map? ?? {});
+    // Preserve previously saved multi-criteria rules unless that field is edited.
+    for(final pair in [('prefixes','prefix'),('suffixes','suffix')]){
+      final values=_nameCriteria(draft,pair.$1,pair.$2);
+      if(values.isNotEmpty)draft[pair.$2]=values.first;
+    }
+    final pairs=_nameReplacements(draft);
+    if(pairs.isNotEmpty){draft['find']=pairs.first['find'];draft['replace']=pairs.first['replace'];}
     var channels=widget.channels.where((c)=>c.source==source&&(group==null||c.group==group)).toList();
     if(channels.isEmpty&&list!=null){
       try{
@@ -3521,37 +3525,20 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
     }
     if(!mounted)return;
     final result=await showDialog<String>(context:context,builder:(ctx)=>StatefulBuilder(builder:(ctx,update){
-      Future<void> editCriterion(List<String> values,String label,int? index)async{
-        final v=await _askListField('$label · vacío para eliminar',index==null?'':values[index],isUrl:false);
-        if(v==null||!ctx.mounted)return;
-        update((){
-          if(index==null){if(v.isNotEmpty)values.add(v);}
-          else if(v.isEmpty){values.removeAt(index);}else{values[index]=v;}
-        });
-      }
-      Future<void> editReplacement(int? index)async{
-        final old=index==null?null:replacements[index];
-        final find=await _askListField('Buscar texto · vacío para eliminar',old?['find']??'',isUrl:false);
-        if(find==null||!ctx.mounted)return;
-        if(find.isEmpty){if(index!=null)update(()=>replacements.removeAt(index));return;}
-        final value=await _askListField('Reemplazar por · vacío para quitar texto',old?['replace']??'',isUrl:false);
-        if(value==null||!ctx.mounted)return;
-        update((){final pair={'find':find,'replace':value};if(index==null){replacements.add(pair);}else{replacements[index]=pair;}});
-      }
+      String value(String k)=>draft[k]?.toString()??'';
+      Future<void> edit(String k,String label)async{final v=await _askListField(label,value(k),isUrl:false);if(v!=null&&ctx.mounted)update((){
+        draft[k]=v;
+        if(k=='prefix')draft.remove('prefixes');
+        if(k=='suffix')draft.remove('suffixes');
+        if(k=='find'||k=='replace')draft.remove('replacements');
+      });}
       final preview={...widget.custom,'nameRules':{...rules,key:draft}};
       final changed=channels.where((c)=>_name(c)!=_applyIptvNameRules(_baseChannelName(c),c,preview)).take(4).toList();
       return AlertDialog(backgroundColor:_iptvColors.panel,title:Text('Editar nombres · ${group??list?['name']??_sourceLabels[source]??'Lista IPTV'}'),content:SizedBox(width:580,child:SingleChildScrollView(child:Column(mainAxisSize:MainAxisSize.min,crossAxisAlignment:CrossAxisAlignment.stretch,children:[
-        Text('Prefijos · se aplican en orden',style:TextStyle(color:_iptvColors.secondary)),
-        for(var i=0;i<prefixes.length;i++)_listEditorRow('Prefijo ${i+1}',prefixes[i],()=>unawaited(editCriterion(prefixes,'Eliminar prefijo',i))),
-        _listEditorRow('Añadir prefijo','+',()=>unawaited(editCriterion(prefixes,'Eliminar prefijo',null)),autofocus:true),
-        const SizedBox(height:8),
-        Text('Sufijos · se aplican en orden',style:TextStyle(color:_iptvColors.secondary)),
-        for(var i=0;i<suffixes.length;i++)_listEditorRow('Sufijo ${i+1}',suffixes[i],()=>unawaited(editCriterion(suffixes,'Eliminar sufijo',i))),
-        _listEditorRow('Añadir sufijo','+',()=>unawaited(editCriterion(suffixes,'Eliminar sufijo',null))),
-        const SizedBox(height:8),
-        Text('Reemplazos · se aplican en orden',style:TextStyle(color:_iptvColors.secondary)),
-        for(var i=0;i<replacements.length;i++)_listEditorRow('Reemplazo ${i+1}','${replacements[i]['find']} → ${replacements[i]['replace']}',()=>unawaited(editReplacement(i))),
-        _listEditorRow('Añadir reemplazo','+',()=>unawaited(editReplacement(null))),
+        _listEditorRow('Eliminar prefijo',value('prefix'),()=>unawaited(edit('prefix','Eliminar prefijo')),autofocus:true),
+        _listEditorRow('Eliminar sufijo',value('suffix'),()=>unawaited(edit('suffix','Eliminar sufijo'))),
+        _listEditorRow('Buscar texto',value('find'),()=>unawaited(edit('find','Buscar texto'))),
+        _listEditorRow('Reemplazar por',value('replace'),()=>unawaited(edit('replace','Reemplazar por'))),
         SizedBox(height:8),Text(channels.isEmpty?'Vista previa no disponible hasta cargar la lista':'Vista previa · ${channels.length} canales'),
         for(final c in changed)Padding(padding:const EdgeInsets.only(top:4),child:Text('${_name(c)} → ${_applyIptvNameRules(_baseChannelName(c),c,preview)}',maxLines:2,overflow:TextOverflow.ellipsis,style:TextStyle(color:_iptvColors.focus))),
         if(channels.isNotEmpty&&changed.isEmpty)Text('Sin cambios en los nombres actuales',style:TextStyle(color:_iptvColors.secondary)),
@@ -3562,7 +3549,7 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
       ]);
     }));
     if(result==null||!mounted)return;
-    if(result=='reset'||(prefixes.isEmpty&&suffixes.isEmpty&&replacements.isEmpty)){rules.remove(key);}else{rules[key]=draft;}
+    if(result=='reset'||draft.values.every((v)=>v.toString().isEmpty)){rules.remove(key);}else{rules[key]=draft;}
     setState(()=>widget.custom['nameRules']=rules);await _saveCustom();visionDiscoverIptvChanged.value++;
   }
 
@@ -4925,8 +4912,9 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
     _recordingsOpen=true;
     try{
       while(mounted){
+        await _visionRecorder.refreshNetworkCatalog();if(!mounted)return;
         final category=await _consultationDialog<int>(builder:(_)=>_VisionReminderMenu(title:'Grabaciones',submenuIds:const {0,1,2},rows:[
-          (0,'Realizadas','${_visionRecorder.jobs.values.where((j)=>!_visionRecorder.active(j)).length}',Icons.video_library),
+          (0,'Realizadas','${_visionRecorder.completedEntries.length}',Icons.video_library),
           (1,'En curso','${_visionRecorder.jobs.values.where((j)=>j['state']=='recording'||j['state']=='stopping').length}',Icons.fiber_manual_record),
           (2,'Programadas','${_visionRecorder.jobs.values.where((j)=>j['state']=='scheduled').length}',Icons.schedule),
           (-1,'Volver','',Icons.arrow_back)]));
@@ -4982,7 +4970,10 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
     String? selectedKey;
     const labels={'scheduled':'Programada','recording':'Grabando','stopping':'Deteniendo','completed':'Finalizada','stopped':'Grabación parcial','failed':'Error','missed':'No realizada','interrupted':'Interrumpida'};
     while(mounted){
-      final entries=_visionRecorder.jobs.entries.where((e)=>category==0?!_visionRecorder.active(e.value):category==1?['recording','stopping'].contains(e.value['state']):e.value['state']=='scheduled').toList().reversed.toList();
+      if(category==0)await _visionRecorder.refreshNetworkCatalog();
+      if(!mounted)return;
+      final entries=(category==0?_visionRecorder.completedEntries:_visionRecorder.jobs.entries.where((e)=>category==1?['recording','stopping'].contains(e.value['state']):e.value['state']=='scheduled')).toList();
+      entries.sort((a,b)=>((b.value['start'] as num?)??0).compareTo((a.value['start'] as num?)??0));
       final sizes=<String,int>{};
       for(final entry in entries){sizes[entry.key]=await _visionRecorder.fileSize(entry.value);}
       if(!mounted)return;
@@ -4993,7 +4984,7 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
         final duration=j['captureStart'] is int&&j['captureEnd'] is int?' · ${Duration(milliseconds:(j['captureEnd'] as int)-(j['captureStart'] as int)).inSeconds} s':'';
         return '${labels[j['state']]??''} · ${j['name']} · ${_dateLabel(date)} ${_clock(date)}$destination$length$duration${j['reason'] is String?' · ${j['reason']}':''}';
       }
-      final choice=await _consultationDialog<int>(builder:(_)=>_VisionReminderMenu(title:['Realizadas','En curso','Programadas'][category],submenuIds:{for(var i=0;i<entries.length;i++)i},initialIndex:entries.indexWhere((e)=>e.key==selectedKey),rows:[
+      final choice=await _consultationDialog<int>(builder:(_)=>_VisionReminderMenu(title:['Realizadas','En curso','Programadas'][category],subtitle:category==0&&_visionRecorder.catalogUnavailable?'Red SMB no disponible':'',submenuIds:{for(var i=0;i<entries.length;i++)i},initialIndex:entries.indexWhere((e)=>e.key==selectedKey),rows:[
         for(var i=0;i<entries.length;i++)(i,entries[i].value['title'] as String,details(entries[i].value,sizes[entries[i].key]??0),Icons.video_library),
         (-1,'Volver','',Icons.arrow_back)]));
       if(!mounted||choice==null||choice<0)return;
@@ -5002,8 +4993,8 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
       final bytes=await _visionRecorder.fileSize(j);
       if(!mounted)return;
       final result=await _consultationDialog<int>(builder:(_)=>_VisionReminderMenu(title:j['title'] as String,subtitle:details(j,bytes)+(j['storage']=='smb'?'\n${j['smbFile']??j['smbPartial']??''}':'') ,programmeAlert:true,recordingInfo:true,logo:_recordingLogo(j),poster:j['poster'] as String? ??'',description:j['description'] as String? ??'',rows:[
-        if(j['storage']!='smb'&&bytes>0&&(!_visionRecorder.active(j)||(widget.useExoPlayer&&['recording','stopping'].contains(j['state']))))(2,_visionRecorder.active(j)?'Reproducir desde el principio':'Reproducir','',Icons.play_arrow),
-        if(j['storage']!='smb'&&!_visionRecorder.active(j))(3,'Eliminar','',Icons.delete_outline),
+        if(j['storage']=='smb'?j['smbFile'] is String&&!_visionRecorder.active(j):bytes>0&&(!_visionRecorder.active(j)||(widget.useExoPlayer&&['recording','stopping'].contains(j['state']))))(2,_visionRecorder.active(j)?'Reproducir desde el principio':'Reproducir','',Icons.play_arrow),
+        if(!_visionRecorder.active(j)&&(j['storage']!='smb'||j['smbPartial']==null))(3,'Eliminar','',Icons.delete_outline),
         if(j['state']=='scheduled'||j['state']=='recording')(1,j['state']=='scheduled'?'Cancelar grabación':'Detener grabación','',Icons.stop),
         (0,'Volver','',Icons.arrow_back)]));
       if(!mounted)return;
@@ -5020,8 +5011,10 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
   Future<void> _playRecording(Map j,{required String key}) async {
     if(_switching||_sourceOpening||_sharedTransition||_closing!=null||!mounted)return;
     final growing=['recording','stopping'].contains(j['state']);
-    final path=(growing?j['partial']:j['path']) as String?;
-    if(path==null||await _visionRecorder.fileSize(j)==0||!mounted)return;
+    final remote=j['storage']=='smb';
+    final path=(remote?j['smbFile']:(growing?j['partial']:j['path'])) as String?;
+    if(remote&&growing)return;
+    if(path==null||(!remote&&await _visionRecorder.fileSize(j)==0)||!mounted)return;
     if(growing&&!widget.useExoPlayer)return;
     if(!await _tsEndForOtherPlayback())return;
     // Resolve the original channel and programme for recordings made before rich metadata was stored.
@@ -5049,6 +5042,7 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
     final suspendedShared=_sharedRecording;
     _associationTesting=true;_associationWasTuned=_tuned&&_player!=null;
     final chase=growing?_VisionChasePlayback(key,path):null;
+    final smb=remote?_VisionSmbPlayback(j):null;
     setState(()=>_recordingPlayback=true);
     _sourceGeneration++;_sourceDeadline?.cancel();_sourceRetry?.cancel();_sourceFailurePending=false;_statsRetry?.cancel();_afrGeneration++;
     try{
@@ -5072,7 +5066,8 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
       try{
         await p.setAudioPassthrough(widget.passthrough);
         if(chase!=null)await chase.start();
-        await p.open(Media(chase?.url??Uri.file(path).toString()),isLive:chase!=null).timeout(const Duration(seconds:15));
+        if(smb!=null)await smb.start();
+        await p.open(Media(smb?.url??chase?.url??Uri.file(path).toString()),isLive:chase!=null).timeout(const Duration(seconds:15));
         await fullBounds();
       }catch(_){status.value='No se pudo reproducir el archivo';}
       if(!mounted){await _releaseAssociationPlayer();status.dispose();return;}
@@ -5085,7 +5080,7 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
           return _VisionRecordingPlayback(chase:chase,player:p,title:resolvedTitle,status:status,poster:resolvedPoster,logo:resolvedLogo,description:resolvedDescription,channel:resolvedName,date:'${_dateLabel(start)} · ${_clock(start)} – ${_clock(stop)}',subtitle:resolvedSubtitle,source:resolvedSource,seconds:_bannerSeconds,opacity:_bannerOpacity,showPoster:_showBannerPoster,showTechnical:_showBannerTechnical);
         });
       }finally{await _releaseAssociationPlayer();status.dispose();}
-    }finally{await chase?.close();if(mounted)setState(()=>_recordingPlayback=false);await _finishAssociationPreview();}
+    }finally{await chase?.close();await smb?.close();if(mounted)setState(()=>_recordingPlayback=false);await _finishAssociationPreview();}
   }
   Future<void> _programmeRecordAction(_Channel c,_Programme p) async {
     await _visionRecorder.initialize();if(!mounted)return;
