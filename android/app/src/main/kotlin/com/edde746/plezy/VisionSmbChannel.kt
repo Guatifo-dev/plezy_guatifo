@@ -69,7 +69,7 @@ object VisionSmbChannel {
     val device=p.getString("tsDevice",null)?:UUID.randomUUID().toString().also{p.edit().putString("tsDevice",it).commit()}
     val own=join(root,"vision_ts_"+device)
     val password=decrypt(p.getString("password","").orEmpty()).toCharArray()
-    val config=SmbConfig.builder().withAuthenticators(NtlmAuthenticator.Factory()).withTimeout(15,TimeUnit.SECONDS).withSoTimeout(15,TimeUnit.SECONDS).withSigningRequired(true).build()
+    val config=SmbConfig.builder().withAuthenticators(NtlmAuthenticator.Factory()).withTimeout(15,TimeUnit.SECONDS).withSoTimeout(0,TimeUnit.SECONDS).withSigningRequired(true).build()
     val client=SMBClient(config)
     var connection:com.hierynomus.smbj.connection.Connection?=null
     var disk:DiskShare?=null

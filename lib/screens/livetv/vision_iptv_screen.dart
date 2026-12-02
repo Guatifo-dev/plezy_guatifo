@@ -82,7 +82,8 @@ class _VisionTrick {
   void cancel(){_generation++;_reverse?.cancel();_reverse=null;}
   Future<void> reset(Player? p,bool passthrough)async{
     cancel();
-    if(p!=null&&rate!=1.0){try{await p.setRate(1.0);if(_volume!=null)await p.setVolume(_volume!);await p.setAudioPassthrough(passthrough);}catch(_){}}
+    while(busy){await Future<void>.delayed(const Duration(milliseconds:25));}
+    if(p!=null&&(rate!=1.0||_volume!=null)){try{await p.setRate(1.0);if(_volume!=null)await p.setVolume(_volume!);await p.setAudioPassthrough(passthrough);}catch(_){}}
     _volume=null;rate=1.0;
   }
 }
@@ -498,6 +499,8 @@ class _VisionTimeshiftBuffer {
   Directory? _dir;
   StreamIterator<List<int>>? _input;
   Future<void>? _task;
+  final _attached=Completer<bool>();
+  Future<bool> get attached=>_attached.future;
   bool _closed=false,_ending=false;
   bool ended=false;
   String reason='';
@@ -591,6 +594,7 @@ class _VisionTimeshiftBuffer {
       final type=response.headers.contentType?.mimeType.toLowerCase()??'';
       if(['mpegurl','dash','html','json'].any(type.contains))throw StateError('Formato no compatible');
       _input=StreamIterator(response.timeout(const Duration(seconds:20)));
+      if(!_attached.isCompleted)_attached.complete(true);
       while(!_closed&&!_ending&&await _input!.moveNext()){
         if(wall.elapsedMilliseconds-lastCheck>=1000||lastCheck==0){
           lastCheck=wall.elapsedMilliseconds;
@@ -651,6 +655,7 @@ class _VisionTimeshiftBuffer {
     finally{
       _client.close(force:true);
       try{await _input?.cancel();}catch(_){}
+      if(!_attached.isCompleted)_attached.complete(false);
       ended=true;
       if(!_closed)changed();
     }
@@ -5948,7 +5953,7 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
   final _tsTrick=_VisionTrick();
   double get _tsRate=>_tsTrick.rate;
   Future<void> _tsSpeed([double? rate])async{
-    final player=_player;if(player==null||!_tsOpened||_tsBusy)return;
+    final player=_player;if(player==null||!_tsOpened||_tsBusy||_tsSeeking)return;
     final next=rate??_visionRates[(_visionRates.indexOf(_tsRate)+1)%_visionRates.length];
     try{await _tsTrick.set(player,next,passthrough:widget.passthrough,changed:(){if(mounted)setState(()=>_tsPaused=false);});}catch(_){_tsNotify('Velocidad no disponible');}
   }
@@ -5977,7 +5982,7 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
   }
   Future<bool> _tsConfirmEnd() async {
     if(_tsBuffer==null)return true;
-    if(_tsConfirming||_tsBusy||_tsSeeking||!mounted)return false;
+    if(_tsConfirming||_tsBusy||_tsSeeking||_tsTrick.busy||!mounted)return false;
     _tsConfirming=true;
     try{
       final choice=await _consultationDialog<int>(builder:(_)=>_VisionReminderMenu(title:'Finalizar Timeshift',subtitle:'Se perderá el contenido almacenado en el búfer. ¿Deseas continuar?',rows:const [(0,'Cancelar','Conservar Timeshift',Icons.close),(1,'Finalizar Timeshift','Eliminar el búfer',Icons.stop)]));
@@ -6002,7 +6007,7 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
       if(!widget.useExoPlayer||widget.forceHls||!_visionRecorder.supported(_playingSource)){_tsNotify('Timeshift disponible solo con ExoPlayer y MPEG-TS');return;}
       final source=_playingSource;
       await _visionRecorder.refreshConnections();
-      if(_visionRecorder.connectionBlockers(source,reserveSoon:true).isNotEmpty){if(mounted)_tsNotify('Timeshift no disponible: conexión reservada para grabación');return;}
+      if(_visionRecorder.connectionBlockers(source,reserveSoon:true).any((key)=>_visionRecorder.jobs[key]?['url']!=source.url)){if(mounted)_tsNotify('Timeshift no disponible: conexión reservada para grabación');return;}
       final remote=Platform.isAndroid&&(prefs.getBool('vision_iptv_timeshift_smb')??false);
       final rawGb=prefs.getInt('vision_iptv_timeshift_gb')??5;
       final gb=_timeshiftSizes.contains(rawGb)?rawGb:5;
@@ -6017,43 +6022,22 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
       final session=_VisionTimeshiftBuffer(captureUrl,remote:remote,maxBytes:remote?gb*1024*1024*1024:_VisionTimeshiftBuffer.localMaxBytes,canContinue:() async {
         if(!mounted||_closing!=null)return false;
         await _visionRecorder.refreshConnections();
-        if(_visionRecorder.connectionBlockers(source,reserveSoon:true).isNotEmpty)return false;
+        if(_visionRecorder.connectionBlockers(source,reserveSoon:true).any((key)=>_visionRecorder.jobs[key]?['url']!=source.url))return false;
         if(remote)return true; // SMB worker checks reserve before every segment write.
         final disk=await _visionRecorder.storage();
         return (disk['free'] as num? ?? 0)>_VisionTimeshiftBuffer.reserveBytes+32*1024*1024;
       },changed:(){if(mounted&&_tsBuffer!=null)setState((){});});
       setState((){_tsBuffer=session;_tsPaused=true;_tsOpened=false;_tsPanel=true;_tsFocus=1;_showName=false;_tsMessage='';});
       _timer?.cancel();
-      // Pause first, then copy the last decoded frame before closing the live socket.
+      // Keep the native video surface paused; subscribe the buffer to the
+      // existing hub before the viewer is ever switched to its HLS playlist.
       _tsStartedAt=DateTime.now();
       _tsElapsed..reset()..start();
       await player.pause();
-      Uint8List? frame;
-      for(var attempt=0;attempt<3;attempt++){
-        if(!mounted||_closing!=null||_tsBuffer!=session)break;
-        try{
-          frame=await const MethodChannel('com.plezy/exo_player').invokeMethod<Uint8List>('captureTimeshiftFrame').timeout(const Duration(milliseconds:1000));
-          debugPrint('[VisionTS] frame attempt ${attempt+1}: ${frame?.length??0} bytes');
-          if(frame!=null&&frame.isNotEmpty)break;
-        }catch(e){debugPrint('[VisionTS] frame attempt ${attempt+1}: ${e.runtimeType}');}
-        await Future<void>.delayed(const Duration(milliseconds:80));
-      }
-      if(!mounted||_closing!=null||_tsBuffer!=session){await session.close();return;}
-      if(frame==null||frame.isEmpty){
-        debugPrint('[VisionTS] capture unavailable; retaining paused image until retry');
-        await _tsClear();
-        await player.play();
-        _tsNotify('No se pudo congelar la imagen. Pulsa Pausa de nuevo.');
-        return;
-      }
-      setState(()=>_tsFrozenFrame=frame);
-      // Decode and paint the replacement before hiding the native video surface.
-      try{await precacheImage(MemoryImage(frame),context);}catch(_){}
-      await WidgetsBinding.instance.endOfFrame;
-      if(!mounted||_closing!=null||_tsBuffer!=session){await session.close();return;}
-      await player.stop();
-      if(!mounted||_closing!=null||_tsBuffer!=session){await session.close();return;}
       await session.start();
+      if(!await session.attached.timeout(const Duration(seconds:15),onTimeout:()=>false))throw StateError('No se pudo conectar el búfer');
+      if(!mounted||_closing!=null||_tsBuffer!=session){await session.close();return;}
+      debugPrint('[VisionTS] split buffer attached; native frame retained');
       _tsShowPanel();
       _tsTimer?.cancel();
       _tsTimer=Timer.periodic(const Duration(seconds:1),(_){if(mounted&&_tsBuffer!=null)setState((){});});
@@ -6065,16 +6049,16 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
     setState(()=>_tsMessage=message);
     Future<void>.delayed(const Duration(seconds:4),(){if(mounted&&_tsMessage==message)setState(()=>_tsMessage='');});
   }
-  Future<void> _tsClear() async {
+  Future<void> _tsClear({bool closeBuffer=true}) async {
     final session=_tsBuffer;_tsBuffer=null;
     _tsTimer?.cancel();_tsTimer=null;_tsHideTimer?.cancel();_tsHideTimer=null;
     _tsSeekTimer?.cancel();_tsProgressTimer?.cancel();_tsSeekTarget=null;_tsProgress=false;_tsSeekDelta=0;_tsElapsed..stop()..reset();
     _tsOpened=false;_tsPaused=true;_tsFrozenFrame=null;_tsStartedAt=null;
     await _tsTrick.reset(_player,widget.passthrough);
-    if(session!=null)await session.close();
+    if(closeBuffer&&session!=null)await session.close();
   }
   Future<void> _tsToggle() async {
-    if(_tsBusy||_tsSeeking)return;
+    if(_tsBusy||_tsSeeking||_tsTrick.busy)return;
     _tsSeekTimer?.cancel();_tsSeekTarget=null;
     final session=_tsBuffer,player=_player;
     if(session==null){await _tsStart();return;}
@@ -6094,7 +6078,7 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
   }
   Future<void> _tsSeek(int delta) async {
     final player=_player,session=_tsBuffer;
-    if(_tsBusy||_tsConfirming||player==null||session==null||!_tsOpened)return;
+    if(_tsBusy||_tsConfirming||_tsTrick.busy||_tsRate!=1.0||player==null||session==null||!_tsOpened)return;
     final maxMs=(session.seconds*1000).round();
     final origin=_tsSeekTarget??player.state.position.inMilliseconds;
     _tsSeekTarget=(origin+delta*1000).clamp(0,maxMs>1000?maxMs-1000:0).toInt();
@@ -6105,10 +6089,10 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
       _tsProgressTimer=Timer(const Duration(seconds:3),(){if(mounted)setState(()=>_tsProgress=false);});
     }else if(mounted){setState((){});}
     _tsSeekTimer?.cancel();
-    _tsSeekTimer=Timer(const Duration(milliseconds:180),()=>unawaited(_tsDrainSeek()));
+    _tsSeekTimer=Timer(const Duration(milliseconds:300),()=>unawaited(_tsDrainSeek()));
   }
   Future<void> _tsDrainSeek() async {
-    if(_tsSeeking||_tsBusy||_tsConfirming||_tsSeekTarget==null)return;
+    if(_tsSeeking||_tsBusy||_tsConfirming||_tsTrick.busy||_tsRate!=1.0||_tsSeekTarget==null)return;
     final player=_player,session=_tsBuffer;
     if(player==null||session==null||!_tsOpened){_tsSeekTarget=null;return;}
     _tsSeeking=true;
@@ -6117,7 +6101,7 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
         final target=_tsSeekTarget!;
         debugPrint('[VisionTS] seek target=${target}ms position=${player.state.position.inMilliseconds}ms');
         await player.seek(Duration(milliseconds:target));
-        await Future<void>.delayed(const Duration(milliseconds:350));
+        await Future<void>.delayed(const Duration(milliseconds:700));
         if(_tsSeekTarget==target)_tsSeekTarget=null;
       }
     }catch(e){_tsSeekTarget=null;_tsNotify('No se pudo desplazar el búfer');debugPrint('[VisionTS] seek: ${e.runtimeType}');}
@@ -6141,18 +6125,26 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
     ])));
   }
   Future<void> _tsLive() async {
-    if(_tsBusy||_tsSeeking||_tsBuffer==null)return;
+    if(_tsBusy||_tsSeeking||_tsTrick.busy||_tsBuffer==null)return;
     _tsSeekTimer?.cancel();_tsSeekTarget=null;
     _tsBusy=true;
-    final player=_player;
+    final player=_player,session=_tsBuffer!;
     try{
       if(player!=null)await player.stop();
-      await _tsClear();
+      await _tsClear(closeBuffer:false);
       if(!mounted||_closing!=null||player==null)return;
       setState((){_ready=false;_failed=false;});
+      // Capture remains attached until the new live consumer starts.
       await _openChannel(player);
+      final wait=Stopwatch()..start();
+      while(mounted&&_closing==null&&identical(player,_player)&&!_ready&&!_failed&&wait.elapsedMilliseconds<5000){
+        await Future<void>.delayed(const Duration(milliseconds:80));
+      }
     }catch(_){if(mounted)_sourceFailure();}
-    finally{_tsBusy=false;if(mounted)setState((){});}
+    finally{
+      try{await session.close();}catch(_){}
+      _tsBusy=false;if(mounted)setState((){});
+    }
   }
   Future<void> _tsAction(int id) async {
     if(id==0){await _tsDirection(-1);}else if(id==1){if(_tsRate!=1.0){await _tsSpeed(1.0);}else{await _tsToggle();}}else if(id==2){await _tsDirection(1);}else if(id==4){await _tsSpeed();}else{await _tsLive();}
