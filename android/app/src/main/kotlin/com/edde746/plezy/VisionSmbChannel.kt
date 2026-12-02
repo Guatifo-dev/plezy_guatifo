@@ -53,7 +53,11 @@ object VisionSmbChannel {
   }
   private fun closeTs(){
     val t=timeshift?:return;timeshift=null
-    try{cleanupTs(t.disk,t.dir)}finally{t.release()}
+    try{
+      cleanupTs(t.disk,t.dir)
+      val parent=t.dir.substringBeforeLast('\\')
+      try{t.disk.rmdir(parent,false)}catch(e:Exception){Log.w(TAG,"Timeshift parent retained: "+e.javaClass.simpleName)}
+    }finally{t.release()}
   }
   private fun openTs(context:Context):String{
     closeTs()
