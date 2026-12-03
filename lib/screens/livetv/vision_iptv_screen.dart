@@ -7340,7 +7340,7 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
                       ],
                     ])),
                     if(_editingChannelOrder&&focused&&_channelOrderPicked)Icon(Icons.swap_vert,color:fg,size:20),
-                    if(_associatedIds(c.favoriteId).length>1)Icon(Icons.link,color:_iptvColors.focus,size:15),
+                    if(_associatedIds(c.favoriteId).length>1)Icon(Icons.link,color:focused?fg:_iptvColors.focus,size:15),
                     if (widget.isFavorite(c)) Padding(padding:EdgeInsets.only(left:3),child:Icon(Icons.star,color:Colors.amber,size:12)),
                     if (index == _channelIndex) Icon(Icons.play_arrow,color:fg,size:15),
                   ]));
@@ -7370,7 +7370,7 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
                     SizedBox(width:50,child:Text(_clock(p.start),style:TextStyle(color:fg,fontSize:13))),
                     Expanded(child:EpgColorText(p.title,maxLines:1,overflow:TextOverflow.ellipsis,style:TextStyle(color:fg,fontSize:14,fontWeight:focused?FontWeight.w600:FontWeight.normal))),
                     _recordingMark(widget.channels[_verticalSelected],p),
-                    if(_reminders.containsKey(_reminderId(widget.channels[_verticalSelected],p)))Icon(Icons.notifications,color:Colors.amber,size:14),
+                    if(_reminders.containsKey(_reminderId(widget.channels[_verticalSelected],p)))Icon(Icons.notifications,color:focused?fg:Colors.amber,size:14),
                     if (live) Icon(Icons.play_arrow,color:fg,size:13),
                   ]));
               })),
@@ -7526,8 +7526,10 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
                       child: Container(margin: const EdgeInsets.symmetric(horizontal: 2), padding: const EdgeInsets.all(4),
                         decoration: BoxDecoration(color: _editingChannelOrder&&focused&&_channelOrderPicked?_iptvLegacy(const Color(0xFF30465B),_iptvColors.button):focused && _inProgrammes && _programmeIndex == j ? focus : (!now.isBefore(programmes[j].start) && now.isBefore(programmes[j].stop) ? _iptvLegacy(const Color(0xFF656565),_iptvColors.button) : surface),
                           border: Border.all(color: _iptvLegacy(const Color(0xFF485467),_iptvColors.secondary)), borderRadius: BorderRadius.horizontal(left: programmes[j].start.isBefore(start) ? Radius.zero : const Radius.circular(6), right: programmes[j].stop.isAfter(end) ? Radius.zero : const Radius.circular(6))),
-                        child: Align(alignment: Alignment.centerLeft, child: EpgColorText((_visionRecorder.marker(channel,programmes[j])=='rec'?'🔴 ':_visionRecorder.marker(channel,programmes[j])=='scheduled'?'◷ ':'')+(_reminders.containsKey(_reminderId(channel,programmes[j]))?'🔔 ':'')+programmes[j].title, maxLines: 2, overflow: TextOverflow.ellipsis,
-                          style: TextStyle(color: focused && _inProgrammes && _programmeIndex == j ? _iptvColors.focusedText : _iptvColors.text, fontSize: 12))))),
+                        child: Align(alignment: Alignment.centerLeft, child: Row(children:[
+                          if(_reminders.containsKey(_reminderId(channel,programmes[j])))Padding(padding:const EdgeInsets.only(right:3),child:Icon(Icons.notifications,size:13,color:focused && _inProgrammes && _programmeIndex == j ? _iptvColors.focusedText : Colors.amber)),
+                          Expanded(child:EpgColorText((_visionRecorder.marker(channel,programmes[j])=='rec'?'🔴 ':_visionRecorder.marker(channel,programmes[j])=='scheduled'?'◷ ':'')+programmes[j].title, maxLines: 2, overflow: TextOverflow.ellipsis,
+                          style: TextStyle(color: focused && _inProgrammes && _programmeIndex == j ? _iptvColors.focusedText : _iptvColors.text, fontSize: 12)))]))))),
                   if (focused && _inProgrammes && _programmeIndex < 0 && programmes.isNotEmpty)
                     Builder(builder: (_) {
                       final at = _guideAnchor ?? now;
