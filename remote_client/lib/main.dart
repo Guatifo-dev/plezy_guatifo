@@ -173,10 +173,45 @@ class _RemotePlayerPageState extends State<RemotePlayerPage> with WidgetsBinding
  late int index=widget.initial;
  Map<String,dynamic>? stream;
  Timer? timer,watchdog;
- bool busy=false,closed=false,full=false,renewing=false;
+ bool busy=false,closed=false,renewing=false,full=false,controlsVisible=true;
+ bool? manualFull;
+ Timer? rotationTimer;
+ static const playerUi=MethodChannel('plezyvision.remote/player_ui');
  String message='';
  int generation=0;
- @override void initState(){super.initState();WidgetsBinding.instance.addObserver(this);open(index);}
+ @override void initState(){
+  super.initState();WidgetsBinding.instance.addObserver(this);
+  playerUi.setMethodCallHandler((call)async{
+   if(call.method=='controls'&&mounted&&!closed){
+    final args=call.arguments;
+    if(args is Map&&args['lease']==stream?['lease'])setState(()=>controlsVisible=args['visible']==true);
+   }
+  });
+  unawaited(windowMode('sensor'));
+  open(index);
+ }
+ Future<void> windowMode(String mode,{bool? immersive})async{
+  try{await playerUi.invokeMethod<void>('window',{'mode':mode,'immersive':immersive??full});}catch(_){}
+ }
+ bool landscape(){
+  final views=WidgetsBinding.instance.platformDispatcher.views;
+  if(views.isEmpty)return false;
+  final size=views.first.physicalSize;
+  return size.width>size.height;
+ }
+ @override void didChangeMetrics(){
+  if(!mounted||closed)return;
+  WidgetsBinding.instance.addPostFrameCallback((_){
+   if(!mounted||closed)return;
+   final horizontal=landscape();
+   if(manualFull!=null&&horizontal==manualFull){
+    manualFull=null;rotationTimer?.cancel();
+    unawaited(windowMode('sensor',immersive:horizontal));
+   }
+   final next=manualFull??horizontal;
+   if(next!=full){setState((){full=next;controlsVisible=true;});unawaited(windowMode('keep'));}
+  });
+ }
  Future<void> release(Map<String,dynamic>? old)async{
   if(old==null)return;
   try{await widget.client.call('/v1/playback/release',data:{'lease':old['lease']}).timeout(const Duration(seconds:3));}catch(_){}
@@ -192,7 +227,7 @@ class _RemotePlayerPageState extends State<RemotePlayerPage> with WidgetsBinding
  Future<void> open(int next)async{
   if(busy||closed||next<0||next>=widget.channels.length)return;
   final epoch=++generation;clearTimers();final old=stream;
-  setState((){stream=null;busy=true;message='';index=next;});
+  setState((){stream=null;busy=true;message='';index=next;controlsVisible=true;});
   await WidgetsBinding.instance.endOfFrame;
   await release(old);
   if(!mounted||closed||epoch!=generation)return;
@@ -211,16 +246,24 @@ class _RemotePlayerPageState extends State<RemotePlayerPage> with WidgetsBinding
   finally{renewing=false;}
  }
  Future<void> toggleFull()async{
-  setState(()=>full=!full);
-  await SystemChrome.setPreferredOrientations(full?[DeviceOrientation.landscapeLeft,DeviceOrientation.landscapeRight]:[DeviceOrientation.portraitUp]);
-  await SystemChrome.setEnabledSystemUIMode(full?SystemUiMode.immersiveSticky:SystemUiMode.edgeToEdge);
+  final next=!full;
+  rotationTimer?.cancel();
+  setState((){full=next;manualFull=next;controlsVisible=true;});
+  await windowMode(next?'landscape':'portrait');
+  if(!mounted||closed)return;
+  rotationTimer=Timer(const Duration(milliseconds:1800),(){
+   if(!mounted||closed)return;
+   if(landscape()==next){manualFull=null;unawaited(windowMode('sensor'));}
+   // If the device ignores forced orientation, retain the requested full-screen layout.
+  });
  }
  @override void didChangeAppLifecycleState(AppLifecycleState state){
   if(state==AppLifecycleState.paused||state==AppLifecycleState.detached||state==AppLifecycleState.hidden){unawaited(stop('Reproducción pausada al salir de la aplicación'));}
  }
  @override void dispose(){
   closed=true;generation++;WidgetsBinding.instance.removeObserver(this);clearTimers();unawaited(release(stream));
-  unawaited(SystemChrome.setPreferredOrientations([DeviceOrientation.portraitUp]));unawaited(SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge));super.dispose();
+  rotationTimer?.cancel();playerUi.setMethodCallHandler(null);
+  unawaited(windowMode('portrait',immersive:false));super.dispose();
  }
  @override Widget build(BuildContext context){
   final c=widget.channels[index],data=stream;
@@ -232,12 +275,22 @@ class _RemotePlayerPageState extends State<RemotePlayerPage> with WidgetsBinding
    IconButton(onPressed:busy||index+1>=widget.channels.length?null:()=>open(index+1),icon:const Icon(Icons.skip_next),tooltip:'Canal siguiente'),
    IconButton(onPressed:toggleFull,icon:Icon(full?Icons.fullscreen_exit:Icons.fullscreen),tooltip:'Pantalla completa'),
   ]);
-  return Scaffold(backgroundColor:Colors.black,appBar:full?null:AppBar(title:Text(c['name']?.toString()??'TV en vivo')),body:SafeArea(child:Column(children:[
-   if(full)Align(alignment:Alignment.centerLeft,child:IconButton(onPressed:()=>Navigator.pop(context),icon:const Icon(Icons.arrow_back))),
-   if(full)Expanded(child:video)else AspectRatio(aspectRatio:16/9,child:video),
-   controls,
-   if(!full)Expanded(child:Center(child:Text('${c['source']} · ${c['group']}'))),
-  ])));
+  final safe=MediaQuery.of(context).viewPadding;
+  return PopScope(canPop:!full,onPopInvokedWithResult:(didPop,_) {if(!didPop&&full)unawaited(toggleFull());},
+   child:Scaffold(backgroundColor:Colors.black,body:LayoutBuilder(builder:(context,box){
+    final videoTop=full?0.0:safe.top+56.0;
+    final videoHeight=full?box.maxHeight:box.maxWidth*9/16;
+    // Keep the AndroidView at the same element position across rotation and resizing.
+    return Stack(fit:StackFit.expand,children:[
+     Positioned(key:const ValueKey('video-surface'),left:0,right:0,top:videoTop,height:videoHeight,child:video),
+     if(!full)Positioned(top:safe.top,left:0,right:0,height:56,child:Row(children:[IconButton(onPressed:()=>Navigator.pop(context),icon:const Icon(Icons.arrow_back)),Expanded(child:Text(c['name']?.toString()??'TV en vivo',maxLines:1,overflow:TextOverflow.ellipsis))])),
+     if(!full)Positioned(top:videoTop+videoHeight,left:0,right:0,child:Column(children:[controls,Padding(padding:const EdgeInsets.all(12),child:Text('${c['source']} · ${c['group']}'))])),
+     if(full&&(controlsVisible||data==null))Positioned(top:safe.top+4,left:safe.left+8,right:safe.right+8,child:Material(color:Colors.black54,borderRadius:BorderRadius.circular(12),child:Row(children:[
+      IconButton(onPressed:(){toggleFull();},icon:const Icon(Icons.arrow_back),tooltip:'Salir de pantalla completa'),
+      Expanded(child:controls),
+     ]))),
+    ]);
+   })));
  }
 }
 

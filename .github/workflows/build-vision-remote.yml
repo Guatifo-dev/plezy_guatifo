@@ -1,5 +1,5 @@
 name: PlezyVision Remote Android
-run-name: 'Remote 0.7.0 · ${{ github.event.head_commit.message || github.sha }}'
+run-name: 'Remote 0.7.1 · ${{ github.event.head_commit.message || github.sha }}'
 on:
   push:
     branches:
@@ -65,12 +65,31 @@ jobs:
           p=next(Path('android/app/src/main/kotlin').rglob('MainActivity.kt'))
           pkg=p.read_text().splitlines()[0]
           p.write_text(pkg+'''\n          import io.flutter.embedding.android.FlutterActivity\n          import io.flutter.embedding.engine.FlutterEngine\n          import io.flutter.plugin.common.MethodChannel\n          class MainActivity: FlutterActivity() {\n              override fun configureFlutterEngine(flutterEngine: FlutterEngine) {\n                  super.configureFlutterEngine(flutterEngine)
-                  flutterEngine.platformViewsController.registry.registerViewFactory("vision-remote-player", RemotePlayerFactory())\n                  MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "plezyvision.remote/task").setMethodCallHandler { call, result ->\n                      if (call.method == "background") { moveTaskToBack(true); result.success(null) } else { result.notImplemented() }\n                  }\n              }\n          }\n          ''')
+                  flutterEngine.platformViewsController.registry.registerViewFactory("vision-remote-player", RemotePlayerFactory(flutterEngine.dartExecutor.binaryMessenger))\n                  MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "plezyvision.remote/player_ui").setMethodCallHandler { call, result ->
+                      if (call.method != "window") { result.notImplemented(); return@setMethodCallHandler }
+                      when(call.argument<String>("mode")) {
+                          "sensor" -> requestedOrientation = android.content.pm.ActivityInfo.SCREEN_ORIENTATION_FULL_SENSOR
+                          "landscape" -> requestedOrientation = android.content.pm.ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+                          "portrait" -> requestedOrientation = android.content.pm.ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+                      }
+                      val hide=call.argument<Boolean>("immersive")==true
+                      if(android.os.Build.VERSION.SDK_INT>=30) {
+                          window.insetsController?.let { controller ->
+                              controller.systemBarsBehavior=android.view.WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+                              if(hide) controller.hide(android.view.WindowInsets.Type.systemBars()) else controller.show(android.view.WindowInsets.Type.systemBars())
+                          }
+                      } else {
+                          @Suppress("DEPRECATION")
+                          window.decorView.systemUiVisibility=if(hide) (android.view.View.SYSTEM_UI_FLAG_FULLSCREEN or android.view.View.SYSTEM_UI_FLAG_HIDE_NAVIGATION or android.view.View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY or android.view.View.SYSTEM_UI_FLAG_LAYOUT_STABLE or android.view.View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN or android.view.View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION) else android.view.View.SYSTEM_UI_FLAG_LAYOUT_STABLE
+                      }
+                      result.success(null)
+                  }
+                  MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "plezyvision.remote/task").setMethodCallHandler { call, result ->\n                      if (call.method == "background") { moveTaskToBack(true); result.success(null) } else { result.notImplemented() }\n                  }\n              }\n          }\n          ''')
           import os
           source=Path(os.environ['GITHUB_WORKSPACE'])/'remote_client/android/RemotePlayer.kt'
           (p.parent/'RemotePlayer.kt').write_text(source.read_text())
           PY
-          flutter build apk --release --build-name=0.7.0 --build-number="${GITHUB_RUN_NUMBER}"
+          flutter build apk --release --build-name=0.7.1 --build-number="${GITHUB_RUN_NUMBER}"
           cp build/app/outputs/flutter-apk/app-release.apk "$GITHUB_WORKSPACE/PlezyVisionRemote.apk"
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         with:

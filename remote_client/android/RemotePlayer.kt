@@ -16,6 +16,8 @@ import androidx.media3.ui.PlayerView
 import io.flutter.plugin.platform.PlatformView
 import io.flutter.plugin.platform.PlatformViewFactory
 import io.flutter.plugin.common.StandardMessageCodec
+import io.flutter.plugin.common.MethodChannel
+import io.flutter.plugin.common.BinaryMessenger
 import org.json.JSONObject
 import java.security.MessageDigest
 import javax.crypto.Cipher
@@ -23,11 +25,12 @@ import javax.crypto.spec.SecretKeySpec
 import javax.crypto.spec.GCMParameterSpec
 import android.util.Base64
 
-class RemotePlayerFactory:PlatformViewFactory(StandardMessageCodec.INSTANCE) {
+class RemotePlayerFactory(messenger:BinaryMessenger):PlatformViewFactory(StandardMessageCodec.INSTANCE) {
+    private val ui=MethodChannel(messenger,"plezyvision.remote/player_ui")
     override fun create(context:Context,viewId:Int,args:Any?):PlatformView =
-        RemotePlayer(context,args as? Map<*,*> ?: emptyMap<String,Any>())
+        RemotePlayer(context,args as? Map<*,*> ?: emptyMap<String,Any>(),ui)
 }
-private class RemotePlayer(context:Context,args:Map<*,*>):PlatformView {
+private class RemotePlayer(context:Context,args:Map<*,*>,ui:MethodChannel):PlatformView {
     private val root=FrameLayout(context).apply{setBackgroundColor(Color.BLACK);keepScreenOn=true}
     private val view=PlayerView(context)
     private val error=TextView(context).apply{
@@ -58,6 +61,10 @@ private class RemotePlayer(context:Context,args:Map<*,*>):PlatformView {
             view.player=exo
             view.useController=true
             view.controllerShowTimeoutMs=3000
+            view.setControllerVisibilityListener(PlayerView.ControllerVisibilityListener { visibility ->
+                ui.invokeMethod("controls",mapOf("lease" to lease,"visible" to (visibility==View.VISIBLE)))
+            })
+            view.showController()
             exo.addListener(object:Player.Listener{
                 override fun onPlayerError(e:PlaybackException){
                     exo.stop()
