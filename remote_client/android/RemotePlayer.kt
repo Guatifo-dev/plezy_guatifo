@@ -31,7 +31,7 @@ class RemotePlayerFactory(messenger:BinaryMessenger):PlatformViewFactory(Standar
     override fun create(context:Context,viewId:Int,args:Any?):PlatformView =
         RemotePlayer(context,args as? Map<*,*> ?: emptyMap<String,Any>(),ui)
 }
-private class RemotePlayer(context:Context,args:Map<*,*>,ui:MethodChannel):PlatformView {
+private class RemotePlayer(context:Context,args:Map<*,*>,private val ui:MethodChannel):PlatformView {
     private val root=FrameLayout(context).apply{setBackgroundColor(Color.BLACK);keepScreenOn=true}
     private val view=PlayerView(context)
     private val error=TextView(context).apply{
