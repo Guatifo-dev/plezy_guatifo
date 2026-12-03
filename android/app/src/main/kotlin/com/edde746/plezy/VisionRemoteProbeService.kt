@@ -4,6 +4,10 @@ import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.Service
+import android.database.sqlite.SQLiteDatabase
+import android.database.Cursor
+import java.net.URLDecoder
+import java.text.Normalizer
 import android.content.Intent
 import android.os.Build
 import android.os.IBinder
@@ -29,6 +33,105 @@ class VisionRemoteProbeService : Service() {
     private var worker: Thread? = null
     @Volatile private var secret = ""
     @Volatile private var catalogPath = ""
+    private var cachedCatalog: JSONArray? = null
+    private var cachedStamp = -1L
+    private var cachedPath = ""
+    private fun catalog(): JSONArray {
+        val file = File(catalogPath)
+        val stamp = file.lastModified()
+        if (cachedCatalog == null || cachedPath != catalogPath || cachedStamp != stamp) {
+            cachedCatalog = JSONArray(file.readText(Charsets.UTF_8))
+            cachedPath = catalogPath
+            cachedStamp = stamp
+        }
+        return cachedCatalog!!
+    }
+    private fun publicChannel(c: JSONObject): JSONObject = JSONObject(c.toString()).apply { remove("epgKey") }
+    private fun queryParam(target: String, key: String): String =
+        target.substringAfter('?', "").split('&').firstOrNull { it.substringBefore('=') == key }
+            ?.substringAfter('=', "")?.let { URLDecoder.decode(it, "UTF-8") } ?: ""
+    private fun epgKey(c: JSONObject): Pair<String,String>? {
+        return try {
+            val a = JSONArray(c.optString("epgKey"))
+            val source = a.getString(0)
+            val id = a.getString(1)
+            if (source.isEmpty() || id.isEmpty()) null else {
+                val hash = MessageDigest.getInstance("SHA-256").digest(source.toByteArray(Charsets.UTF_8))
+                    .joinToString("") { "%02x".format(it.toInt() and 255) }
+                Pair(hash,id)
+            }
+        } catch (_: Exception) { null }
+    }
+    private val colorTags = Regex("""\[COLOR\s+[^\]]+\]|\[/COLOR\]""", RegexOption.IGNORE_CASE)
+    private fun plain(s: String) = colorTags.replace(s, "")
+    private fun normalized(s: String) = Normalizer.normalize(plain(s).lowercase(Locale.ROOT).replace("ñ", "\u0001"), Normalizer.Form.NFD)
+        .replace(Regex("\\p{M}+"), "").replace("\u0001", "ñ")
+    private fun programme(row: Cursor, c: JSONObject): JSONObject {
+        val rawTitle = row.getString(3) ?: ""
+        var title = rawTitle
+        var episode = ""
+        val blocks = Regex("""\[COLOR\s+(tomato|goldenrod)\]([^\[]*)\[/COLOR\]""", RegexOption.IGNORE_CASE)
+        for (block in blocks.findAll(rawTitle)) {
+            val prefix = rawTitle.substring(0, block.range.first).trimEnd()
+            val token = block.groupValues[2].trim()
+            val numbered = Regex("""^(?:T\s*\d+|E\s*\d+|S\s*\d+|Temporada\s+\d+|Episodio\s+\d+|Cap[ií]tulo\s+\d+)""", RegexOption.IGNORE_CASE).containsMatchIn(token)
+            val suffix = rawTitle.substring(block.range.first).trim()
+            if (prefix.isNotEmpty() && (block.groupValues[1].equals("goldenrod",true)||numbered) &&
+                Regex("""\[COLOR\s+[^\]]+\][^\[]*\[/COLOR\]""",RegexOption.IGNORE_CASE).replace(suffix,"").trim().isEmpty()) {
+                title = prefix
+                episode = suffix
+                break
+            }
+        }
+        val desc = listOf(episode,row.getString(4) ?: "").filter { it.isNotEmpty() }.joinToString("\n")
+        return JSONObject().put("channel",c.optString("id")).put("name",c.optString("name"))
+            .put("logo",c.optString("logo")).put("source",c.optString("source")).put("group",c.optString("group"))
+            .put("start",row.getLong(1)).put("stop",row.getLong(2)).put("title",plain(title))
+            .put("coloredTitle",title).put("description",plain(desc)).put("coloredDescription",desc)
+            .put("poster",row.getString(5) ?: "").put("subtitle",row.getString(6) ?: "")
+            .put("year",if(row.isNull(7)) JSONObject.NULL else row.getInt(7)).put("episode",episode)
+            .put("recordable",c.optBoolean("recordable"))
+    }
+    private fun readGuide(target: String, search: Boolean): JSONObject {
+        val catalog = catalog()
+        val bySource = linkedMapOf<String,MutableMap<String,JSONObject>>()
+        val channel = queryParam(target,"channel")
+        val terms = normalized(queryParam(target,"q").trim()).split(Regex("\\s+")).filter { it.isNotEmpty() }
+        for (i in 0 until catalog.length()) {
+            val c = catalog.getJSONObject(i)
+            if (!search && c.optString("id") != channel) continue
+            val key = epgKey(c) ?: continue
+            bySource.getOrPut(key.first) { linkedMapOf() }.putIfAbsent(key.second,c)
+        }
+        val result = mutableListOf<JSONObject>()
+        val now = System.currentTimeMillis()
+        for ((hash, channels) in bySource) {
+            val file = File(cacheDir,"vision_epg_$hash.sqlite")
+            if (!file.isFile) continue
+            SQLiteDatabase.openDatabase(file.path,null,SQLiteDatabase.OPEN_READONLY).use { db ->
+                val columns = mutableSetOf<String>()
+                db.rawQuery("PRAGMA table_info(programmes)",null).use { rows -> while(rows.moveToNext()) columns.add(rows.getString(1)) }
+                val subtitle = if ("subtitle" in columns) "subtitle" else "''"
+                val year = if ("year" in columns) "year" else "NULL"
+                val where = if(search) "stop>?" else "stop>? AND channel=?"
+                val args = if(search) arrayOf(now.toString()) else arrayOf(now.toString(),channels.keys.first())
+                val limit = if(search) "" else " LIMIT 100"
+                db.rawQuery("SELECT channel,start,stop,title,description,poster,$subtitle,$year FROM programmes WHERE $where ORDER BY start$limit",args).use { rows ->
+                    var count = 0
+                    while(rows.moveToNext()) {
+                        val c = channels[rows.getString(0)] ?: continue
+                        if(search && !terms.all { normalized(rows.getString(3) ?: "").contains(it) }) continue
+                        result.add(programme(rows,c))
+                        if(++count >= if(search) 300 else 100) break
+                    }
+                }
+            }
+        }
+        val items = JSONArray()
+        result.sortedBy { it.getLong("start") }.take(if(search) 300 else 100).forEach { items.put(it) }
+        return JSONObject().put("items",items)
+    }
+
     private val nonces = mutableMapOf<String, Long>()
     private fun mac(message: String): String {
         val hmac = Mac.getInstance("HmacSHA256")
@@ -143,7 +246,7 @@ class VisionRemoteProbeService : Service() {
                 try {
                     val path = target.substringBefore('?')
                     if (path == "/v1/status" || path == "/v1/channels") {
-                        val catalog = JSONArray(File(catalogPath).readText(Charsets.UTF_8))
+                        val catalog = catalog()
                         statusCode = 200
                         body = if (path == "/v1/status") {
                             JSONObject().put("version", 1).put("name", "Plezy Vision").put("channels", catalog.length()).toString()
@@ -151,8 +254,18 @@ class VisionRemoteProbeService : Service() {
                             val offset = target.substringAfter('?', "").split('&')
                                 .firstOrNull { it.startsWith("offset=") }?.substringAfter('=')?.toIntOrNull()?.coerceIn(0, catalog.length()) ?: 0
                             val items = JSONArray()
-                            for (i in offset until minOf(offset + 200, catalog.length())) items.put(catalog.getJSONObject(i))
+                            for (i in offset until minOf(offset + 200, catalog.length())) items.put(publicChannel(catalog.getJSONObject(i)))
                             JSONObject().put("total", catalog.length()).put("items", items).toString()
+                        }
+                    }
+                    else if (path == "/v1/guide" || path == "/v1/search") {
+                        val q = queryParam(target,"q").trim()
+                        if (path == "/v1/search" && (q.length < 2 || q.length > 160)) {
+                            statusCode = 400
+                            body = """{"error":"Introduce entre 2 y 160 caracteres"}"""
+                        } else {
+                            body = readGuide(target,path == "/v1/search").toString()
+                            statusCode = 200
                         }
                     }
                 } catch (e: Exception) {
@@ -163,7 +276,7 @@ class VisionRemoteProbeService : Service() {
             }
         }
         val bytes = body.toByteArray(Charsets.UTF_8)
-        val status = when (statusCode) { 200 -> "200 OK"; 401 -> "401 Unauthorized"; 429 -> "429 Too Many Requests"; 500 -> "500 Internal Server Error"; else -> "404 Not Found" }
+        val status = when (statusCode) { 200 -> "200 OK"; 400 -> "400 Bad Request"; 401 -> "401 Unauthorized"; 429 -> "429 Too Many Requests"; 500 -> "500 Internal Server Error"; else -> "404 Not Found" }
         val signature = if (signed) "X-Vision-Mac: " + mac("$nonce\n$statusCode\n$body") + "\r\n" else ""
         val output = socket.getOutputStream()
         output.write(("HTTP/1.1 $status\r\nContent-Type: application/json\r\nCache-Control: no-store\r\n${signature}Connection: close\r\nContent-Length: ${bytes.size}\r\n\r\n").toByteArray(Charsets.US_ASCII))

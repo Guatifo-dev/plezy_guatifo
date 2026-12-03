@@ -3056,7 +3056,7 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
   bool _remoteEqual(String a,String b){if(a.length!=b.length)return false;var diff=0;for(var i=0;i<a.length;i++){diff|=a.codeUnitAt(i)^b.codeUnitAt(i);}return diff==0;}
   Future<void> _remoteStop()async{final server=_remoteServer;_remoteServer=null;_remoteSecret='';_remoteNonces.clear();await server?.close(force:true);}
   Future<void> _remoteProbe()async{
-    final choice=await _consultationDialog<int>(builder:(_)=>const _VisionReminderMenu(title:'Prueba Remote nativa',subtitle:'Puerto 8766. Diagnóstico y catálogo autenticado de canales; todavía sin grabaciones. El catálogo se actualiza al iniciar la prueba.',rows:[(1,'Iniciar prueba','',Icons.play_arrow),(2,'Detener prueba','',Icons.stop),(0,'Volver','',Icons.arrow_back)]));
+    final choice=await _consultationDialog<int>(builder:(_)=>const _VisionReminderMenu(title:'Prueba Remote nativa',subtitle:'Puerto 8766. Catálogo y EPG autenticados; todavía sin grabaciones. El catálogo se actualiza al iniciar la prueba.',rows:[(1,'Iniciar prueba','',Icons.play_arrow),(2,'Detener prueba','',Icons.stop),(0,'Volver','',Icons.arrow_back)]));
     if(choice!=1&&choice!=2)return;
     try{
       if(choice==1){
@@ -3066,7 +3066,7 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
         final dir=await getApplicationSupportDirectory();
         final file=File('${dir.path}/vision_remote_channels.json');
         final temp=File('${file.path}.tmp');
-        await temp.writeAsString(jsonEncode([for(final c in visible){'id':_remoteChannelId(c),'name':_name(c),'group':c.group,'source':c.sourceName,'sourceId':c.source,'logo':_logo(c),'favorite':ranks.containsKey(c.favoriteId),'favoriteRank':ranks[c.favoriteId],'recordable':_visionRecorder.supported(c)}]),flush:true);
+        await temp.writeAsString(jsonEncode([for(final c in visible){'id':_remoteChannelId(c),'name':_name(c),'group':c.group,'source':c.sourceName,'sourceId':c.source,'logo':_logo(c),'favorite':ranks.containsKey(c.favoriteId),'favoriteRank':ranks[c.favoriteId],'recordable':_visionRecorder.supported(c),'epgKey':widget.epgId(c)}]),flush:true);
         await temp.rename(file.path);
         await const MethodChannel('com.plezy/vision_remote_probe').invokeMethod<bool>('start',{'secret':_remoteSecret,'catalog':file.path});
       }else{
