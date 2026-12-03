@@ -3048,12 +3048,16 @@ Future<void> initializeVisionRemote() async {
   if(!Platform.isAndroid)return;
   final prefs=await SharedPreferences.getInstance();
   if(prefs.getBool('vision_remote_enabled')??prefs.containsKey('vision_remote_secret')){
-    try{await _visionRemote.start();}catch(e){debugPrint('[VisionRemote] startup: ${e.runtimeType}');}
+    try{await _visionRemote.start();}catch(e){debugPrint('[VisionRemote] startup: $e');}
   }
 }
+Future<void> suspendVisionRemote() => _visionRemote.suspend();
 class _VisionRemoteService {
   _IptvPlayerState? _activePlayer;
   Future<void>? _starting;
+  Future<void>? _closingServer;
+  bool _suspended=false;
+  String lastError='';
   List<_Channel> channels=[];
   List<String> favorites=[];
   Map<String,dynamic> custom={};
@@ -3130,6 +3134,8 @@ class _VisionRemoteService {
     hits.sort((a,b)=>a.programme!.start.compareTo(b.programme!.start));return hits.take(300).toList();
   }
   Future<void> start() async{
+    _suspended=false;
+    if(_closingServer!=null)await _closingServer;
     if(_remoteServer!=null)return;
     if(_starting!=null)return _starting!;
     final task=_start();_starting=task;try{await task;}finally{_starting=null;}
@@ -3141,11 +3147,37 @@ class _VisionRemoteService {
     final random=math.Random.secure();
     _remoteSecret=prefs.getString('vision_remote_secret')??List.generate(16,(_)=>random.nextInt(256).toRadixString(16).padLeft(2,'0')).join();
     await prefs.setString('vision_remote_secret',_remoteSecret);
-    final server=await HttpServer.bind(ips.first,8765);
-    _remoteServer=server;server.listen((r)=>unawaited(_remoteRequest(r)));
     await prefs.setBool('vision_remote_enabled',true);
+    for(var attempt=0;attempt<5;attempt++){
+      if(_suspended)return;
+      try{
+        final server=await HttpServer.bind(ips.first,8765,shared:false);
+        if(_suspended){await server.close(force:true);return;}
+        _remoteServer=server;
+        server.listen((r)=>unawaited(_remoteRequest(r)),onError:(Object error){debugPrint('[VisionRemote] listener: $error');},onDone:(){if(identical(_remoteServer,server))_remoteServer=null;});
+        lastError='';
+        debugPrint('[VisionRemote] listening on ${server.address.address}:8765');
+        return;
+      }on SocketException catch(e){
+        lastError=e.osError?.message??e.message;
+        debugPrint('[VisionRemote] bind attempt ${attempt+1}: $e');
+        if(attempt==4)rethrow;
+        await Future<void>.delayed(Duration(milliseconds:300*(attempt+1)));
+      }
+    }
   }
-  Future<void> stop() async{await (await SharedPreferences.getInstance()).setBool('vision_remote_enabled',false);await _remoteStop();}
+  Future<void> stop() async{await (await SharedPreferences.getInstance()).setBool('vision_remote_enabled',false);await suspend();}
+  Future<void> suspend() async{
+    _suspended=true;
+    if(_closingServer!=null)return _closingServer!;
+    final task=_shutdown();_closingServer=task;
+    try{await task;}finally{_closingServer=null;}
+  }
+  Future<void> _shutdown() async{
+    try{await _starting;}catch(_){}
+    await _remoteStop();
+    debugPrint('[VisionRemote] listener closed');
+  }
   HttpServer? _remoteServer;
   String _remoteSecret='';
   final Map<String,int> _remoteNonces={};
@@ -3285,7 +3317,7 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
     try{
       await _visionRemote.start();
       if(mounted)await _remoteSetup();
-    }catch(_){if(mounted)await _consultationDialog<int>(builder:(_)=>const _VisionReminderMenu(title:'No se pudo activar Remote',subtitle:'Comprueba que el Fire TV está conectado a la red local y que el puerto 8765 está libre.',rows:[(0,'OK','',Icons.check)]));}
+    }catch(e){debugPrint('[VisionRemote] manual start: $e');if(mounted)await _consultationDialog<int>(builder:(_)=>_VisionReminderMenu(title:'No se pudo activar Remote',subtitle:'Puerto 8765 · ${_visionRemote.lastError.isNotEmpty?_visionRemote.lastError:e.runtimeType}',rows:const [(0,'OK','',Icons.check)]));}
   }
   bool _remoteLiveConflict(_Channel c)=>_liveRecordingConflict(c.url)||(_tuned&&_player!=null&&_playingSource.url==c.url&&!_visionSplitEligible(c,widget.useExoPlayer,widget.forceHls)&&_visionRecorder.channelLimit(c)==1);
   _VisionPalette get _palette=>_iptvColors;
