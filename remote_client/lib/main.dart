@@ -330,7 +330,39 @@ class _RecordingSwipeRowState extends State<RecordingSwipeRow>{
     onHorizontalDragUpdate:(d)=>setState(()=>offset=(offset-d.delta.dx).clamp(0.0,width).toDouble()),
     onHorizontalDragEnd:(d)=>setState(()=>offset=d.primaryVelocity!=null&&d.primaryVelocity! < -200?width:d.primaryVelocity!=null&&d.primaryVelocity! > 200?0:shown>width/2?width:0),
     child:Stack(children:[
-     Positioned.fill(child:Align(alignment:Alignment.centerRight,child:SizedBox(width:width,child:Row(children:[for(final a in actions)Expanded(child:Material(color:a.color,child:InkWell(onTap:a.action==null?null:(){setState(()=>offset=0);a.action!();},child:Center(child:Column(mainAxisSize:MainAxisSize.min,children:[Icon(a.icon,color:a.action==null?Colors.white38:Colors.white),Text(a.label,style:TextStyle(fontSize:11,color:a.action==null?Colors.white38:Colors.white),textAlign:TextAlign.center)])))))]))))),
+     Positioned.fill(
+       child: Align(
+         alignment: Alignment.centerRight,
+         child: SizedBox(
+           width: width,
+           child: Row(
+             children: [
+               for (final a in actions)
+                 Expanded(
+                   child: Material(
+                     color: a.color,
+                     child: InkWell(
+                       onTap: a.action == null ? null : () {
+                         setState(() => offset = 0);
+                         a.action!();
+                       },
+                       child: Center(
+                         child: Column(
+                           mainAxisSize: MainAxisSize.min,
+                           children: [
+                             Icon(a.icon, color: a.action == null ? Colors.white38 : Colors.white),
+                             Text(a.label, style: TextStyle(fontSize: 11, color: a.action == null ? Colors.white38 : Colors.white), textAlign: TextAlign.center),
+                           ],
+                         ),
+                       ),
+                     ),
+                   ),
+                 ),
+             ],
+           ),
+         ),
+       ),
+     ),
      Transform.translate(offset:Offset(-shown,0),child:Material(color:Theme.of(context).scaffoldBackgroundColor,child:ListTile(leading:const Icon(Icons.fiber_manual_record,color:Colors.redAccent),title:Text(r['title']?.toString()??''),subtitle:Text('${r['name']} · ${widget.time}'),trailing:RecordingStatus(state:state),onTap:()=>setState(()=>offset=shown>0?0:width)))),
     ]),
    ));
