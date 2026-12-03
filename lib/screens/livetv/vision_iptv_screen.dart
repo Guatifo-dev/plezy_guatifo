@@ -618,6 +618,22 @@ class _VisionTimeshiftBuffer {
 }
 
 
+Future<Map<String,dynamic>?> _visionFetchListAccount(Map<String,String> list) async{
+    final uri=Uri.tryParse(list['url']??'');if(uri==null||!['http','https'].contains(uri.scheme)||uri.host.isEmpty)return null;
+    final user=_isXtream(list)?list['user']:uri.queryParameters['username'];
+    final password=_isXtream(list)?list['password']:uri.queryParameters['password'];
+    if(user==null||password==null||user.isEmpty||password.isEmpty)return null;
+    final base=_isXtream(list)?uri:uri.replace(path:uri.path.substring(0,uri.path.lastIndexOf('/')+1),query:'',fragment:'');
+    final client=http.Client();
+    try{
+      final response=await client.get(_xcEndpoint(base,'player_api.php',{'username':user,'password':password})).timeout(const Duration(seconds:12));
+      if(response.statusCode!=200)throw StateError('Respuesta no disponible');
+      final decoded=await compute(_decodeXtreamJson,response.bodyBytes);
+      if(decoded is! Map||decoded['user_info'] is! Map)throw StateError('Respuesta no disponible');
+      return Map<String,dynamic>.from(decoded['user_info'] as Map);
+    }finally{client.close();}
+  }
+
 class _VisionRecorder {
   final Map<String,Map<String,dynamic>> jobs={};
   final Map<String,HttpClient> clients={};
@@ -645,6 +661,52 @@ class _VisionRecorder {
   Future<void> manageFile(String name,{required bool recover}) async {final raw=await _native.invokeMethod<String>(recover?'recoverFile':'removeFile',{'name':name});if(raw!=null)_applyNative(raw);}
   Future<void> alarmSettings() async{if(!Platform.isAndroid)return;await _native.invokeMethod<void>('alarmSettings');await _refreshAlarm();}
   int before=0,after=0,maxTotal=2,maxProvider=1;
+  final Map<String,int> _providerLimits={};
+  final Map<String,int> _detectedLimits={};
+  Future<void>? _providerRefresh;
+  int providerLimit(String url)=>_providerLimits[provider(url)]??maxProvider;
+  Future<void> refreshProviderLimits({bool force=false}) {
+    return _providerRefresh??=_refreshProviderLimits(force).whenComplete(()=>_providerRefresh=null);
+  }
+  Future<void> _refreshProviderLimits(bool force) async {
+    final prefs=await SharedPreferences.getInstance();
+    final lists=_iptvLists(prefs);
+    final cache=<String,dynamic>{};
+    try{cache.addAll(Map<String,dynamic>.from(jsonDecode(prefs.getString('vision_iptv_connection_cache')??'{}') as Map));}catch(_){}
+    final now=DateTime.now().millisecondsSinceEpoch;
+    final next=<String,int>{};
+    final detected=<String,int>{};
+    final entries=await Future.wait(lists.where((l)=>l['active']=='true').map((list)async{
+      final host=provider(list['url']??'');
+      final key=_playlistKey(list);
+      final cached=cache[key];
+      int? limit=cached is Map?(cached['limit'] as num?)?.toInt():null;
+      final age=cached is Map?now-((cached['time'] as num?)?.toInt()??0):now;
+      final manual=int.tryParse(list['connectionLimit']??'');
+      if(force||age>21600000||cached==null){
+        try{
+          final account=await _visionFetchListAccount(list);
+          final reported=int.tryParse(account?['max_connections']?.toString()??'');
+          if(reported!=null&&reported>0)limit=reported;
+          cache[key]={'limit':limit,'time':now};
+        }catch(_){}
+      }
+      return (host,manual!=null&&manual>0?manual:limit,limit);
+    }));
+    for(final entry in entries){
+      final (host,limit,auto)=entry;
+      if(host.isEmpty)continue;
+      if(auto!=null&&auto>0)detected[host]=auto;
+      final effective=limit??maxProvider;
+      final old=next[host];
+      next[host]=old==null||effective<old?effective:old;
+    }
+    await prefs.setString('vision_iptv_connection_cache',jsonEncode(cache));
+    if(Platform.isAndroid)await _native.invokeMethod<void>('limits',{'total':maxTotal,'provider':maxProvider,'providerLimits':jsonEncode(next)});
+    _providerLimits..clear()..addAll(next);
+    _detectedLimits..clear()..addAll(detected);
+    changes.value++;
+  }
   bool notifyStart=true;
   bool useSmb=false;
   static const _smbChannel=MethodChannel('plezy/vision_smb');
@@ -693,6 +755,7 @@ class _VisionRecorder {
       final raw=await _native.invokeMethod<String>('initialize',{'jobs':prefs.getString(_key)??'{}','directory':dir.path,'total':maxTotal,'provider':maxProvider});
       if(raw!=null)_applyNative(raw);
       await _refreshAlarm();
+      unawaited(refreshProviderLimits().catchError((Object e){debugPrint('[VisionREC] provider limits: ${e.runtimeType}');}));
       _timer=Timer.periodic(const Duration(seconds:2),(_)=>unawaited(_nativeSnapshot()));
       return;
     }
@@ -754,14 +817,20 @@ class _VisionRecorder {
   List<String> connectionBlockers(_Channel channel,{bool reserveSoon=false}){
     final now=DateTime.now().millisecondsSinceEpoch;
     final same=jobs.entries.where((e)=>provider(e.value['url'] as String)==provider(channel.url)&&(['recording','stopping'].contains(e.value['state'])||(reserveSoon&&e.value['state']=='scheduled'&&(e.value['start'] as int)<=now+15000&&(e.value['stop'] as int)>now))).map((e)=>e.key).toList();
-    return same.length>=maxProvider?same.take(same.length-maxProvider+1).toList():<String>[];
+    final limit=providerLimit(channel.url);
+    final other=same.where((key)=>jobs[key]?['url']!=channel.url).toList();
+    final distinct=other.map((key)=>jobs[key]?['url']).toSet();
+    if(same.any((key)=>jobs[key]?['url']==channel.url)&&supported(channel))return <String>[];
+    if(distinct.length<limit)return <String>[];
+    final blocked=distinct.take(distinct.length-limit+1).toSet();
+    return other.where((key)=>blocked.contains(jobs[key]?['url'])).toList();
   }
   Future<void> refreshConnections() async {await initialize();if(Platform.isAndroid)await _nativeSnapshot();}
   Future<void> limits({int? total,int? perProvider}) async{
     final prefs=await SharedPreferences.getInstance();
     if(total!=null){maxTotal=total;await prefs.setInt('vision_rec_max_total',total);}
     if(perProvider!=null){maxProvider=perProvider;await prefs.setInt('vision_rec_max_provider',perProvider);}
-    if(Platform.isAndroid)await _native.invokeMethod<void>('limits',{'total':maxTotal,'provider':maxProvider});
+    await refreshProviderLimits();
     changes.value++;
   }
   List<MapEntry<String,Map<String,dynamic>>> conflicts(_Channel c,_Programme p){
@@ -776,7 +845,7 @@ class _VisionRecorder {
       final concurrent=overlaps.where((e)=>(e.value['start'] as int)<=at&&(e.value['stop'] as int)>at).toList();
       final same=concurrent.where((e)=>provider(e.value['url'] as String)==provider(c.url)).toList();
       if(concurrent.length>=maxTotal){for(final e in concurrent)blocked[e.key]=e;}
-      if(same.length>=maxProvider){for(final e in same)blocked[e.key]=e;}
+      if(same.map((e)=>e.value['url']).where((url)=>url!=c.url).toSet().length>=providerLimit(c.url)){for(final e in same)blocked[e.key]=e;}
     }
     return blocked.values.toList();
   }
@@ -812,7 +881,7 @@ class _VisionRecorder {
         final j=e.value;
         if(j['state']!='scheduled')continue;
         if(now>=(j['stop'] as int)){j['state']='missed';await _save();continue;}
-        if(now>=(j['start'] as int)&&clients.length<maxTotal&&clients.keys.where((key)=>provider(jobs[key]!['url'] as String)==provider(j['url'] as String)).length<maxProvider){
+        if(now>=(j['start'] as int)&&clients.length<maxTotal&&clients.keys.where((key)=>provider(jobs[key]!['url'] as String)==provider(j['url'] as String)).length<providerLimit(j['url'] as String)){
           j['state']='recording';j['captureStart']=now;
           final client=HttpClient()..connectionTimeout=const Duration(seconds:12);
           clients[e.key]=client;
@@ -3837,19 +3906,9 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
   }
 
   Future<Map<String,dynamic>?> _fetchListAccount(Map<String,String> list) async{
-    final uri=Uri.tryParse(list['url']??'');if(uri==null||!['http','https'].contains(uri.scheme)||uri.host.isEmpty)return null;
-    final user=_isXtream(list)?list['user']:uri.queryParameters['username'];
-    final password=_isXtream(list)?list['password']:uri.queryParameters['password'];
-    if(user==null||password==null||user.isEmpty||password.isEmpty)return null;
-    final base=_isXtream(list)?uri:uri.replace(path:uri.path.substring(0,uri.path.lastIndexOf('/')+1),query:'',fragment:'');
-    final client=http.Client();
-    try{
-      final response=await client.get(_xcEndpoint(base,'player_api.php',{'username':user,'password':password})).timeout(const Duration(seconds:12));
-      if(response.statusCode!=200)throw StateError('Respuesta no disponible');
-      final decoded=await compute(_decodeXtreamJson,response.bodyBytes);
-      if(decoded is! Map||decoded['user_info'] is! Map)throw StateError('Respuesta no disponible');
-      return Map<String,dynamic>.from(decoded['user_info'] as Map);
-    }finally{client.close();}
+    final account=await _visionFetchListAccount(list);
+    await _visionRecorder.refreshProviderLimits(force:true);
+    return account;
   }
   Future<void> _showListAccount(Map<String,String> list) async{
     Future<Map<String,dynamic>?> task=_fetchListAccount(list);
@@ -3913,6 +3972,13 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
             field('password','Contraseña',configured('password'),()=>unawaited(edit('password','Contraseña',secret:true))),
           ],
           field('epg','URL EPG',(draft['epg']??'').isEmpty?'Automática / predeterminada':'Configurada',()=>unawaited(edit('epg','URL EPG (vacía = predeterminada)',url:true))),
+          field('connectionLimit','Conexiones permitidas',draft['connectionLimit']==null?'Automático · ${_visionRecorder._detectedLimits[_visionRecorder.provider(draft['url']??'')]??_visionRecorder.maxProvider}':draft['connectionLimit']!,()async{
+            if(busy)return;busy=true;
+            final value=await _askListField('Conexiones (vacío = automático)',draft['connectionLimit']??'',isUrl:false);
+            busy=false;if(!ctx.mounted)return;
+            if(value!=null)update((){final n=int.tryParse(value.trim());if(value.trim().isEmpty){draft.remove('connectionLimit');error='';}else if(n!=null&&n>0){draft['connectionLimit']='$n';error='';}else{error='Introduce un número positivo o deja vacío.';}});
+            node('connectionLimit').requestFocus();
+          },icon:Icons.dns),
           field('active','Estado',draft['active']=='true'?'Activa':'Inactiva',()=>update(()=>draft['active']=draft['active']=='true'?'false':'true'),icon:Icons.power_settings_new),
           field('interval','Intervalo de actualización',draft['refreshHours']==null?'Predeterminado · ${_refreshLabel(_refreshHours(prefs,false))}':_refreshLabel(_listInterval(prefs,draft)),()=>update((){
             final values = <int>[-1,..._listRefreshChoices];
@@ -4034,6 +4100,7 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
     // Clear the legacy URL first so the removed last list cannot be resurrected.
     await prefs.setString('vision_iptv_url', m3u.isEmpty ? '' : m3u.first['url'] ?? '');
     await prefs.setString('vision_iptv_lists', jsonEncode(lists));
+    unawaited(_visionRecorder.initialize().then((_)=>_visionRecorder.refreshProviderLimits(force:true)).catchError((Object e){debugPrint('[VisionREC] provider limits: ${e.runtimeType}');}));
     if (active.isEmpty) {
       await prefs.remove('vision_iptv_resume_channel');
       await prefs.remove('vision_iptv_last_fullscreen');
@@ -4110,7 +4177,7 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
     if(key=='rec_notice'){await _visionRecorder.toggleNotice();if(mounted)setState((){});return;}
     if(key=='rec_total'||key=='rec_provider'){
       final total=key=='rec_total';
-      final limit=await _consultationDialog<int>(builder:(_)=>_VisionReminderMenu(title:total?'Grabaciones simultáneas':'Grabaciones por servidor',rows:[for(final n in [1,2,3,4])(n,'$n',n==(total?_visionRecorder.maxTotal:_visionRecorder.maxProvider)?'Actual':'',Icons.fiber_manual_record),(-1,'Volver','',Icons.arrow_back)]));
+      final limit=await _consultationDialog<int>(builder:(_)=>_VisionReminderMenu(title:total?'Grabaciones simultáneas':'Conexiones si no se detectan',rows:[for(final n in [1,2,3,4])(n,'$n',n==(total?_visionRecorder.maxTotal:_visionRecorder.maxProvider)?'Actual':'',Icons.fiber_manual_record),(-1,'Volver','',Icons.arrow_back)]));
       if(limit!=null&&limit>0){await _visionRecorder.limits(total:total?limit:null,perProvider:total?null:limit);if(mounted)setState((){});}
       return;
     }
@@ -4357,7 +4424,7 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
   }
 
   Widget _iptvSettingsPanel() {
-    final labels = <String, String>{..._settingsSectionLabels,'ts_storage':'Almacenamiento Timeshift','ts_size':'Tamaño máximo del búfer','seek_seconds':'Salto de avance y retroceso','failover':'Failover automático','auto_boot':'Iniciar al arrancar el dispositivo','auto_wake':'Iniciar al salir de suspensión','theme':'Tema','timeshift':'Timeshift', 'discover_recordings':'Mostrar Grabaciones en Discover','rec_storage':'Carpeta de grabaciones','rec_before':'Margen antes','rec_after':'Margen después','rec_manage':'Gestionar grabaciones','rec_total':'Máximo de grabaciones simultáneas','rec_provider':'Máximo por servidor','rec_notice':'Avisar al iniciar grabación','rec_alarm':'Permiso de alarmas exactas','rec_files':'Gestionar almacenamiento','rec_diagnostics':'Diagnóstico de grabaciones','reminders':'Gestionar recordatorios','reminder_minutes':'Antelación del aviso','reminder_auto':'Cambio automático de canal', 'guide_preview':'Mostrar vista previa', 'banner_opacity':'Transparencia del panel de información', 'banner_poster':'Mostrar póster en panel de información', 'banner_technical':'Mostrar propiedades de vídeo y audio', 'show_recent':'Mostrar canales recientes', 'recent_limit':'Número de canales recientes', 'show_all_groups':'Mostrar Todos los canales', 'loading_indicator':'Mostrar indicador de carga', 'list_refresh_entry':'Actualizar al iniciar TV en vivo','epg_refresh_entry':'Actualizar al iniciar TV en vivo','list_refresh_hours':'Intervalo predeterminado', 'refresh_all':'Actualizar todas las listas','epg_refresh_hours':'Intervalo de actualización','epg_updated':'Última actualización EPG', 'm3u': 'Lista M3U activa', 'epg': 'EPG predeterminada', 'lists': 'Listas IPTV', 'quick_start': 'Inicio rápido en último canal', 'banner': 'Duración barra de información', 'player': 'Reproductor IPTV', 'format': 'Formato', 'tunnel': 'Tunneling', 'buffer': 'Búfer MPV', 'passthrough': 'Audio passthrough', 'afr': 'AFR', 'logos': 'Origen de logotipos', 'epg_names': 'Renombrar canales según EPG', 'backup': 'Guardar copia local', 'restore': 'Restaurar copia local','smb_config':'Configurar servidor SMB','smb_test':'Comprobar conexión SMB','smb_backup':'Guardar copia en red','smb_restore':'Restaurar copia desde red', 'refresh': 'Actualizar programación', 'back': 'Volver al menú'};
+    final labels = <String, String>{..._settingsSectionLabels,'ts_storage':'Almacenamiento Timeshift','ts_size':'Tamaño máximo del búfer','seek_seconds':'Salto de avance y retroceso','failover':'Failover automático','auto_boot':'Iniciar al arrancar el dispositivo','auto_wake':'Iniciar al salir de suspensión','theme':'Tema','timeshift':'Timeshift', 'discover_recordings':'Mostrar Grabaciones en Discover','rec_storage':'Carpeta de grabaciones','rec_before':'Margen antes','rec_after':'Margen después','rec_manage':'Gestionar grabaciones','rec_total':'Máximo de grabaciones simultáneas','rec_provider':'Límite si no se detecta','rec_notice':'Avisar al iniciar grabación','rec_alarm':'Permiso de alarmas exactas','rec_files':'Gestionar almacenamiento','rec_diagnostics':'Diagnóstico de grabaciones','reminders':'Gestionar recordatorios','reminder_minutes':'Antelación del aviso','reminder_auto':'Cambio automático de canal', 'guide_preview':'Mostrar vista previa', 'banner_opacity':'Transparencia del panel de información', 'banner_poster':'Mostrar póster en panel de información', 'banner_technical':'Mostrar propiedades de vídeo y audio', 'show_recent':'Mostrar canales recientes', 'recent_limit':'Número de canales recientes', 'show_all_groups':'Mostrar Todos los canales', 'loading_indicator':'Mostrar indicador de carga', 'list_refresh_entry':'Actualizar al iniciar TV en vivo','epg_refresh_entry':'Actualizar al iniciar TV en vivo','list_refresh_hours':'Intervalo predeterminado', 'refresh_all':'Actualizar todas las listas','epg_refresh_hours':'Intervalo de actualización','epg_updated':'Última actualización EPG', 'm3u': 'Lista M3U activa', 'epg': 'EPG predeterminada', 'lists': 'Listas IPTV', 'quick_start': 'Inicio rápido en último canal', 'banner': 'Duración barra de información', 'player': 'Reproductor IPTV', 'format': 'Formato', 'tunnel': 'Tunneling', 'buffer': 'Búfer MPV', 'passthrough': 'Audio passthrough', 'afr': 'AFR', 'logos': 'Origen de logotipos', 'epg_names': 'Renombrar canales según EPG', 'backup': 'Guardar copia local', 'restore': 'Restaurar copia local','smb_config':'Configurar servidor SMB','smb_test':'Comprobar conexión SMB','smb_backup':'Guardar copia en red','smb_restore':'Restaurar copia desde red', 'refresh': 'Actualizar programación', 'back': 'Volver al menú'};
     final values = <String, String>{'ts_storage':_timeshiftSmb?'SMB':'Local','ts_size':'$_timeshiftGb GB','seek_seconds':'$_visionSeekSeconds s','failover':_failoverEnabled?'Sí':'No','auto_boot':_autoBoot?'Sí':'No','auto_wake':_autoWake?'Sí':'No','theme':_palette.name,'timeshift':_settingsTimeshift?'Sí':'No','rec_files':'','rec_diagnostics':'','section_recordings':'REC MPEG-TS','discover_recordings':_discoverRecordingEnabled?'Sí':'No','rec_storage':_visionRecorder.useSmb?'SMB':'Local','rec_before':'${_visionRecorder.before} min','rec_after':'${_visionRecorder.after} min','rec_manage':'${_visionRecorder.jobs.length}','rec_total':'${_visionRecorder.maxTotal}','rec_provider':'${_visionRecorder.maxProvider}','rec_notice':_visionRecorder.notifyStart?'Sí':'No','rec_alarm':_visionRecorder.exactAlarm?'Disponible':'Conceder permiso','section_reminders':'Avisos y cambio de canal','reminder_minutes':_reminderMinutes==0?'Al comenzar':'$_reminderMinutes min','reminder_auto':_reminderAuto?'Sí':'No','reminders':'${_reminders.length}','section_lists':'Listas y grupos', 'section_guide':'EPG y actualización', 'section_appearance':'Aspecto e información', 'section_playback':'Motor y opciones de vídeo/audio', 'section_behavior':'Arranque', 'section_backup':'Guardar y restaurar','section_smb':'SMB2 / SMB3','smb_config':'','smb_test':'','smb_backup':'','smb_restore':'', 'section_remote_help':'Tutorial', 'guide_preview':_showGuidePreview?'Sí':'No', 'banner_opacity':'${100-_bannerOpacity}%', 'banner_poster':_showBannerPoster?'Sí':'No', 'banner_technical':_showBannerTechnical?'Sí':'No', 'show_recent':_showRecent?'Sí':'No', 'recent_limit':'$_recentLimit', 'show_all_groups':_showAllGroups?'Sí':'No', 'loading_indicator':_showLoadingIndicator ? 'Sí' : 'No', 'list_refresh_entry':_listRefreshEntry?'Sí':'No','epg_refresh_entry':_epgRefreshEntry?'Sí':'No','list_refresh_hours':_refreshLabel(_listRefreshHours), 'refresh_all':'','epg_refresh_hours':_refreshLabel(_epgRefreshHours),'epg_updated':widget.epgUpdatedLabel(), 'm3u': _settingsUrl.isEmpty ? 'Sin configurar' : 'Configurada', 'epg': _settingsEpg.isEmpty ? 'Automática desde M3U' : 'Manual', 'lists': 'Gestionar', 'quick_start': _quickStartSetting ? 'Sí' : 'No', 'banner': _bannerSeconds == 0 ? 'Permanente' : '${_bannerSeconds} s', 'player': _settingsExo ? 'ExoPlayer' : 'MPV', 'format': _settingsHls ? 'HLS' : 'Auto', 'tunnel': _settingsTunnel ? 'Sí' : 'No', 'buffer': _settingsBuffer == 'minimum' ? 'Mínimo (0)' : _settingsBuffer == 'small' ? 'Pequeño' : 'Normal', 'passthrough': _settingsPassthrough ? 'Sí' : 'No', 'afr': _settingsAfr ? 'Sí' : 'No', 'logos': _logoSource == 'epg' ? 'EPG' : 'M3U', 'epg_names': _useEpgNames ? 'Sí' : 'No', 'backup': '', 'restore': '', 'refresh': widget.guideStatus(), 'back': ''};
     final icons = <String, IconData>{'ts_storage':Icons.folder_shared,'ts_size':Icons.storage,'seek_seconds':Icons.fast_forward,'failover':Icons.swap_horiz,'auto_boot':Icons.power_settings_new,'auto_wake':Icons.wb_sunny_outlined,'theme':Icons.palette,'timeshift':Icons.pause_circle_outline,'section_recordings':Icons.fiber_manual_record,'discover_recordings':Icons.video_library,'rec_storage':Icons.folder,'rec_before':Icons.timer,'rec_after':Icons.timer,'rec_manage':Icons.video_library,'rec_total':Icons.fiber_manual_record,'rec_provider':Icons.dns,'rec_notice':Icons.notifications,'rec_alarm':Icons.schedule,'rec_files':Icons.storage,'rec_diagnostics':Icons.description,'section_reminders':Icons.notifications,'reminder_minutes':Icons.timer,'reminder_auto':Icons.swap_horiz,'reminders':Icons.notifications,'section_lists':Icons.list, 'section_guide':Icons.calendar_today, 'section_appearance':Icons.monitor, 'section_playback':Icons.play_circle_outline, 'section_behavior':Icons.flash_on, 'section_backup':Icons.save,'section_smb':Icons.folder_shared,'smb_config':Icons.settings,'smb_test':Icons.network_check,'smb_backup':Icons.cloud_upload,'smb_restore':Icons.cloud_download, 'section_remote_help':Icons.help_outline, 'guide_preview':Icons.tv, 'banner_opacity':Icons.opacity, 'banner_poster':Icons.image, 'banner_technical':Icons.info_outline, 'show_recent':Icons.history, 'recent_limit':Icons.format_list_numbered, 'show_all_groups':Icons.list, 'loading_indicator':Icons.hourglass_empty, 'list_refresh_entry':Icons.flash_on,'epg_refresh_entry':Icons.flash_on,'list_refresh_hours':Icons.timer, 'refresh_all':Icons.refresh,'epg_refresh_hours':Icons.timer,'epg_updated':Icons.calendar_today, 'm3u': Icons.list, 'epg': Icons.calendar_today, 'lists': Icons.playlist_add, 'quick_start': Icons.flash_on, 'banner': Icons.timer, 'player': Icons.play_circle_outline, 'format': Icons.video_settings, 'tunnel': Icons.settings_ethernet, 'buffer': Icons.memory, 'passthrough': Icons.volume_up, 'afr': Icons.monitor, 'logos': Icons.image, 'epg_names': Icons.edit, 'backup': Icons.save, 'restore': Icons.folder_open, 'refresh': Icons.refresh, 'back': Icons.arrow_back};
     final keys = _settingKeys;
@@ -5106,7 +5173,7 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
   Timer? _sharedRecordingTimer;
   bool _sharedTransition=false,_sharedWaiting=false;
   String? _sharedKey(_Channel channel,{bool reserve=false}){
-    if(!widget.useExoPlayer||widget.forceHls||_visionRecorder.maxProvider!=1)return null;
+    if(!widget.useExoPlayer||widget.forceHls||_visionRecorder.providerLimit(channel.url)!=1)return null;
     final now=DateTime.now().millisecondsSinceEpoch;
     for(final e in _visionRecorder.jobs.entries){
       final j=e.value;
@@ -5158,8 +5225,8 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
     final live=_playingSource;
     if(_visionRecorder.provider(live.url)!=_visionRecorder.provider(url)||live.url==url)return false;
     final occupied=_visionRecorder.jobs.values.where((j)=>['recording','stopping'].contains(j['state'])&&_visionRecorder.provider(j['url']?.toString()??'')==_visionRecorder.provider(url)).map((j)=>j['url']).toSet();
-    if(_visionSplitEligible(live,widget.useExoPlayer,widget.forceHls)&&occupied.contains(live.url))return false;
-    return occupied.length+1>=_visionRecorder.maxProvider;
+    final connections={...occupied,live.url,url};
+    return connections.length>_visionRecorder.providerLimit(url);
   }
   Future<bool> _resolveLiveRecordingConflict(String url,String title)async{
     if(!_liveRecordingConflict(url))return true;
@@ -5471,7 +5538,7 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
           if(sameProviderConflict&&!p.start.subtract(Duration(minutes:_visionRecorder.before)).isAfter(DateTime.now())&&_liveRecordingConflict(c.url)){
             if(!await _resolveLiveRecordingConflict(c.url,epgPlainText(p.title)))return;
           }
-          final handoff=!_visionSplitEligible(c,widget.useExoPlayer,widget.forceHls)&&widget.useExoPlayer&&!widget.forceHls&&_visionRecorder.maxProvider==1&&_tuned&&_player!=null&&_tsBuffer==null&&_playingSource.url==c.url&&!p.start.subtract(Duration(minutes:_visionRecorder.before)).isAfter(DateTime.now());
+          final handoff=!_visionSplitEligible(c,widget.useExoPlayer,widget.forceHls)&&widget.useExoPlayer&&!widget.forceHls&&_visionRecorder.providerLimit(c.url)==1&&_tuned&&_player!=null&&_tsBuffer==null&&_playingSource.url==c.url&&!p.start.subtract(Duration(minutes:_visionRecorder.before)).isAfter(DateTime.now());
           if(handoff){_sharedTransition=true;_sharedWaiting=true;_sourceDeadline?.cancel();_sourceRetry?.cancel();_sourceFailurePending=false;}
           try{
             if(handoff){final clock=Stopwatch()..start();await _player!.stop();debugPrint('[VisionChase] upstream player stopped in ${clock.elapsedMilliseconds}ms before capture');await Future<void>.delayed(const Duration(milliseconds:250));}
