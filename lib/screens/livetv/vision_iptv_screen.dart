@@ -3132,7 +3132,24 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
       }
       if(request.method=='GET'&&path=='/v1/recordings'){
         await _visionRecorder.refreshConnections();
-        reply(200,{'items':[for(final e in _visionRecorder.jobs.entries){'id':e.key,for(final k in ['title','name','state','start','stop','bytes','storage','programmeStart','programmeStop','sourceLabel'])k:e.value[k], 'channel':_remoteJobChannel(e.value)}]});return;
+        reply(200,{'items':[for(final e in _visionRecorder.jobs.entries){'id':e.key,for(final k in ['title','name','state','start','stop','bytes','storage','programmeStart','programmeStop','sourceLabel','poster','coloredTitle','description','year','subtitle'])k:e.value[k], 'channel':_remoteJobChannel(e.value)}]});return;
+      }
+      if(request.method=='POST'&&path=='/v1/delete'){
+        if(_remoteWriteBusy){reply(409,{'error':'Otra solicitud en curso'});return;}
+        _remoteWriteBusy=true;
+        try{
+          final data=jsonDecode(raw) as Map;
+          final id=data['id']?.toString()??'';
+          await _visionRecorder.initialize();await _visionRecorder.refreshConnections();
+          final j=_visionRecorder.jobs[id];
+          if(j==null||_visionRecorder.active(j)){reply(409,{'error':'Solo se pueden eliminar grabaciones no activas'});return;}
+          await _visionRecorder.delete(id);
+          await _visionRecorder.refreshConnections();
+          if(_visionRecorder.jobs.containsKey(id)){reply(409,{'error':'No se confirmó la eliminación'});return;}
+          await (await SharedPreferences.getInstance()).remove(_recordingProgressKey(id));
+          visionDiscoverIptvChanged.value++;
+          reply(200,{'ok':true});return;
+        }finally{_remoteWriteBusy=false;}
       }
       if(request.method=='POST'&&path=='/v1/cancel'){
         if(_remoteWriteBusy){reply(409,{'error':'Otra solicitud en curso'});return;}
