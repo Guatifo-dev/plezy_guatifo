@@ -22,6 +22,7 @@ import '../../services/playback_coordinator.dart';
 import '../../services/vision_smb.dart';
 import '../settings/vision_smb_settings_screen.dart';
 import 'package:crypto/crypto.dart';
+import 'package:qr_flutter/qr_flutter.dart';
 import '../video_player/player_output_format.dart';
 import 'package:provider/provider.dart';
 import 'live_tv_screen.dart';
@@ -3048,15 +3049,18 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
   Future<void> _remoteSetup()async{
     if(widget.settingsOnly){await _consultationDialog<int>(builder:(_)=>const _VisionReminderMenu(title:'PlezyVision Remote',subtitle:'Abre TV en vivo y entra en sus ajustes para activar Remote.',rows:[(0,'OK','',Icons.check)]));return;}
     if(_remoteServer!=null){
-      final choice=await _consultationDialog<int>(builder:(_)=>_VisionReminderMenu(title:'PlezyVision Remote',subtitle:'Servidor activo · ${_remoteServer!.address.address}:8765\nClave: $_remoteSecret\nSolo en una red local de confianza.',rows:const [(0,'Cerrar ventana','',Icons.check),(1,'Desactivar Remote','',Icons.power_settings_new)]));
-      if(choice==1)await _remoteStop();return;
+      final choice=await _consultationDialog<int>(builder:(_)=>_VisionReminderMenu(title:'PlezyVision Remote',subtitle:'Servidor activo · ${_remoteServer!.address.address}:8765\nClave: $_remoteSecret\nSolo en una red local de confianza.',rows:const [(0,'Cerrar ventana','',Icons.check),(2,'Mostrar QR','',Icons.qr_code),(1,'Desactivar Remote','',Icons.power_settings_new)]));
+      if(choice==1)await _remoteStop();
+      if(choice==2&&mounted){await showDialog<void>(context:context,builder:(ctx)=>AlertDialog(title:const Text('Escanea con PlezyVision Remote'),content:Column(mainAxisSize:MainAxisSize.min,children:[SizedBox(width:240,height:240,child:QrImageView(data:jsonEncode({'host':_remoteServer!.address.address,'secret':_remoteSecret}),backgroundColor:Colors.white)),const Text('Solo en una red local de confianza.')]),actions:[TextButton(autofocus:true,onPressed:()=>Navigator.pop(ctx),child:const Text('Cerrar'))]));await _remoteSetup();}return;
     }
     try{
       final interfaces=await NetworkInterface.list(type:InternetAddressType.IPv4,includeLoopback:false);
       final ips=interfaces.expand((i)=>i.addresses).where((ip)=>_remotePrivate(ip.address)).toList();
       if(ips.isEmpty)throw StateError('Sin dirección IPv4 local');
       final random=math.Random.secure();
-      _remoteSecret=List.generate(16,(_)=>random.nextInt(256).toRadixString(16).padLeft(2,'0')).join();
+      final prefs=await SharedPreferences.getInstance();
+      _remoteSecret=prefs.getString('vision_remote_secret')??List.generate(16,(_)=>random.nextInt(256).toRadixString(16).padLeft(2,'0')).join();
+      await prefs.setString('vision_remote_secret',_remoteSecret);
       final server=await HttpServer.bind(ips.first,8765);
       if(!mounted){await server.close(force:true);return;}
       _remoteServer=server;server.listen((r)=>unawaited(_remoteRequest(r)));
@@ -3092,8 +3096,24 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
       if(request.method=='GET'&&path=='/v1/status'){reply(200,{'version':1,'name':'Plezy Vision','channels':widget.channels.length});return;}
       if(request.method=='GET'&&path=='/v1/channels'){
         final offset=(int.tryParse(request.uri.queryParameters['offset']??'')??0).clamp(0,widget.channels.length).toInt();
-        final visible=widget.channels.where((c)=>!widget.isHidden(c)||widget.isFavorite(c)).toList();
-        reply(200,{'total':visible.length,'items':[for(final c in visible.skip(offset).take(200)){'id':_remoteChannelId(c),'name':_name(c),'group':c.group,'source':c.sourceName,'favorite':widget.isFavorite(c),'recordable':_visionRecorder.supported(c)}]});return;
+        final visible=widget.channels.where((c)=>!widget.isIndividuallyHidden(c)&&(!widget.isHidden(c)||widget.favoriteOrder().contains(c.favoriteId))).toList();
+        final order=widget.favoriteOrder();
+        final ranks={for(var i=0;i<order.length;i++)order[i]:i+1};
+        reply(200,{'total':visible.length,'items':[for(final c in visible.skip(offset).take(200)){'id':_remoteChannelId(c),'name':_name(c),'group':c.group,'source':c.sourceName,'sourceId':c.source,'logo':_logo(c),'favorite':ranks.containsKey(c.favoriteId),'favoriteRank':ranks[c.favoriteId],'recordable':_visionRecorder.supported(c)}]});return;
+      }
+      if(request.method=='GET'&&path=='/v1/search'){
+        final q=(request.uri.queryParameters['q']??'').trim();
+        if(q.length<2||q.length>160){reply(400,{'error':'Introduce entre 2 y 160 caracteres'});return;}
+        final hits=await widget.onProgrammeSearch(q);
+        final seen=<String>{};
+        final items=<Map<String,dynamic>>[];
+        for(final hit in hits){
+          final c=hit.channel,p=hit.programme;
+          if(p==null||!p.stop.isAfter(DateTime.now()))continue;
+          if(!seen.add(jsonEncode([widget.epgId(c),p.start.millisecondsSinceEpoch,p.stop.millisecondsSinceEpoch])))continue;
+          items.add({'channel':_remoteChannelId(c),'name':_name(c),'logo':_logo(c),'source':c.sourceName,'group':c.group,'start':p.start.millisecondsSinceEpoch,'stop':p.stop.millisecondsSinceEpoch,'title':epgPlainText(p.title),'description':epgPlainText(p.displayDescription),'recordable':_visionRecorder.supported(c)});
+        }
+        reply(200,{'items':items});return;
       }
       if(request.method=='GET'&&path=='/v1/guide'){
         final c=_remoteChannel(request.uri.queryParameters['channel']);
