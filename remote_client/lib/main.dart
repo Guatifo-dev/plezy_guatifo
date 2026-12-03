@@ -106,7 +106,7 @@ class _RemoteHomeState extends State<RemoteHome>{
   final groups=<String,String>{for(final c in channels)if(source==null||sourceKey(c)==source)groupKey(c):source==null?"${c['source']} · ${c['group']}":c['group'].toString()};
   final visible=channels.where((c)=>(favorites?c['favorite']==true:(source==null||sourceKey(c)==source)&&(group==null||group==groupKey(c)))&&norm('${c['name']} ${c['source']}').contains(norm(search.text))).toList();
   if(favorites)visible.sort((a,b)=>(a['favoriteRank'] as num? ?? 999999).compareTo(b['favoriteRank'] as num? ?? 999999));
-  return Scaffold(appBar:AppBar(title:const Text('PlezyVision Remote'),actions:[if(connected)IconButton(icon:const Icon(Icons.link_off),tooltip:'Desconectar',onPressed:busy?null:unlink)]),body:SafeArea(child:!connected?ListView(padding:const EdgeInsets.all(24),children:[
+  return PopScope(canPop:false,onPopInvokedWithResult:(didPop,_)async{if(!didPop){await const MethodChannel('plezyvision.remote/task').invokeMethod<void>('background');}},child:Scaffold(appBar:AppBar(title:const Text('PlezyVision Remote'),actions:[if(connected)IconButton(icon:const Icon(Icons.link_off),tooltip:'Desconectar',onPressed:busy?null:unlink)]),body:SafeArea(child:!connected?ListView(padding:const EdgeInsets.all(24),children:[
    const Icon(Icons.tv,size:72,color:Colors.deepOrangeAccent),const SizedBox(height:20),Text('Conectar con tu Fire TV',style:Theme.of(context).textTheme.headlineSmall),const SizedBox(height:12),const Text('En TV en vivo → Ajustes IPTV → Grabaciones → PlezyVision Remote, activa el servidor. Mantén IPTV abierto durante esta primera prueba.'),const SizedBox(height:20),
    TextField(controller:host,decoration:const InputDecoration(labelText:'IP del Fire TV',hintText:'192.168.1.20',border:OutlineInputBorder()),keyboardType:TextInputType.url),const SizedBox(height:12),
    TextField(controller:secret,obscureText:hide,autocorrect:false,enableSuggestions:false,decoration:InputDecoration(labelText:'Clave de emparejamiento',border:const OutlineInputBorder(),suffixIcon:IconButton(onPressed:()=>setState(()=>hide=!hide),icon:Icon(hide?Icons.visibility:Icons.visibility_off)))),const SizedBox(height:16),
@@ -121,12 +121,12 @@ class _RemoteHomeState extends State<RemoteHome>{
     Expanded(child:ListView.builder(itemCount:visible.length,itemBuilder:(_,i){final c=visible[i];return ListTile(leading:logo(c),title:Text(c['name']?.toString()??''),subtitle:Text('${c['source']} · ${c['group']}'),trailing:const Icon(Icons.chevron_right),onTap:()=>guide(c));})),
    ]else if(tab==2)...[
     Padding(padding:const EdgeInsets.all(12),child:TextField(controller:programmeSearch,onSubmitted:(_)=>findProgrammes(),decoration:InputDecoration(labelText:'Buscar programas EPG',border:const OutlineInputBorder(),suffixIcon:IconButton(onPressed:busy?null:findProgrammes,icon:const Icon(Icons.search))))),
-    Expanded(child:ListView.builder(itemCount:programmes.length,itemBuilder:(_,i){final p=programmes[i];return Card(child:ExpansionTile(leading:logo(p),title:Text(p['title']?.toString()??''),subtitle:Text('${p['name']} · ${time(p['start'])}'),children:[Padding(padding:const EdgeInsets.all(12),child:Text(p['description']?.toString()??'')),if(p['recordable']==true)FilledButton.icon(onPressed:busy?null:()=>recordResult(p),icon:const Icon(Icons.fiber_manual_record),label:const Text('Grabar'))]));})),
+    Expanded(child:ListView.builder(itemCount:programmes.length,itemBuilder:(_,i){final p=programmes[i];return Card(child:ExpansionTile(leading:logo(p),title:EpgColorText((p['coloredTitle']??p['title']??'').toString()),subtitle:Text('${p['name']} · ${time(p['start'])}'),children:[ProgrammeDetails(programme:p),if(p['recordable']==true)FilledButton.icon(onPressed:busy?null:()=>recordResult(p),icon:const Icon(Icons.fiber_manual_record),label:const Text('Grabar'))]));})),
    ]else...[
     Align(alignment:Alignment.centerRight,child:TextButton.icon(onPressed:busy?null:loadRecordings,icon:const Icon(Icons.refresh),label:const Text('Actualizar'))),
     Expanded(child:ListView.builder(itemCount:recordings.length,itemBuilder:(_,i){final r=recordings[i];return ListTile(leading:const Icon(Icons.fiber_manual_record,color:Colors.redAccent),title:Text(r['title']?.toString()??''),subtitle:Text('${r['name']} · ${time(r['start'])}'),trailing:Text(r['state']?.toString()??''));})),
    ],
-  ])),bottomNavigationBar:connected?NavigationBar(selectedIndex:tab,onDestinationSelected:(v){setState(()=>tab=v);if(v==1)loadRecordings();},destinations:const [NavigationDestination(icon:Icon(Icons.tv),label:'Canales y EPG'),NavigationDestination(icon:Icon(Icons.video_library),label:'Grabaciones'),NavigationDestination(icon:Icon(Icons.search),label:'Buscar EPG')]):null);
+  ])),bottomNavigationBar:connected?NavigationBar(selectedIndex:tab,onDestinationSelected:(v){setState(()=>tab=v);if(v==1)loadRecordings();},destinations:const [NavigationDestination(icon:Icon(Icons.tv),label:'Canales y EPG'),NavigationDestination(icon:Icon(Icons.video_library),label:'Grabaciones'),NavigationDestination(icon:Icon(Icons.search),label:'Buscar EPG')]):null));
  }
 }
 class GuidePage extends StatefulWidget{
@@ -149,8 +149,89 @@ class _GuidePageState extends State<GuidePage>{
   try{await widget.client.call('/v1/schedule',data:{'channel':widget.channel['id'],'start':p['start'],'stop':p['stop']});if(mounted)ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content:Text('Grabación confirmada por el Fire TV')));}
   catch(e){if(mounted)ScaffoldMessenger.of(context).showSnackBar(SnackBar(content:Text(e.toString().replaceFirst('Exception: ',''))));}finally{if(mounted)setState(()=>busy=false);}
  }
- @override Widget build(BuildContext context)=>Scaffold(appBar:AppBar(title:Text(widget.channel['name']?.toString()??'EPG')),body:Column(children:[if(busy)const LinearProgressIndicator(),if(message.isNotEmpty)Text(message),if(!busy&&items.isEmpty)const Padding(padding:EdgeInsets.all(24),child:Text('No hay programación disponible.')),Expanded(child:ListView.builder(itemCount:items.length,itemBuilder:(_,i){final p=items[i];return Card(child:ExpansionTile(title:Text(p['title']?.toString()??''),subtitle:Text('${time(p['start'])} – ${time(p['stop'])}'),children:[Padding(padding:const EdgeInsets.all(12),child:Text(p['description']?.toString()??'')),if(p['recordable']==true)FilledButton.icon(onPressed:busy?null:()=>record(p),icon:const Icon(Icons.fiber_manual_record),label:const Text('Grabar'))]));}))]));
+ @override Widget build(BuildContext context)=>Scaffold(appBar:AppBar(title:Text(widget.channel['name']?.toString()??'EPG')),body:Column(children:[if(busy)const LinearProgressIndicator(),if(message.isNotEmpty)Text(message),if(!busy&&items.isEmpty)const Padding(padding:EdgeInsets.all(24),child:Text('No hay programación disponible.')),Expanded(child:ListView.builder(itemCount:items.length,itemBuilder:(_,i){final p=items[i];return Card(child:ExpansionTile(title:EpgColorText((p['coloredTitle']??p['title']??'').toString()),subtitle:Text('${time(p['start'])} – ${time(p['stop'])}'),children:[ProgrammeDetails(programme:p),if(p['recordable']==true)FilledButton.icon(onPressed:busy?null:()=>record(p),icon:const Icon(Icons.fiber_manual_record),label:const Text('Grabar'))]));}))]));
 }
 
 class ScanPage extends StatefulWidget{const ScanPage({super.key});@override State<ScanPage> createState()=>_ScanPageState();}
 class _ScanPageState extends State<ScanPage>{bool done=false;@override Widget build(BuildContext context)=>Scaffold(appBar:AppBar(title:const Text('Escanear QR')),body:MobileScanner(onDetect:(capture){if(done)return;for(final code in capture.barcodes){final raw=code.rawValue;if(raw!=null){done=true;Navigator.pop(context,raw);break;}}}));}
+
+final _epgColorTag = RegExp(r'\[COLOR\s+([^\]]+)\]|\[/COLOR\]', caseSensitive: false);
+const _epgNamedColors = <String, int>{
+  'teal': 0x008080, 'tomato': 0xFF6347, 'goldenrod': 0xDAA520,
+  'slateblue': 0x6A5ACD, 'cadetblue': 0x5F9EA0, 'lime': 0x00FF00,
+  'gold': 0xFFD700, 'white': 0xFFFFFF, 'black': 0x000000,
+  'red': 0xFF0000, 'green': 0x008000, 'blue': 0x0000FF,
+  'yellow': 0xFFFF00, 'orange': 0xFFA500, 'cyan': 0x00FFFF,
+  'aqua': 0x00FFFF, 'magenta': 0xFF00FF, 'fuchsia': 0xFF00FF,
+  'gray': 0x808080, 'grey': 0x808080, 'silver': 0xC0C0C0,
+  'purple': 0x800080, 'pink': 0xFFC0CB, 'navy': 0x000080,
+  'maroon': 0x800000, 'olive': 0x808000, 'lightblue': 0xADD8E6,
+  'lightgreen': 0x90EE90, 'lightgray': 0xD3D3D3, 'lightgrey': 0xD3D3D3,
+  'darkgray': 0xA9A9A9, 'darkgrey': 0xA9A9A9, 'darkorange': 0xFF8C00,
+  'deepskyblue': 0x00BFFF, 'dodgerblue': 0x1E90FF, 'skyblue': 0x87CEEB,
+  'yellowgreen': 0x9ACD32, 'limegreen': 0x32CD32, 'coral': 0xFF7F50,
+  'salmon': 0xFA8072, 'violet': 0xEE82EE, 'orchid': 0xDA70D6,
+  'turquoise': 0x40E0D0, 'khaki': 0xF0E68C, 'brown': 0xA52A2A,
+  'darkred': 0x8B0000, 'darkgreen': 0x006400, 'darkblue': 0x00008B,
+};
+Color? _epgColor(String raw) {
+  final name = raw.trim().toLowerCase();
+  final named = _epgNamedColors[name];
+  if (named != null) return Color(0xFF000000 | named);
+  var hex = name.startsWith('#') ? name.substring(1) : name.startsWith('0x') ? name.substring(2) : name;
+  if (!RegExp(r'^(?:[0-9a-f]{6}|[0-9a-f]{8})$').hasMatch(hex)) return null;
+  if (hex.length == 6) hex = 'ff$hex';
+  return Color(int.parse(hex, radix: 16));
+}
+String epgPlainText(String value) => value.replaceAll(_epgColorTag, '');
+class EpgColorText extends StatelessWidget {
+  const EpgColorText(this.value, {super.key, this.style, this.maxLines, this.overflow, this.textAlign});
+  final String value;
+  final TextStyle? style;
+  final int? maxLines;
+  final TextOverflow? overflow;
+  final TextAlign? textAlign;
+  @override
+  Widget build(BuildContext context) {
+    if (!value.contains('[')) return Text(value, style: style, maxLines: maxLines, overflow: overflow, textAlign: textAlign);
+    final spans = <TextSpan>[];
+    final colors = <Color?>[];
+    var offset = 0;
+    void append(String content) {
+      if (content.isEmpty) return;
+      final color = colors.isEmpty ? null : colors.last;
+      spans.add(TextSpan(text: content, style: color == null ? null : TextStyle(color: color)));
+    }
+    for (final match in _epgColorTag.allMatches(value)) {
+      append(value.substring(offset, match.start));
+      final token = match.group(1);
+      if (token != null) {
+        colors.add(_epgColor(token) ?? (colors.isEmpty ? null : colors.last));
+      } else if (colors.isNotEmpty) {
+        colors.removeLast();
+      }
+      offset = match.end;
+    }
+    if (offset == 0) return Text(value, style: style, maxLines: maxLines, overflow: overflow, textAlign: textAlign);
+    append(value.substring(offset));
+    return Text.rich(TextSpan(children: spans), style: style, maxLines: maxLines, overflow: overflow, textAlign: textAlign);
+  }
+}
+class ProgrammeDetails extends StatelessWidget{
+ const ProgrammeDetails({super.key,required this.programme});
+ final Map<String,dynamic> programme;
+ @override Widget build(BuildContext context){
+  final p=programme,poster=(programme['poster']??'').toString();
+  final uri=Uri.tryParse(poster);
+  final valid=uri!=null&&['http','https'].contains(uri.scheme)&&uri.host.isNotEmpty;
+  final year=p['year']?.toString()??'';
+  final subtitle=(p['subtitle']??'').toString();
+  return Padding(padding:const EdgeInsets.all(14),child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
+   if(valid)Center(child:Padding(padding:const EdgeInsets.only(bottom:14),child:ClipRRect(borderRadius:BorderRadius.circular(10),child:Image.network(poster,width:150,height:225,fit:BoxFit.contain,errorBuilder:(_,__,___)=>const SizedBox.shrink())))),
+   if(year.isNotEmpty)Padding(padding:const EdgeInsets.only(bottom:6),child:Text(year,style:Theme.of(context).textTheme.labelLarge)),
+   if(subtitle.isNotEmpty)Padding(padding:const EdgeInsets.only(bottom:6),child:EpgColorText(subtitle,style:const TextStyle(fontWeight:FontWeight.bold))),
+   EpgColorText((p['coloredDescription']??p['description']??'').toString()),
+   if(p['source']!=null)Padding(padding:const EdgeInsets.only(top:10),child:Text('${p['source']} · ${p['group']??''}',style:Theme.of(context).textTheme.bodySmall)),
+  ]));
+ }
+}
