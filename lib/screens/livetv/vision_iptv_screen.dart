@@ -5088,6 +5088,9 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
   final Set<String> _checkedScheduledLiveConflicts={};
   bool _recordingPlayback=false;
   final Set<String> _seenWriting={};
+  final Set<String> _seenRecordingFailures={};
+  final List<Map<String,dynamic>> _pendingRecNotices=[];
+  bool get _canShowRecNotice=>mounted&&!_backgrounded&&_closing==null&&_tuned&&!_recordingPlayback&&!_settingsOpen&&!_dialogBusy&&ModalRoute.of(context)?.isCurrent==true;
   final List<Map<String,dynamic>> _recNotices=[];
   Timer? _recNoticeTimer;
   void _advanceRecNotice(){
@@ -5095,7 +5098,7 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
     if(!mounted||_recNotices.isEmpty)return;
     _recNoticeTimer=Timer(const Duration(seconds:7),(){
       if(!mounted)return;
-      setState(()=>_recNotices.removeAt(0));
+      if(_recNotices.isNotEmpty)setState(()=>_recNotices.removeAt(0));
       _advanceRecNotice();
     });
   }
@@ -5214,33 +5217,41 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
       try{await _clearSharedRecording();if(mounted&&_closing==null&&identical(player,_player)){setState(()=>_sourceNotice='');await _openChannel(player);}}catch(e){debugPrint('[VisionChase] restore: $e');}finally{_sharedTransition=false;}
     }
   }
+  void _flushRecordingNotices(){
+    if(!_canShowRecNotice||_pendingRecNotices.isEmpty)return;
+    setState((){_recNotices.addAll(_pendingRecNotices);_pendingRecNotices.clear();});
+    if(_recNoticeTimer?.isActive!=true)_advanceRecNotice();
+  }
   void _recordingChanged(){
     if(!mounted)return;
     unawaited(_checkSharedRecording());
-    final verified=_visionRecorder.writing.where((key)=>((_visionRecorder.jobs[key]?['bytes'] as num?)??0)>=188*1024).toSet();
-    final newKeys=verified.difference(_seenWriting);
-    _seenWriting..clear()..addAll(verified);
+    final newKeys=_visionRecorder.writing.difference(_seenWriting);
+    _seenWriting.addAll(_visionRecorder.writing);
+    final failures=_visionRecorder.jobs.entries.where((e)=>e.value['state']=='failed'||e.value['state']=='interrupted').toList();
+    final freshFailures=failures.where((e)=>_seenRecordingFailures.add(e.key)).toList();
     setState((){
-      if(!_visionRecorder.notifyStart){_recNotices.clear();_recNoticeTimer?.cancel();return;}
-      if(!_tuned||_recordingPlayback||_settingsOpen||_dialogBusy||ModalRoute.of(context)?.isCurrent!=true)return;
+      if(!_visionRecorder.notifyStart){_recNotices.clear();_pendingRecNotices.clear();_recNoticeTimer?.cancel();return;}
       for(final key in newKeys){
         final j=_visionRecorder.jobs[key];
-        if(j!=null&&j['url']!=_channel.url&&j['programmeId']!=null){
-          // Programme identity also covers alternate playback URLs of the same logical channel.
-          try{final id=jsonDecode(j['programmeId'] as String) as List;if(id.first==_channel.favoriteId)continue;}catch(_){}
-          _recNotices.add(Map<String,dynamic>.of(j));
-        }
+        if(j!=null)_pendingRecNotices.add({...j,'noticeKey':key});
       }
+      for(final e in freshFailures){
+        _pendingRecNotices.removeWhere((j)=>j['noticeKey']==e.key);
+        _recNotices.removeWhere((j)=>j['noticeKey']==e.key);
+        _pendingRecNotices.add({...e.value,'noticeKey':e.key,'noticeFailed':true});
+      }
+      if(_recNotices.isEmpty)_recNoticeTimer?.cancel();
     });
-    if(_recNotices.isNotEmpty&&(_recNoticeTimer?.isActive!=true))_advanceRecNotice();
+    _flushRecordingNotices();
   }
   Widget _recordingNotice(){
     final j=_recNotices.first;
+    final failed=j['noticeFailed']==true;
     final start=DateTime.fromMillisecondsSinceEpoch((j['programmeStart']??j['start']) as int);
     final stop=DateTime.fromMillisecondsSinceEpoch((j['programmeStop']??j['stop']) as int);
     final logo=j['logo'] as String? ??'',poster=j['poster'] as String? ??'';
     return IgnorePointer(child:Material(color:_iptvColors.background.withAlpha(0xF5),borderRadius:BorderRadius.circular(12),child:Container(width:365,padding:const EdgeInsets.all(14),decoration:BoxDecoration(border:Border.all(color:_iptvLegacy(const Color(0xFF485467),_iptvColors.secondary)),borderRadius:BorderRadius.circular(12)),child:Column(mainAxisSize:MainAxisSize.min,crossAxisAlignment:CrossAxisAlignment.start,children:[
-      Row(children:[Icon(Icons.fiber_manual_record,color:Colors.redAccent,size:17),SizedBox(width:8),Expanded(child:Text('Grabación iniciada',style:TextStyle(color:Colors.redAccent,fontSize:15,fontWeight:FontWeight.bold))),Text(_clock(DateTime.now()),style:TextStyle(color:_iptvColors.secondary,fontSize:12))]),
+      Row(children:[Icon(Icons.fiber_manual_record,color:Colors.redAccent,size:17),SizedBox(width:8),Expanded(child:Text(failed?'Error de grabación':'Grabación iniciada',style:TextStyle(color:Colors.redAccent,fontSize:15,fontWeight:FontWeight.bold))),Text(_clock(DateTime.now()),style:TextStyle(color:_iptvColors.secondary,fontSize:12))]),
       Divider(color:_iptvLegacy(const Color(0xFF485467),_iptvColors.secondary)),
       Row(crossAxisAlignment:CrossAxisAlignment.start,children:[
         if(poster.startsWith('http'))...[SizedBox(width:56,height:80,child:ClipRRect(borderRadius:BorderRadius.circular(5),child:Image.network(poster,fit:BoxFit.cover,errorBuilder:(_,__,___)=>Icon(Icons.movie,color:_iptvLegacy(Colors.white54,_iptvColors.secondary))))),SizedBox(width:10)],
@@ -5248,6 +5259,7 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
           EpgColorText(j['title'] as String? ??'',maxLines:2,overflow:TextOverflow.ellipsis,style:TextStyle(color:_iptvColors.text,fontSize:17,fontWeight:FontWeight.bold)),
           SizedBox(height:4),Text(j['name'] as String? ??'',maxLines:1,overflow:TextOverflow.ellipsis,style:TextStyle(color:_iptvColors.focus,fontSize:13)),
           Text('${_clock(start)} – ${_clock(stop)} · ${stop.difference(start).inMinutes} min',style:TextStyle(color:_iptvColors.secondary,fontSize:12)),
+          if(failed)Text(j['reason']?.toString()??'La grabación se ha interrumpido',maxLines:2,overflow:TextOverflow.ellipsis,style:TextStyle(color:Colors.redAccent,fontSize:12)),
         ])),
         if(logo.startsWith('http'))SizedBox(width:48,height:35,child:Image.network(logo,fit:BoxFit.contain,errorBuilder:(_,__,___)=>SizedBox.shrink())),
       ]),
@@ -6015,8 +6027,9 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
       return;
     }
     _seenWriting.addAll(_visionRecorder.writing);
+    _seenRecordingFailures.addAll(_visionRecorder.jobs.entries.where((e)=>e.value['state']=='failed'||e.value['state']=='interrupted').map((e)=>e.key));
     _visionRecorder.changes.addListener(_recordingChanged);
-    _sharedRecordingTimer=Timer.periodic(const Duration(seconds:1),(_){unawaited(_checkSharedRecording());unawaited(_checkScheduledLiveConflicts());});
+    _sharedRecordingTimer=Timer.periodic(const Duration(seconds:1),(_){unawaited(_checkSharedRecording());unawaited(_checkScheduledLiveConflicts());_flushRecordingNotices();});
     unawaited(_visionRecorder.initialize());
     unawaited(_loadReminders());
     _reminderTimer=Timer.periodic(const Duration(seconds:5),(_)=>unawaited(_checkReminders()));
@@ -7482,7 +7495,7 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
           left: _verticalGuide ? verticalVideo.left + verticalVideo.width/2-14 : _preview ? 140 : 0, bottom: _smallVideo ? null : 0,
           child: Center(child: CircularProgressIndicator())),
         if(!_smallVideo&&!_settingsOpen&&_visionRecorder.recordingCount>0)Positioned(top:20,right:24,child:Material(color:_iptvColors.background.withAlpha(0xCC),borderRadius:BorderRadius.circular(6),child:Padding(padding:EdgeInsets.symmetric(horizontal:10,vertical:6),child:Text('● REC',style:TextStyle(color:Colors.redAccent,fontWeight:FontWeight.bold))))),
-        if(_recNotices.isNotEmpty&&!_settingsOpen)Positioned(top:54,right:24,child:_recordingNotice()),
+        if(_recNotices.isNotEmpty&&_canShowRecNotice)Positioned(top:54,right:24,child:_recordingNotice()),
         if(_sourceNotice.isNotEmpty&&!_settingsOpen)Positioned(top:24,right:24,child:Material(color:_iptvColors.background.withAlpha(0xDD),borderRadius:BorderRadius.circular(8),child:Padding(padding:const EdgeInsets.all(12),child:Text(_sourceNotice,style:TextStyle(color:_iptvColors.text))))),
         if (_failed && (_showGuidePreview || !_smallVideo)) Positioned(top: _verticalGuide ? verticalVideo.top + 12 : _preview ? 70 : 0, right: _verticalGuide ? 20 : _preview ? null : 0,
           left: _verticalGuide ? verticalVideo.left : _preview ? 20 : 0, bottom: _smallVideo ? null : 0,
