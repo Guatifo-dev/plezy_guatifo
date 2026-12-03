@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math' as math;
 import 'dart:typed_data' show BytesBuilder, Uint8List;
 import 'package:flutter/foundation.dart';
 import 'package:xml/xml.dart';
@@ -3033,6 +3034,105 @@ class _IptvPlayer extends StatefulWidget {
 }
 
 class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
+  HttpServer? _remoteServer;
+  String _remoteSecret='';
+  final Map<String,int> _remoteNonces={};
+  bool _remoteWriteBusy=false;
+  bool _remotePrivate(String ip){
+    final a=ip.split('.').map(int.tryParse).toList();
+    return a.length==4&&(a[0]==10||a[0]==192&&a[1]==168||a[0]==172&&(a[1]??0)>=16&&(a[1]??0)<=31);
+  }
+  String _remoteMac(String message)=>Hmac(sha256,utf8.encode(_remoteSecret)).convert(utf8.encode(message)).toString();
+  bool _remoteEqual(String a,String b){if(a.length!=b.length)return false;var diff=0;for(var i=0;i<a.length;i++){diff|=a.codeUnitAt(i)^b.codeUnitAt(i);}return diff==0;}
+  Future<void> _remoteStop()async{final server=_remoteServer;_remoteServer=null;_remoteSecret='';_remoteNonces.clear();await server?.close(force:true);}
+  Future<void> _remoteSetup()async{
+    if(widget.settingsOnly){await _consultationDialog<int>(builder:(_)=>const _VisionReminderMenu(title:'PlezyVision Remote',subtitle:'Abre TV en vivo y entra en sus ajustes para activar Remote.',rows:[(0,'OK','',Icons.check)]));return;}
+    if(_remoteServer!=null){
+      final choice=await _consultationDialog<int>(builder:(_)=>_VisionReminderMenu(title:'PlezyVision Remote',subtitle:'Servidor activo · ${_remoteServer!.address.address}:8765\nClave: $_remoteSecret\nSolo en una red local de confianza.',rows:const [(0,'Cerrar ventana','',Icons.check),(1,'Desactivar Remote','',Icons.power_settings_new)]));
+      if(choice==1)await _remoteStop();return;
+    }
+    try{
+      final interfaces=await NetworkInterface.list(type:InternetAddressType.IPv4,includeLoopback:false);
+      final ips=interfaces.expand((i)=>i.addresses).where((ip)=>_remotePrivate(ip.address)).toList();
+      if(ips.isEmpty)throw StateError('Sin dirección IPv4 local');
+      final random=math.Random.secure();
+      _remoteSecret=List.generate(16,(_)=>random.nextInt(256).toRadixString(16).padLeft(2,'0')).join();
+      final server=await HttpServer.bind(ips.first,8765);
+      if(!mounted){await server.close(force:true);return;}
+      _remoteServer=server;server.listen((r)=>unawaited(_remoteRequest(r)));
+      await _remoteSetup();
+    }catch(_){await _remoteStop();if(mounted)await _consultationDialog<int>(builder:(_)=>const _VisionReminderMenu(title:'No se pudo activar Remote',subtitle:'Comprueba que el Fire TV está conectado a la red local y que el puerto 8765 está libre.',rows:[(0,'OK','',Icons.check)]));}
+  }
+  Future<void> _remoteRequest(HttpRequest request)async{
+    final res=request.response;
+    var nonce='';
+    bool authenticated=false;
+    void reply(int status,Object data){
+      final raw=jsonEncode(data);res.statusCode=status;res.headers.contentType=ContentType.json;
+      res.headers.set('Cache-Control','no-store');
+      if(authenticated)res.headers.set('X-Vision-Mac',_remoteMac('$nonce\n$status\n$raw'));
+      res.write(raw);
+    }
+    try{
+      if(!mounted||_remoteServer==null||!_remotePrivate(request.connectionInfo?.remoteAddress.address??'')){reply(403,{'error':'Solo red local'});return;}
+      if(request.method!='GET'&&request.method!='POST'){reply(405,{'error':'Método no permitido'});return;}
+      if(request.contentLength>8192){reply(413,{'error':'Petición demasiado grande'});return;}
+      final bytes=<int>[];
+      await for(final chunk in request.timeout(const Duration(seconds:5))){bytes.addAll(chunk);if(bytes.length>8192){reply(413,{'error':'Petición demasiado grande'});return;}}
+      final raw=utf8.decode(bytes);
+      nonce=request.headers.value('X-Vision-Nonce')??'';
+      final stamp=int.tryParse(request.headers.value('X-Vision-Time')??'')??0;
+      final now=DateTime.now().millisecondsSinceEpoch;
+      _remoteNonces.removeWhere((_,t)=>now-t>120000);
+      final mac=request.headers.value('X-Vision-Mac')??'';
+      if(!RegExp(r'^[a-f0-9]{32}$').hasMatch(nonce)||(now-stamp).abs()>60000||_remoteNonces.containsKey(nonce)||!_remoteEqual(mac,_remoteMac('${request.method}\n${request.uri}\n$stamp\n$nonce\n$raw'))){reply(401,{'error':'Clave incorrecta o reloj desajustado'});return;}
+      if(_remoteNonces.length>=4096){reply(429,{'error':'Demasiadas peticiones'});return;}
+      _remoteNonces[nonce]=now;authenticated=true;
+      final path=request.uri.path;
+      if(request.method=='GET'&&path=='/v1/status'){reply(200,{'version':1,'name':'Plezy Vision','channels':widget.channels.length});return;}
+      if(request.method=='GET'&&path=='/v1/channels'){
+        final offset=(int.tryParse(request.uri.queryParameters['offset']??'')??0).clamp(0,widget.channels.length).toInt();
+        final visible=widget.channels.where((c)=>!widget.isHidden(c)||widget.isFavorite(c)).toList();
+        reply(200,{'total':visible.length,'items':[for(final c in visible.skip(offset).take(200)){'id':_remoteChannelId(c),'name':_name(c),'group':c.group,'source':c.sourceName,'favorite':widget.isFavorite(c),'recordable':_visionRecorder.supported(c)}]});return;
+      }
+      if(request.method=='GET'&&path=='/v1/guide'){
+        final c=_remoteChannel(request.uri.queryParameters['channel']);
+        if(c==null){reply(404,{'error':'Canal no encontrado'});return;}
+        await widget.onGuidePage([c]);
+        final programmes=(_guide[widget.epgId(c)]??const <_Programme>[]).where((p)=>p.stop.isAfter(DateTime.now())).take(100);
+        reply(200,{'items':[for(final p in programmes){'start':p.start.millisecondsSinceEpoch,'stop':p.stop.millisecondsSinceEpoch,'title':epgPlainText(p.title),'description':epgPlainText(p.displayDescription),'recordable':_visionRecorder.supported(c)}]});return;
+      }
+      if(request.method=='GET'&&path=='/v1/recordings'){
+        await _visionRecorder.refreshConnections();
+        reply(200,{'items':[for(final e in _visionRecorder.jobs.entries){'id':e.key,for(final k in ['title','name','state','start','stop','bytes','storage'])k:e.value[k]}]});return;
+      }
+      if(request.method=='POST'&&path=='/v1/schedule'){
+        if(_remoteWriteBusy){reply(409,{'error':'Otra solicitud en curso'});return;}
+        _remoteWriteBusy=true;
+        try{
+          final data=jsonDecode(raw) as Map;
+          final c=_remoteChannel(data['channel']?.toString());
+          if(c==null||!_visionRecorder.supported(c)){reply(400,{'error':'Canal no compatible'});return;}
+          await widget.onGuidePage([c]);
+          final p=(_guide[widget.epgId(c)]??const <_Programme>[]).where((p)=>p.start.millisecondsSinceEpoch==data['start']&&p.stop.millisecondsSinceEpoch==data['stop']).firstOrNull;
+          if(p==null||!p.stop.isAfter(DateTime.now())){reply(404,{'error':'Programa no disponible'});return;}
+          await _visionRecorder.initialize();await _visionRecorder.refreshProviderLimits();await _visionRecorder.refreshConnections();
+          if(_visionRecorder.activeId(c,p)!=null){reply(200,{'ok':true,'already':true});return;}
+          if(_visionRecorder.conflicts(c,p).isNotEmpty){reply(409,{'error':'Conflicto con otras grabaciones'});return;}
+          final immediate=!p.start.subtract(Duration(minutes:_visionRecorder.before)).isAfter(DateTime.now());
+          if(immediate&&(_liveRecordingConflict(c.url)||(_tuned&&_player!=null&&_playingSource.url==c.url&&!_visionSplitEligible(c,widget.useExoPlayer,widget.forceHls)&&_visionRecorder.channelLimit(c)==1))){reply(409,{'error':'Conflicto con la TV en directo; programa desde el Fire TV'});return;}
+          await _visionRecorder.schedule(c,p,_name(c),displayLogo:_logo(c));
+          if(_visionRecorder.activeId(c,p)==null){reply(409,{'error':'No se confirmó la grabación'});return;}
+          reply(200,{'ok':true});return;
+        }finally{_remoteWriteBusy=false;}
+      }
+      reply(404,{'error':'Ruta no disponible'});
+    }catch(_){reply(500,{'error':'No se pudo completar la petición'});}
+    finally{try{await res.close();}catch(_){}}
+  }
+  String _remoteChannelId(_Channel c)=>sha256.convert(utf8.encode(c.favoriteId)).toString();
+  _Channel? _remoteChannel(String? id)=>widget.channels.where((c)=>(!widget.isHidden(c)||widget.isFavorite(c))&&_remoteChannelId(c)==id).firstOrNull;
+
   _VisionPalette get _palette=>_iptvColors;
   bool _autoBoot=false,_autoWake=false;
   static const _autoStartChannel=MethodChannel('com.plezy/vision_autostart');
@@ -3744,7 +3844,7 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
     switch (_settingsSection) {
       case 'section_lists': return ['lists','refresh_all','list_refresh_entry','list_refresh_hours','show_recent',if(_showRecent)'recent_limit','show_all_groups','back'];
       case 'section_reminders': return ['reminder_minutes','reminder_auto','reminders','back'];
-      case 'section_recordings': return ['discover_recordings','rec_storage',if(Platform.isAndroid)'rec_files',if(Platform.isAndroid)'rec_diagnostics','rec_before','rec_after','rec_total','rec_provider','rec_notice',if(Platform.isAndroid)'rec_alarm','back'];
+      case 'section_recordings': return ['remote_setup','discover_recordings','rec_storage',if(Platform.isAndroid)'rec_files',if(Platform.isAndroid)'rec_diagnostics','rec_before','rec_after','rec_total','rec_provider','rec_notice',if(Platform.isAndroid)'rec_alarm','back'];
       case 'section_guide': return ['guide_preview','epg','epg_refresh_entry','epg_refresh_hours','epg_updated','refresh','back'];
       case 'section_appearance': return ['theme','logos','epg_names','banner','banner_opacity','banner_poster','banner_technical','loading_indicator','back'];
       case 'section_playback': return ['failover','seek_seconds','player',if (_settingsExo) ...['format','tunnel','timeshift',if(_settingsTimeshift&&Platform.isAndroid)'ts_storage',if(_settingsTimeshift&&_timeshiftSmb)'ts_size'] else 'buffer','passthrough','afr','back'];
@@ -4247,9 +4347,10 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
     if (mounted) { _playerFocus.requestFocus(); _scheduleResize(); }
   }
 
-  bool _settingOpens(String key) => _settingsSections.contains(key) || const {'theme','ts_storage','ts_size','seek_seconds','rec_storage','rec_files','rec_diagnostics','rec_total','rec_provider','rec_before','rec_after','rec_manage','reminder_minutes','reminders','lists','m3u','epg','smb_config'}.contains(key);
+  bool _settingOpens(String key) => _settingsSections.contains(key) || const {'remote_setup','theme','ts_storage','ts_size','seek_seconds','rec_storage','rec_files','rec_diagnostics','rec_total','rec_provider','rec_before','rec_after','rec_manage','reminder_minutes','reminders','lists','m3u','epg','smb_config'}.contains(key);
   Future<void> _activateSetting() async {
     final key = _settingKeys[_settingsIndex];
+    if(key=='remote_setup'){await _remoteSetup();return;}
     if(key=='theme'){await _editPalette();return;}
     if(key=='failover'){await _toggleFailover();return;}
 
@@ -4535,9 +4636,9 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
   }
 
   Widget _iptvSettingsPanel() {
-    final labels = <String, String>{..._settingsSectionLabels,'ts_storage':'Almacenamiento Timeshift','ts_size':'Tamaño máximo del búfer','seek_seconds':'Salto de avance y retroceso','failover':'Failover automático','auto_boot':'Iniciar al arrancar el dispositivo','auto_wake':'Iniciar al salir de suspensión','theme':'Tema','timeshift':'Timeshift', 'discover_recordings':'Mostrar Grabaciones en Discover','rec_storage':'Carpeta de grabaciones','rec_before':'Margen antes','rec_after':'Margen después','rec_manage':'Gestionar grabaciones','rec_total':'Máximo de grabaciones simultáneas','rec_provider':'Límite si no se detecta','rec_notice':'Avisar al iniciar grabación','rec_alarm':'Permiso de alarmas exactas','rec_files':'Gestionar almacenamiento','rec_diagnostics':'Diagnóstico de grabaciones','reminders':'Gestionar recordatorios','reminder_minutes':'Antelación del aviso','reminder_auto':'Cambio automático de canal', 'guide_preview':'Mostrar vista previa', 'banner_opacity':'Transparencia del panel de información', 'banner_poster':'Mostrar póster en panel de información', 'banner_technical':'Mostrar propiedades de vídeo y audio', 'show_recent':'Mostrar canales recientes', 'recent_limit':'Número de canales recientes', 'show_all_groups':'Mostrar Todos los canales', 'loading_indicator':'Mostrar indicador de carga', 'list_refresh_entry':'Actualizar al iniciar TV en vivo','epg_refresh_entry':'Actualizar al iniciar TV en vivo','list_refresh_hours':'Intervalo predeterminado', 'refresh_all':'Actualizar todas las listas','epg_refresh_hours':'Intervalo de actualización','epg_updated':'Última actualización EPG', 'm3u': 'Lista M3U activa', 'epg': 'EPG predeterminada', 'lists': 'Listas IPTV', 'quick_start': 'Inicio rápido en último canal', 'banner': 'Duración barra de información', 'player': 'Reproductor IPTV', 'format': 'Formato', 'tunnel': 'Tunneling', 'buffer': 'Búfer MPV', 'passthrough': 'Audio passthrough', 'afr': 'AFR', 'logos': 'Origen de logotipos', 'epg_names': 'Renombrar canales según EPG', 'backup': 'Guardar copia local', 'restore': 'Restaurar copia local','smb_config':'Configurar servidor SMB','smb_test':'Comprobar conexión SMB','smb_backup':'Guardar copia en red','smb_restore':'Restaurar copia desde red', 'refresh': 'Actualizar programación', 'back': 'Volver al menú'};
-    final values = <String, String>{'ts_storage':_timeshiftSmb?'SMB':'Local','ts_size':'$_timeshiftGb GB','seek_seconds':'$_visionSeekSeconds s','failover':_failoverEnabled?'Sí':'No','auto_boot':_autoBoot?'Sí':'No','auto_wake':_autoWake?'Sí':'No','theme':_palette.name,'timeshift':_settingsTimeshift?'Sí':'No','rec_files':'','rec_diagnostics':'','section_recordings':'REC MPEG-TS','discover_recordings':_discoverRecordingEnabled?'Sí':'No','rec_storage':_visionRecorder.useSmb?'SMB':'Local','rec_before':'${_visionRecorder.before} min','rec_after':'${_visionRecorder.after} min','rec_manage':'${_visionRecorder.jobs.length}','rec_total':'${_visionRecorder.maxTotal}','rec_provider':'${_visionRecorder.maxProvider}','rec_notice':_visionRecorder.notifyStart?'Sí':'No','rec_alarm':_visionRecorder.exactAlarm?'Disponible':'Conceder permiso','section_reminders':'Avisos y cambio de canal','reminder_minutes':_reminderMinutes==0?'Al comenzar':'$_reminderMinutes min','reminder_auto':_reminderAuto?'Sí':'No','reminders':'${_reminders.length}','section_lists':'Listas y grupos', 'section_guide':'EPG y actualización', 'section_appearance':'Aspecto e información', 'section_playback':'Motor y opciones de vídeo/audio', 'section_behavior':'Arranque', 'section_backup':'Guardar y restaurar','section_smb':'SMB2 / SMB3','smb_config':'','smb_test':'','smb_backup':'','smb_restore':'', 'section_remote_help':'Tutorial', 'guide_preview':_showGuidePreview?'Sí':'No', 'banner_opacity':'${100-_bannerOpacity}%', 'banner_poster':_showBannerPoster?'Sí':'No', 'banner_technical':_showBannerTechnical?'Sí':'No', 'show_recent':_showRecent?'Sí':'No', 'recent_limit':'$_recentLimit', 'show_all_groups':_showAllGroups?'Sí':'No', 'loading_indicator':_showLoadingIndicator ? 'Sí' : 'No', 'list_refresh_entry':_listRefreshEntry?'Sí':'No','epg_refresh_entry':_epgRefreshEntry?'Sí':'No','list_refresh_hours':_refreshLabel(_listRefreshHours), 'refresh_all':'','epg_refresh_hours':_refreshLabel(_epgRefreshHours),'epg_updated':widget.epgUpdatedLabel(), 'm3u': _settingsUrl.isEmpty ? 'Sin configurar' : 'Configurada', 'epg': _settingsEpg.isEmpty ? 'Automática desde M3U' : 'Manual', 'lists': 'Gestionar', 'quick_start': _quickStartSetting ? 'Sí' : 'No', 'banner': _bannerSeconds == 0 ? 'Permanente' : '${_bannerSeconds} s', 'player': _settingsExo ? 'ExoPlayer' : 'MPV', 'format': _settingsHls ? 'HLS' : 'Auto', 'tunnel': _settingsTunnel ? 'Sí' : 'No', 'buffer': _settingsBuffer == 'minimum' ? 'Mínimo (0)' : _settingsBuffer == 'small' ? 'Pequeño' : 'Normal', 'passthrough': _settingsPassthrough ? 'Sí' : 'No', 'afr': _settingsAfr ? 'Sí' : 'No', 'logos': _logoSource == 'epg' ? 'EPG' : 'M3U', 'epg_names': _useEpgNames ? 'Sí' : 'No', 'backup': '', 'restore': '', 'refresh': widget.guideStatus(), 'back': ''};
-    final icons = <String, IconData>{'ts_storage':Icons.folder_shared,'ts_size':Icons.storage,'seek_seconds':Icons.fast_forward,'failover':Icons.swap_horiz,'auto_boot':Icons.power_settings_new,'auto_wake':Icons.wb_sunny_outlined,'theme':Icons.palette,'timeshift':Icons.pause_circle_outline,'section_recordings':Icons.fiber_manual_record,'discover_recordings':Icons.video_library,'rec_storage':Icons.folder,'rec_before':Icons.timer,'rec_after':Icons.timer,'rec_manage':Icons.video_library,'rec_total':Icons.fiber_manual_record,'rec_provider':Icons.dns,'rec_notice':Icons.notifications,'rec_alarm':Icons.schedule,'rec_files':Icons.storage,'rec_diagnostics':Icons.description,'section_reminders':Icons.notifications,'reminder_minutes':Icons.timer,'reminder_auto':Icons.swap_horiz,'reminders':Icons.notifications,'section_lists':Icons.list, 'section_guide':Icons.calendar_today, 'section_appearance':Icons.monitor, 'section_playback':Icons.play_circle_outline, 'section_behavior':Icons.flash_on, 'section_backup':Icons.save,'section_smb':Icons.folder_shared,'smb_config':Icons.settings,'smb_test':Icons.network_check,'smb_backup':Icons.cloud_upload,'smb_restore':Icons.cloud_download, 'section_remote_help':Icons.help_outline, 'guide_preview':Icons.tv, 'banner_opacity':Icons.opacity, 'banner_poster':Icons.image, 'banner_technical':Icons.info_outline, 'show_recent':Icons.history, 'recent_limit':Icons.format_list_numbered, 'show_all_groups':Icons.list, 'loading_indicator':Icons.hourglass_empty, 'list_refresh_entry':Icons.flash_on,'epg_refresh_entry':Icons.flash_on,'list_refresh_hours':Icons.timer, 'refresh_all':Icons.refresh,'epg_refresh_hours':Icons.timer,'epg_updated':Icons.calendar_today, 'm3u': Icons.list, 'epg': Icons.calendar_today, 'lists': Icons.playlist_add, 'quick_start': Icons.flash_on, 'banner': Icons.timer, 'player': Icons.play_circle_outline, 'format': Icons.video_settings, 'tunnel': Icons.settings_ethernet, 'buffer': Icons.memory, 'passthrough': Icons.volume_up, 'afr': Icons.monitor, 'logos': Icons.image, 'epg_names': Icons.edit, 'backup': Icons.save, 'restore': Icons.folder_open, 'refresh': Icons.refresh, 'back': Icons.arrow_back};
+    final labels = <String, String>{..._settingsSectionLabels,'remote_setup':'PlezyVision Remote','ts_storage':'Almacenamiento Timeshift','ts_size':'Tamaño máximo del búfer','seek_seconds':'Salto de avance y retroceso','failover':'Failover automático','auto_boot':'Iniciar al arrancar el dispositivo','auto_wake':'Iniciar al salir de suspensión','theme':'Tema','timeshift':'Timeshift', 'discover_recordings':'Mostrar Grabaciones en Discover','rec_storage':'Carpeta de grabaciones','rec_before':'Margen antes','rec_after':'Margen después','rec_manage':'Gestionar grabaciones','rec_total':'Máximo de grabaciones simultáneas','rec_provider':'Límite si no se detecta','rec_notice':'Avisar al iniciar grabación','rec_alarm':'Permiso de alarmas exactas','rec_files':'Gestionar almacenamiento','rec_diagnostics':'Diagnóstico de grabaciones','reminders':'Gestionar recordatorios','reminder_minutes':'Antelación del aviso','reminder_auto':'Cambio automático de canal', 'guide_preview':'Mostrar vista previa', 'banner_opacity':'Transparencia del panel de información', 'banner_poster':'Mostrar póster en panel de información', 'banner_technical':'Mostrar propiedades de vídeo y audio', 'show_recent':'Mostrar canales recientes', 'recent_limit':'Número de canales recientes', 'show_all_groups':'Mostrar Todos los canales', 'loading_indicator':'Mostrar indicador de carga', 'list_refresh_entry':'Actualizar al iniciar TV en vivo','epg_refresh_entry':'Actualizar al iniciar TV en vivo','list_refresh_hours':'Intervalo predeterminado', 'refresh_all':'Actualizar todas las listas','epg_refresh_hours':'Intervalo de actualización','epg_updated':'Última actualización EPG', 'm3u': 'Lista M3U activa', 'epg': 'EPG predeterminada', 'lists': 'Listas IPTV', 'quick_start': 'Inicio rápido en último canal', 'banner': 'Duración barra de información', 'player': 'Reproductor IPTV', 'format': 'Formato', 'tunnel': 'Tunneling', 'buffer': 'Búfer MPV', 'passthrough': 'Audio passthrough', 'afr': 'AFR', 'logos': 'Origen de logotipos', 'epg_names': 'Renombrar canales según EPG', 'backup': 'Guardar copia local', 'restore': 'Restaurar copia local','smb_config':'Configurar servidor SMB','smb_test':'Comprobar conexión SMB','smb_backup':'Guardar copia en red','smb_restore':'Restaurar copia desde red', 'refresh': 'Actualizar programación', 'back': 'Volver al menú'};
+    final values = <String, String>{'remote_setup':_remoteServer==null?'Desactivado':'Activo','ts_storage':_timeshiftSmb?'SMB':'Local','ts_size':'$_timeshiftGb GB','seek_seconds':'$_visionSeekSeconds s','failover':_failoverEnabled?'Sí':'No','auto_boot':_autoBoot?'Sí':'No','auto_wake':_autoWake?'Sí':'No','theme':_palette.name,'timeshift':_settingsTimeshift?'Sí':'No','rec_files':'','rec_diagnostics':'','section_recordings':'REC MPEG-TS','discover_recordings':_discoverRecordingEnabled?'Sí':'No','rec_storage':_visionRecorder.useSmb?'SMB':'Local','rec_before':'${_visionRecorder.before} min','rec_after':'${_visionRecorder.after} min','rec_manage':'${_visionRecorder.jobs.length}','rec_total':'${_visionRecorder.maxTotal}','rec_provider':'${_visionRecorder.maxProvider}','rec_notice':_visionRecorder.notifyStart?'Sí':'No','rec_alarm':_visionRecorder.exactAlarm?'Disponible':'Conceder permiso','section_reminders':'Avisos y cambio de canal','reminder_minutes':_reminderMinutes==0?'Al comenzar':'$_reminderMinutes min','reminder_auto':_reminderAuto?'Sí':'No','reminders':'${_reminders.length}','section_lists':'Listas y grupos', 'section_guide':'EPG y actualización', 'section_appearance':'Aspecto e información', 'section_playback':'Motor y opciones de vídeo/audio', 'section_behavior':'Arranque', 'section_backup':'Guardar y restaurar','section_smb':'SMB2 / SMB3','smb_config':'','smb_test':'','smb_backup':'','smb_restore':'', 'section_remote_help':'Tutorial', 'guide_preview':_showGuidePreview?'Sí':'No', 'banner_opacity':'${100-_bannerOpacity}%', 'banner_poster':_showBannerPoster?'Sí':'No', 'banner_technical':_showBannerTechnical?'Sí':'No', 'show_recent':_showRecent?'Sí':'No', 'recent_limit':'$_recentLimit', 'show_all_groups':_showAllGroups?'Sí':'No', 'loading_indicator':_showLoadingIndicator ? 'Sí' : 'No', 'list_refresh_entry':_listRefreshEntry?'Sí':'No','epg_refresh_entry':_epgRefreshEntry?'Sí':'No','list_refresh_hours':_refreshLabel(_listRefreshHours), 'refresh_all':'','epg_refresh_hours':_refreshLabel(_epgRefreshHours),'epg_updated':widget.epgUpdatedLabel(), 'm3u': _settingsUrl.isEmpty ? 'Sin configurar' : 'Configurada', 'epg': _settingsEpg.isEmpty ? 'Automática desde M3U' : 'Manual', 'lists': 'Gestionar', 'quick_start': _quickStartSetting ? 'Sí' : 'No', 'banner': _bannerSeconds == 0 ? 'Permanente' : '${_bannerSeconds} s', 'player': _settingsExo ? 'ExoPlayer' : 'MPV', 'format': _settingsHls ? 'HLS' : 'Auto', 'tunnel': _settingsTunnel ? 'Sí' : 'No', 'buffer': _settingsBuffer == 'minimum' ? 'Mínimo (0)' : _settingsBuffer == 'small' ? 'Pequeño' : 'Normal', 'passthrough': _settingsPassthrough ? 'Sí' : 'No', 'afr': _settingsAfr ? 'Sí' : 'No', 'logos': _logoSource == 'epg' ? 'EPG' : 'M3U', 'epg_names': _useEpgNames ? 'Sí' : 'No', 'backup': '', 'restore': '', 'refresh': widget.guideStatus(), 'back': ''};
+    final icons = <String, IconData>{'remote_setup':Icons.phone_android,'ts_storage':Icons.folder_shared,'ts_size':Icons.storage,'seek_seconds':Icons.fast_forward,'failover':Icons.swap_horiz,'auto_boot':Icons.power_settings_new,'auto_wake':Icons.wb_sunny_outlined,'theme':Icons.palette,'timeshift':Icons.pause_circle_outline,'section_recordings':Icons.fiber_manual_record,'discover_recordings':Icons.video_library,'rec_storage':Icons.folder,'rec_before':Icons.timer,'rec_after':Icons.timer,'rec_manage':Icons.video_library,'rec_total':Icons.fiber_manual_record,'rec_provider':Icons.dns,'rec_notice':Icons.notifications,'rec_alarm':Icons.schedule,'rec_files':Icons.storage,'rec_diagnostics':Icons.description,'section_reminders':Icons.notifications,'reminder_minutes':Icons.timer,'reminder_auto':Icons.swap_horiz,'reminders':Icons.notifications,'section_lists':Icons.list, 'section_guide':Icons.calendar_today, 'section_appearance':Icons.monitor, 'section_playback':Icons.play_circle_outline, 'section_behavior':Icons.flash_on, 'section_backup':Icons.save,'section_smb':Icons.folder_shared,'smb_config':Icons.settings,'smb_test':Icons.network_check,'smb_backup':Icons.cloud_upload,'smb_restore':Icons.cloud_download, 'section_remote_help':Icons.help_outline, 'guide_preview':Icons.tv, 'banner_opacity':Icons.opacity, 'banner_poster':Icons.image, 'banner_technical':Icons.info_outline, 'show_recent':Icons.history, 'recent_limit':Icons.format_list_numbered, 'show_all_groups':Icons.list, 'loading_indicator':Icons.hourglass_empty, 'list_refresh_entry':Icons.flash_on,'epg_refresh_entry':Icons.flash_on,'list_refresh_hours':Icons.timer, 'refresh_all':Icons.refresh,'epg_refresh_hours':Icons.timer,'epg_updated':Icons.calendar_today, 'm3u': Icons.list, 'epg': Icons.calendar_today, 'lists': Icons.playlist_add, 'quick_start': Icons.flash_on, 'banner': Icons.timer, 'player': Icons.play_circle_outline, 'format': Icons.video_settings, 'tunnel': Icons.settings_ethernet, 'buffer': Icons.memory, 'passthrough': Icons.volume_up, 'afr': Icons.monitor, 'logos': Icons.image, 'epg_names': Icons.edit, 'backup': Icons.save, 'restore': Icons.folder_open, 'refresh': Icons.refresh, 'back': Icons.arrow_back};
     final keys = _settingKeys;
     return Container(
       padding: const EdgeInsets.all(12),
@@ -6889,6 +6990,7 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
 
   @override
   void dispose() {
+    unawaited(_remoteStop());
     if (!widget.settingsOnly) {
       FocusManager.instance.removeEarlyKeyEventHandler(_iptvEarlyKey);
       widget.guideSource.removeListener(_guideChanged);
