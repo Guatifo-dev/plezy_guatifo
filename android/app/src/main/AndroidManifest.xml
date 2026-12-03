@@ -59,6 +59,9 @@
                 <action android:name="android.app.action.SCHEDULE_EXACT_ALARM_PERMISSION_STATE_CHANGED"/>
             </intent-filter>
         </receiver>
+        <service android:name=".VisionRemoteProbeService" android:exported="false" android:foregroundServiceType="specialUse" android:stopWithTask="false">
+            <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE" android:value="User enabled local network remote connectivity diagnostic"/>
+        </service>
         <service android:name=".VisionRecordingService" android:exported="false"
             android:foregroundServiceType="dataSync" android:stopWithTask="false"/>
         <!-- The activity itself has no launcher entry: the launcher components are the aliases

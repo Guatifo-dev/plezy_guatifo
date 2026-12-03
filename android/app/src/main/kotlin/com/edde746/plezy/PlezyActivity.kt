@@ -885,6 +885,22 @@ class PlezyActivity : FlutterActivity() {
     MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "com.plezy/vision_autostart").setMethodCallHandler { call, result ->
       if (call.method == "sync") result.success(VisionAutoStart.sync(this)) else result.notImplemented()
     }
+    MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "com.plezy/vision_remote_probe").setMethodCallHandler { call, result ->
+      try {
+        when (call.method) {
+          "start" -> {
+            val intent = Intent(this, VisionRemoteProbeService::class.java)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) startForegroundService(intent) else startService(intent)
+            result.success(true)
+          }
+          "stop" -> { stopService(Intent(this, VisionRemoteProbeService::class.java)); result.success(true) }
+          else -> result.notImplemented()
+        }
+      } catch (e: Exception) {
+        Log.w("VisionRemoteProbe", "Service start/stop failed", e)
+        result.error("PROBE", e.message, null)
+      }
+    }
     VisionSmbChannel.register(this, flutterEngine.dartExecutor.binaryMessenger)
     VisionRecordingChannel.register(this, flutterEngine.dartExecutor.binaryMessenger)
     flutterEngine.plugins.add(MpvPlayerPlugin())

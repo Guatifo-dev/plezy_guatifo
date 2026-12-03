@@ -3055,11 +3055,20 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
   String _remoteMac(String message)=>Hmac(sha256,utf8.encode(_remoteSecret)).convert(utf8.encode(message)).toString();
   bool _remoteEqual(String a,String b){if(a.length!=b.length)return false;var diff=0;for(var i=0;i<a.length;i++){diff|=a.codeUnitAt(i)^b.codeUnitAt(i);}return diff==0;}
   Future<void> _remoteStop()async{final server=_remoteServer;_remoteServer=null;_remoteSecret='';_remoteNonces.clear();await server?.close(force:true);}
+  Future<void> _remoteProbe()async{
+    final choice=await _consultationDialog<int>(builder:(_)=>const _VisionReminderMenu(title:'Prueba Remote nativa',subtitle:'Puerto 8766. Solo diagnóstico de conectividad; no permite acceder a canales ni grabaciones.',rows:[(1,'Iniciar prueba','',Icons.play_arrow),(2,'Detener prueba','',Icons.stop),(0,'Volver','',Icons.arrow_back)]));
+    if(choice!=1&&choice!=2)return;
+    try{
+      await const MethodChannel('com.plezy/vision_remote_probe').invokeMethod<bool>(choice==1?'start':'stop');
+      if(mounted)await _consultationDialog<int>(builder:(_)=>_VisionReminderMenu(title:choice==1?'Prueba solicitada':'Prueba detenida',subtitle:choice==1?'Desde un navegador de la red local abre http://IP_DEL_FIRE_TV:8766/health.':'El servidor habitual del puerto 8765 no se modifica.',rows:const [(0,'OK','',Icons.check)]));
+    }catch(e){if(mounted)await _consultationDialog<int>(builder:(_)=>_VisionReminderMenu(title:'Error de prueba nativa',subtitle:e.toString(),rows:const [(0,'OK','',Icons.check)]));}
+  }
   Future<void> _remoteSetup()async{
     if(widget.settingsOnly){await _consultationDialog<int>(builder:(_)=>const _VisionReminderMenu(title:'PlezyVision Remote',subtitle:'Abre TV en vivo y entra en sus ajustes para activar Remote.',rows:[(0,'OK','',Icons.check)]));return;}
     if(_remoteServer!=null){
-      final choice=await _consultationDialog<int>(builder:(_)=>_VisionReminderMenu(title:'PlezyVision Remote',subtitle:'Servidor activo · ${_remoteServer!.address.address}:8765\nClave: $_remoteSecret\nSolo en una red local de confianza.',rows:const [(0,'Cerrar ventana','',Icons.check),(2,'Mostrar QR','',Icons.qr_code),(1,'Desactivar Remote','',Icons.power_settings_new)]));
+      final choice=await _consultationDialog<int>(builder:(_)=>_VisionReminderMenu(title:'PlezyVision Remote',subtitle:'Servidor activo · ${_remoteServer!.address.address}:8765\nClave: $_remoteSecret\nSolo en una red local de confianza.',rows:const [(0,'Cerrar ventana','',Icons.check),(2,'Mostrar QR','',Icons.qr_code),(1,'Desactivar Remote','',Icons.power_settings_new),(3,'Prueba servidor nativo','Puerto 8766',Icons.science)]));
       if(choice==1)await _remoteStop();
+      if(choice==3&&mounted)await _remoteProbe();
       if(choice==2&&mounted){await showDialog<void>(context:context,builder:(ctx)=>AlertDialog(title:const Text('Escanea con PlezyVision Remote'),content:Column(mainAxisSize:MainAxisSize.min,children:[SizedBox(width:240,height:240,child:QrImageView(data:jsonEncode({'host':_remoteServer!.address.address,'secret':_remoteSecret}),backgroundColor:Colors.white)),const Text('Solo en una red local de confianza.')]),actions:[TextButton(autofocus:true,onPressed:()=>Navigator.pop(ctx),child:const Text('Cerrar'))]));await _remoteSetup();}return;
     }
     try{
