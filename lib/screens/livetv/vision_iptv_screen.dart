@@ -665,6 +665,7 @@ class _VisionRecorder {
   final Map<String,int> _detectedLimits={};
   Future<void>? _providerRefresh;
   int providerLimit(String url)=>_providerLimits[provider(url)]??maxProvider;
+  int channelLimit(_Channel c)=>_providerLimits['list:${c.source}']??providerLimit(c.url);
   Future<void> refreshProviderLimits({bool force=false}) {
     return _providerRefresh??=_refreshProviderLimits(force).whenComplete(()=>_providerRefresh=null);
   }
@@ -691,13 +692,14 @@ class _VisionRecorder {
           cache[key]={'limit':limit,'time':now};
         }catch(_){}
       }
-      return (host,manual!=null&&manual>0?manual:limit,limit);
+      return (host,manual!=null&&manual>0?manual:limit,limit,list['id']??'');
     }));
     for(final entry in entries){
-      final (host,limit,auto)=entry;
+      final (host,limit,auto,source)=entry;
       if(host.isEmpty)continue;
       if(auto!=null&&auto>0)detected[host]=auto;
       final effective=limit??maxProvider;
+      if(source.isNotEmpty){next['list:$source']=effective;if(auto!=null&&auto>0)detected['list:$source']=auto;}
       final old=next[host];
       next[host]=old==null||effective<old?effective:old;
     }
@@ -817,7 +819,7 @@ class _VisionRecorder {
   List<String> connectionBlockers(_Channel channel,{bool reserveSoon=false}){
     final now=DateTime.now().millisecondsSinceEpoch;
     final same=jobs.entries.where((e)=>provider(e.value['url'] as String)==provider(channel.url)&&(['recording','stopping'].contains(e.value['state'])||(reserveSoon&&e.value['state']=='scheduled'&&(e.value['start'] as int)<=now+15000&&(e.value['stop'] as int)>now))).map((e)=>e.key).toList();
-    final limit=providerLimit(channel.url);
+    final limit=channelLimit(channel);
     final other=same.where((key)=>jobs[key]?['url']!=channel.url).toList();
     final distinct=other.map((key)=>jobs[key]?['url']).toSet();
     if(same.any((key)=>jobs[key]?['url']==channel.url)&&supported(channel))return <String>[];
@@ -845,7 +847,7 @@ class _VisionRecorder {
       final concurrent=overlaps.where((e)=>(e.value['start'] as int)<=at&&(e.value['stop'] as int)>at).toList();
       final same=concurrent.where((e)=>provider(e.value['url'] as String)==provider(c.url)).toList();
       if(concurrent.length>=maxTotal){for(final e in concurrent)blocked[e.key]=e;}
-      if(same.map((e)=>e.value['url']).where((url)=>url!=c.url).toSet().length>=providerLimit(c.url)){for(final e in same)blocked[e.key]=e;}
+      if(same.map((e)=>e.value['url']).where((url)=>url!=c.url).toSet().length >=channelLimit(c)){for(final e in same)blocked[e.key]=e;}
     }
     return blocked.values.toList();
   }
@@ -862,7 +864,7 @@ class _VisionRecorder {
     final base=id(c,p),key=jsonEncode([base,DateTime.now().microsecondsSinceEpoch]);
     final start=p.start.subtract(Duration(minutes:before)).millisecondsSinceEpoch;
     final stop=p.stop.add(Duration(minutes:after)).millisecondsSinceEpoch;
-    final job=<String,dynamic>{'programmeId':base,'year':p.year??_visionYearFromDescription(p.displayDescription),'poster':p.poster,'logo':displayLogo,'displayLogo':displayLogo,'coloredTitle':p.title,'subtitle':p.subtitle,'sourceLabel':'Fuente: ${c.sourceName} / ${c.group}','programmeStart':p.start.millisecondsSinceEpoch,'programmeStop':p.stop.millisecondsSinceEpoch,'description':p.displayDescription,'title':epgPlainText(p.title),'name':name,'url':c.url,'start':start,'stop':stop,'state':'scheduled','storage':useSmb?'smb':'local'};
+    final job=<String,dynamic>{'programmeId':base,'year':p.year??_visionYearFromDescription(p.displayDescription),'poster':p.poster,'logo':displayLogo,'displayLogo':displayLogo,'coloredTitle':p.title,'subtitle':p.subtitle,'sourceLabel':'Fuente: ${c.sourceName} / ${c.group}','programmeStart':p.start.millisecondsSinceEpoch,'programmeStop':p.stop.millisecondsSinceEpoch,'description':p.displayDescription,'title':epgPlainText(p.title),'name':name,'url':c.url,'sourceId':c.source,'start':start,'stop':stop,'state':'scheduled','storage':useSmb?'smb':'local'};
     if(Platform.isAndroid){final raw=await _native.invokeMethod<String>('schedule',{'key':key,'job':jsonEncode(job)});if(raw!=null)_applyNative(raw);return;}
     jobs[key]=job;await _save();unawaited(_tick());
   }
@@ -1736,7 +1738,7 @@ class _DiscoverRecordingSource {
 Future<void> manageVisionDiscoverRecording(BuildContext context,VisionDiscoverRecording r)async{
   final choice=await showDialog<int>(context:context,builder:(_)=>_VisionReminderMenu(title:r.title,subtitle:r.schedule,poster:r.poster,logo:r.logo,description:r.description,programmeAlert:true,recordingInfo:true,rows:[if(!r.growing)(1,'Eliminar','',Icons.delete_outline),if(r.growing)(2,'Detener grabación','',Icons.stop),(0,'Volver','',Icons.arrow_back)]));
   if(!context.mounted||choice==null||choice==0)return;
-  final confirm=await showDialog<int>(context:context,builder:(_)=>_VisionReminderMenu(title:choice==1?'¿Eliminar grabación?':'¿Detener grabación?',rows:const [(1,'Confirmar','',Icons.check),(0,'Cancelar','',Icons.arrow_back)]));
+  final confirm=await showDialog<int>(context:context,builder:(_)=>_VisionReminderMenu(title:choice==1?'Confirmar eliminación':'Confirmar detención',subtitle:r.title,rows:const [(1,'OK','',Icons.check)]));
   if(confirm!=1)return;
   try{if(choice==1){await _visionRecorder.delete(r.id);await (await SharedPreferences.getInstance()).remove(_recordingProgressKey(r.id));}else{await _visionRecorder.cancel(r.id);}visionDiscoverIptvChanged.value++;}catch(_){if(context.mounted)ScaffoldMessenger.maybeOf(context)?.showSnackBar(const SnackBar(content:Text('No se pudo gestionar la grabación')));}
 }
@@ -3972,7 +3974,7 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
             field('password','Contraseña',configured('password'),()=>unawaited(edit('password','Contraseña',secret:true))),
           ],
           field('epg','URL EPG',(draft['epg']??'').isEmpty?'Automática / predeterminada':'Configurada',()=>unawaited(edit('epg','URL EPG (vacía = predeterminada)',url:true))),
-          field('connectionLimit','Conexiones permitidas',draft['connectionLimit']==null?'Automático · ${_visionRecorder._detectedLimits[_visionRecorder.provider(draft['url']??'')]??_visionRecorder.maxProvider}':draft['connectionLimit']!,()async{
+          field('connectionLimit','Conexiones permitidas',draft['connectionLimit']==null?'Automático · ${_visionRecorder._detectedLimits['list:${draft['id']??''}']??_visionRecorder.maxProvider}':draft['connectionLimit']!,()async{
             if(busy)return;busy=true;
             final value=await _askListField('Conexiones (vacío = automático)',draft['connectionLimit']??'',isUrl:false);
             busy=false;if(!ctx.mounted)return;
@@ -4014,8 +4016,7 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
             },icon:Icons.refresh),
             field('delete','Eliminar lista','',()async{
               final yes=await showDialog<bool>(context:ctx,builder:(confirm)=>AlertDialog(title:Text('Eliminar lista IPTV'),content:Text('¿Eliminar ${original['name']??'esta lista'}?'),actions:[
-                TextButton(autofocus:true,style:_iptvDialogButtonStyle,onPressed:()=>Navigator.pop(confirm,false),child:Text('Cancelar')),
-                TextButton(style:_iptvDialogButtonStyle,onPressed:()=>Navigator.pop(confirm,true),child:Text('Eliminar')),
+                TextButton(autofocus:true,style:_iptvDialogButtonStyle,onPressed:()=>Navigator.pop(confirm,true),child:Text('OK')),
               ]));
               if(ctx.mounted&&yes==true)Navigator.pop(ctx,'delete');
               else if(ctx.mounted)node('delete').requestFocus();
@@ -4277,7 +4278,7 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
         final exists=await VisionSmb.exists(filename);
         if(!mounted)return;
         if(exists){
-          final yes=await showDialog<bool>(context:context,builder:(ctx)=>AlertDialog(title:Text('Sobrescribir copia en red'),content:Text(filename),actions:[TextButton(autofocus:true,onPressed:()=>Navigator.pop(ctx,false),child:Text('Cancelar')),TextButton(onPressed:()=>Navigator.pop(ctx,true),child:Text('Guardar'))]));
+          final yes=await showDialog<bool>(context:context,builder:(ctx)=>AlertDialog(title:Text('Sobrescribir copia en red'),content:Text(filename),actions:[TextButton(autofocus:true,onPressed:()=>Navigator.pop(ctx,true),child:Text('OK'))]));
           if(yes!=true||!mounted)return;
         }
         final values=<String,dynamic>{for(final k in prefs.getKeys())if(k.startsWith('vision_iptv_')&&k!='vision_iptv_backup_path')k:prefs.get(k)};
@@ -4296,7 +4297,7 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
       final values=Map<String,dynamic>.from(decoded['settings'] as Map)..remove('vision_iptv_backup_path');
       if(values.isEmpty||values.entries.any((e)=>!e.key.startsWith('vision_iptv_')||!(e.value is String||e.value is bool||e.value is int||e.value is List&&(e.value as List).every((v)=>v is String))))throw const FormatException('Ajustes no válidos');
       if(!mounted)return;
-      final yes=await showDialog<bool>(context:context,builder:(ctx)=>AlertDialog(title:Text('Restaurar configuración IPTV'),content:Text('Se sustituirán los ajustes actuales por $chosen.'),actions:[TextButton(autofocus:true,onPressed:()=>Navigator.pop(ctx,false),child:Text('Cancelar')),TextButton(onPressed:()=>Navigator.pop(ctx,true),child:Text('Restaurar'))]));
+      final yes=await showDialog<bool>(context:context,builder:(ctx)=>AlertDialog(title:Text('Restaurar configuración IPTV'),content:Text('Se sustituirán los ajustes actuales por $chosen.'),actions:[TextButton(autofocus:true,onPressed:()=>Navigator.pop(ctx,true),child:Text('OK'))]));
       if(yes!=true||!mounted)return;
       for(final k in prefs.getKeys().where((k)=>k.startsWith('vision_iptv_')&&k!='vision_iptv_backup_path')){await prefs.remove(k);}
       for(final e in values.entries){final v=e.value;if(v is String){await prefs.setString(e.key,v);}else if(v is bool){await prefs.setBool(e.key,v);}else if(v is int){await prefs.setInt(e.key,v);}else if(v is List){await prefs.setStringList(e.key,v.cast<String>());}}
@@ -4335,8 +4336,7 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
           final yes = await showDialog<bool>(context: context, builder: (ctx) => AlertDialog(
             backgroundColor: _iptvColors.panel, title: Text('Sobrescribir copia de seguridad'),
             content: Text(backup.path), actions: [
-              TextButton(autofocus: true, style: _iptvDialogButtonStyle, onPressed: () => Navigator.pop(ctx,false), child: Text('Cancelar')),
-              TextButton(style: _iptvDialogButtonStyle, onPressed: () => Navigator.pop(ctx,true), child: Text('Guardar'))]));
+              TextButton(autofocus: true, style: _iptvDialogButtonStyle, onPressed: () => Navigator.pop(ctx,true), child: Text('OK'))]));
           if (yes != true) return;
         }
         final values = <String, dynamic>{for (final key in prefs.getKeys()) if (key.startsWith('vision_iptv_')) key: prefs.get(key)};
@@ -4360,8 +4360,7 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
       final yes = await showDialog<bool>(context: context, builder: (ctx) => AlertDialog(
         backgroundColor: _iptvColors.panel, title: Text('Restaurar configuración IPTV'),
         content: Text('Se sustituirán las listas, favoritos y ajustes actuales.'),
-        actions: [TextButton(style: _iptvDialogButtonStyle, autofocus: true, onPressed: () => Navigator.pop(ctx, false), child: Text('Cancelar')),
-          TextButton(style: _iptvDialogButtonStyle, onPressed: () => Navigator.pop(ctx, true), child: Text('Restaurar'))]));
+        actions: [TextButton(style: _iptvDialogButtonStyle, autofocus: true, onPressed: () => Navigator.pop(ctx, true), child: Text('OK'))]));
       if (yes != true || !mounted) return;
       for (final key in prefs.getKeys().where((k) => k.startsWith('vision_iptv_'))) { await prefs.remove(key); }
       for (final e in values.entries) {
@@ -5173,7 +5172,7 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
   Timer? _sharedRecordingTimer;
   bool _sharedTransition=false,_sharedWaiting=false;
   String? _sharedKey(_Channel channel,{bool reserve=false}){
-    if(!widget.useExoPlayer||widget.forceHls||_visionRecorder.providerLimit(channel.url)!=1)return null;
+    if(!widget.useExoPlayer||widget.forceHls||_visionRecorder.channelLimit(channel)!=1)return null;
     final now=DateTime.now().millisecondsSinceEpoch;
     for(final e in _visionRecorder.jobs.entries){
       final j=e.value;
@@ -5226,7 +5225,8 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
     if(_visionRecorder.provider(live.url)!=_visionRecorder.provider(url)||live.url==url)return false;
     final occupied=_visionRecorder.jobs.values.where((j)=>['recording','stopping'].contains(j['state'])&&_visionRecorder.provider(j['url']?.toString()??'')==_visionRecorder.provider(url)).map((j)=>j['url']).toSet();
     final connections={...occupied,live.url,url};
-    return connections.length>_visionRecorder.providerLimit(url);
+    final target=widget.channels.where((c)=>c.url==url).firstOrNull;
+    return connections.length>(target==null?_visionRecorder.providerLimit(url):_visionRecorder.channelLimit(target));
   }
   Future<bool> _resolveLiveRecordingConflict(String url,String title)async{
     if(!_liveRecordingConflict(url))return true;
@@ -5381,7 +5381,7 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
         if(!mounted)return;
         if(action==1)await _visionRecorder.manageFile(name,recover:true);
         if(action==2){
-          final confirm=await _consultationDialog<int>(builder:(_)=>const _VisionReminderMenu(title:'¿Eliminar archivo de grabación?',rows:[(0,'Cancelar','',Icons.arrow_back),(1,'Eliminar','',Icons.delete_outline)]));
+          final confirm=await _consultationDialog<int>(builder:(_)=>_VisionReminderMenu(title:'Confirmar eliminación',subtitle:f['title'] as String,rows:const [(1,'OK','',Icons.check)]));
           if(confirm==1)await _visionRecorder.manageFile(name,recover:false);
         }
       }catch(e){if(mounted)await _consultationDialog<int>(builder:(_)=>_VisionReminderMenu(title:'No se pudo completar la operación',subtitle:e is PlatformException?e.message??'Error de almacenamiento':'Error de almacenamiento',rows:const [(0,'Volver','',Icons.arrow_back)]));return;}
@@ -5428,7 +5428,7 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
       if(result==1)await _visionRecorder.cancel(entry.key);
       if(result==2)await _playRecording(_visionRecorder.jobs[entry.key]??j,key:entry.key);
       if(result==3){
-        final confirm=await _consultationDialog<int>(builder:(_)=>_VisionReminderMenu(title:'¿Eliminar grabación?',subtitle:j['title'] as String,rows:const [(0,'Cancelar','',Icons.arrow_back),(1,'Eliminar archivo','',Icons.delete_outline)]));
+        final confirm=await _consultationDialog<int>(builder:(_)=>_VisionReminderMenu(title:'Confirmar eliminación',subtitle:j['title'] as String,rows:const [(1,'OK','',Icons.check)]));
         if(confirm==1){
           try{await _visionRecorder.delete(entry.key);}catch(_){if(mounted)await _consultationDialog<int>(builder:(_)=>_VisionReminderMenu(title:'No se pudo eliminar el archivo',rows:const [(0,'Volver','',Icons.arrow_back)]));}
         }
@@ -5519,13 +5519,15 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
   }
   Future<void> _programmeRecordAction(_Channel c,_Programme p) async {
     await _visionRecorder.initialize();if(!mounted)return;
+    try{await _visionRecorder.refreshProviderLimits();await _visionRecorder.refreshConnections();}catch(e){debugPrint('[VisionREC] limit refresh: ${e.runtimeType}');}
+    if(!mounted)return;
     final activeRecording=_visionRecorder.activeId(c,p);
     if(mounted){
       if(activeRecording!=null){await _visionRecorder.cancel(activeRecording);}else{
         final conflicts=_visionRecorder.conflicts(c,p);
         if(conflicts.isNotEmpty){
           final names=conflicts.map((e)=>e.value['title']).join(' · ');
-          final choice=await _consultationDialog<int>(builder:(_)=>_VisionReminderMenu(title:'Conflicto de grabaciones',subtitle:'Coincide con: $names',rows:[
+          final choice=await _consultationDialog<int>(builder:(_)=>_VisionReminderMenu(title:'Conflicto de grabaciones',subtitle:'Coincide con: $names\nMáximo global: ${_visionRecorder.maxTotal} · Conexiones de la lista: ${_visionRecorder.channelLimit(c)}',rows:[
             (0,'Mantener grabaciones existentes','',Icons.check),
             (1,'Sustituir por la nueva grabación',epgPlainText(p.title),Icons.swap_horiz),
             (-1,'Cancelar','',Icons.arrow_back)]));
@@ -5538,7 +5540,7 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
           if(sameProviderConflict&&!p.start.subtract(Duration(minutes:_visionRecorder.before)).isAfter(DateTime.now())&&_liveRecordingConflict(c.url)){
             if(!await _resolveLiveRecordingConflict(c.url,epgPlainText(p.title)))return;
           }
-          final handoff=!_visionSplitEligible(c,widget.useExoPlayer,widget.forceHls)&&widget.useExoPlayer&&!widget.forceHls&&_visionRecorder.providerLimit(c.url)==1&&_tuned&&_player!=null&&_tsBuffer==null&&_playingSource.url==c.url&&!p.start.subtract(Duration(minutes:_visionRecorder.before)).isAfter(DateTime.now());
+          final handoff=!_visionSplitEligible(c,widget.useExoPlayer,widget.forceHls)&&widget.useExoPlayer&&!widget.forceHls&&_visionRecorder.channelLimit(c)==1&&_tuned&&_player!=null&&_tsBuffer==null&&_playingSource.url==c.url&&!p.start.subtract(Duration(minutes:_visionRecorder.before)).isAfter(DateTime.now());
           if(handoff){_sharedTransition=true;_sharedWaiting=true;_sourceDeadline?.cancel();_sourceRetry?.cancel();_sourceFailurePending=false;}
           try{
             if(handoff){final clock=Stopwatch()..start();await _player!.stop();debugPrint('[VisionChase] upstream player stopped in ${clock.elapsedMilliseconds}ms before capture');await Future<void>.delayed(const Duration(milliseconds:250));}
@@ -5652,7 +5654,7 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
     if(action=='names'&&parts!=null)await _editNames(parts[0] as String,parts[1]==''?null:parts[1] as String?);
     if(action=='order'&&parts!=null)_beginGroupOrder(key);
     if(action=='hide'&&parts!=null){
-      final yes=await _consultationDialog<bool>(builder:(ctx)=>AlertDialog(title:Text('Ocultar grupo'),content:Text('Podrás recuperarlo desde Gestionar grupos. Los favoritos se conservan.'),actions:[TextButton(autofocus:true,style:_iptvDialogButtonStyle,onPressed:()=>Navigator.pop(ctx,false),child:Text('Cancelar')),TextButton(style:_iptvDialogButtonStyle,onPressed:()=>Navigator.pop(ctx,true),child:Text('Ocultar'))]));
+      final yes=await _consultationDialog<bool>(builder:(ctx)=>AlertDialog(title:Text('Ocultar grupo'),content:Text('Podrás recuperarlo desde Gestionar grupos. Los favoritos se conservan.'),actions:[TextButton(autofocus:true,style:_iptvDialogButtonStyle,onPressed:()=>Navigator.pop(ctx,true),child:Text('OK'))]));
       if(yes==true&&mounted)await _hideFromGuide(parts[0] as String,parts[1] as String,group:true);
     }
   }
@@ -6266,7 +6268,7 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
     if(_tsConfirming||_tsBusy||_tsSeeking||!mounted)return false;
     _tsConfirming=true;
     try{
-      final choice=await _consultationDialog<int>(builder:(_)=>_VisionReminderMenu(title:'Finalizar Timeshift',subtitle:'Se perderá el contenido almacenado en el búfer. ¿Deseas continuar?',rows:const [(0,'Cancelar','Conservar Timeshift',Icons.close),(1,'Finalizar Timeshift','Eliminar el búfer',Icons.stop)]));
+      final choice=await _consultationDialog<int>(builder:(_)=>_VisionReminderMenu(title:'Finalizar Timeshift',subtitle:'Se perderá el contenido almacenado en el búfer. ¿Deseas continuar?',rows:const [(1,'OK','',Icons.check)]));
       return mounted&&choice==1;
     }finally{_tsConfirming=false;if(mounted)_playerFocus.requestFocus();}
   }
