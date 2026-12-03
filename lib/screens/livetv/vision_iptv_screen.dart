@@ -3135,7 +3135,6 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
   PhysicalKeyboardKey? _searchBackKey;
   ModalRoute<dynamic>? _listEditorRoute;
   PhysicalKeyboardKey? _listEditorBackKey;
-  KeyEventResult Function(KeyEvent)? _listEditorNavigation;
   bool _idleClosing = false;
 
   KeyEventResult _iptvEarlyKey(KeyEvent event) {
@@ -3150,10 +3149,6 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
       return KeyEventResult.handled;
     }
     final back=event.logicalKey==LogicalKeyboardKey.goBack||event.logicalKey==LogicalKeyboardKey.escape||event.logicalKey==LogicalKeyboardKey.browserBack;
-    if(_listEditorRoute?.isCurrent==true){
-      final result=_listEditorNavigation?.call(event)??KeyEventResult.ignored;
-      if(result==KeyEventResult.handled)return result;
-    }
     if(_listEditorBackKey==event.physicalKey){
       if(event is KeyUpEvent){
         _listEditorBackKey=null;
@@ -3828,30 +3823,52 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
     final lists = _iptvLists(prefs);
     var last = -1;
     while (mounted) {
-      final action = await showDialog<int>(context:context,barrierColor:Colors.black26,builder:(ctx)=>Dialog(
-        backgroundColor:_iptvColors.panel,shape:RoundedRectangleBorder(borderRadius:BorderRadius.circular(14)),
-        child:ConstrainedBox(constraints:const BoxConstraints(maxWidth:620),child:Padding(padding:const EdgeInsets.all(18),child:Column(mainAxisSize:MainAxisSize.min,crossAxisAlignment:CrossAxisAlignment.stretch,children:[
-          Row(children:[Icon(Icons.list_alt,color:_iptvColors.focus),SizedBox(width:10),Expanded(child:Text('Listas IPTV',style:TextStyle(fontSize:21,fontWeight:FontWeight.bold))),Text('${lists.where((l)=>l['active']=='true').length} activas · ${lists.length} listas',style:TextStyle(fontSize:12,color:_iptvColors.secondary))]),
-          SizedBox(height:12),
-          _listEditorRow('Añadir nueva lista','',()=>Navigator.pop(ctx,-1),icon:Icons.add,autofocus:last<0||last>=lists.length),
-          if(lists.length>1)_listEditorRow('Ordenar listas','',()=>Navigator.pop(ctx,-3),icon:Icons.swap_vert),
-          if (lists.any((l)=>l['active']=='true')) _listEditorRow('Actualizar todas las listas','',()=>Navigator.pop(ctx,-2),icon:Icons.refresh,opens:false),
-          Flexible(child:ListView.builder(shrinkWrap:true,itemCount:lists.length,itemBuilder:(_,i)=>ValueListenableBuilder<Map<String,_ListStatus>>(valueListenable:widget.listStatuses,builder:(_,states,__){
-            final item=lists[i],active=item['active']=='true',status=states[item['id']];
-            final updated=status?.updated;
-            final info=active?status?.label??'Pendiente de carga':'Inactiva';
-            return Padding(padding:const EdgeInsets.only(bottom:6),child:TextButton(autofocus:last==i,style:_listPanelButton,onPressed:()=>Navigator.pop(ctx,i),child:Row(children:[
-              Icon(active?Icons.check_circle:Icons.pause_circle_outline,size:23),SizedBox(width:12),
-              Expanded(child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
+      final entries=<int>[-1,if(lists.length>1)-3,if(lists.any((l)=>l['active']=='true'))-2,for(var i=0;i<lists.length;i++)i,-4];
+      var focused=entries.contains(last)?entries.indexOf(last):0;
+      final scroll=ScrollController();
+      final rowKeys={for(final id in entries)id:GlobalKey()};
+      final action=await showDialog<int>(context:context,barrierColor:Colors.black26,builder:(ctx)=>StatefulBuilder(builder:(ctx,update){
+        void select(int next){
+          update(()=>focused=next.clamp(0,entries.length-1).toInt());
+          final target=rowKeys[entries[focused]]?.currentContext;
+          if(target!=null)unawaited(Scrollable.ensureVisible(target,alignment:.5,duration:Duration.zero));
+        }
+        void activate(int id)=>Navigator.pop(ctx,id==-4?null:id);
+        Widget row(int id,Widget child){
+          final active=entries[focused]==id;
+          return GestureDetector(key:rowKeys[id],onTap:()=>activate(id),child:Container(
+            margin:const EdgeInsets.only(bottom:5),padding:const EdgeInsets.symmetric(horizontal:14,vertical:10),
+            decoration:BoxDecoration(color:active?_iptvColors.focus:_iptvColors.button,borderRadius:BorderRadius.circular(8)),
+            child:DefaultTextStyle.merge(style:TextStyle(color:active?_iptvColors.focusedText:_iptvColors.text),child:IconTheme.merge(data:IconThemeData(color:active?_iptvColors.focusedText:_iptvColors.text),child:child))));
+        }
+        Widget simple(int id,String label,IconData icon)=>row(id,Row(children:[Icon(icon,size:20),const SizedBox(width:12),Expanded(child:Text(label)),if(id!=-4)const Icon(Icons.chevron_right,size:18)]));
+        return Dialog(backgroundColor:_iptvColors.panel,shape:RoundedRectangleBorder(borderRadius:BorderRadius.circular(14)),child:SizedBox(width:620,height:(MediaQuery.sizeOf(ctx).height-64).clamp(240.0,560.0).toDouble(),child:Padding(padding:const EdgeInsets.all(18),child:Focus(autofocus:true,onKeyEvent:(_,event){
+          final k=event.logicalKey;
+          if(k==LogicalKeyboardKey.arrowUp||k==LogicalKeyboardKey.arrowDown){if(event is! KeyUpEvent)select(focused+(k==LogicalKeyboardKey.arrowDown?1:-1));return KeyEventResult.handled;}
+          if(k==LogicalKeyboardKey.select||k==LogicalKeyboardKey.enter||k==LogicalKeyboardKey.numpadEnter||k==LogicalKeyboardKey.space||k==LogicalKeyboardKey.arrowRight){if(event is KeyUpEvent)activate(entries[focused]);return KeyEventResult.handled;}
+          return KeyEventResult.ignored;
+        },child:Column(crossAxisAlignment:CrossAxisAlignment.stretch,children:[
+          Row(children:[Icon(Icons.list_alt,color:_iptvColors.focus),const SizedBox(width:10),Expanded(child:Text('Listas IPTV',style:TextStyle(fontSize:21,fontWeight:FontWeight.bold))),Text('${lists.where((l)=>l['active']=='true').length} activas · ${lists.length} listas',style:TextStyle(fontSize:12,color:_iptvColors.secondary))]),
+          const SizedBox(height:12),
+          Expanded(child:SingleChildScrollView(controller:scroll,child:Column(crossAxisAlignment:CrossAxisAlignment.stretch,children:[
+            simple(-1,'Añadir nueva lista',Icons.add),
+            if(entries.contains(-3))simple(-3,'Ordenar listas',Icons.swap_vert),
+            if(entries.contains(-2))simple(-2,'Actualizar todas las listas',Icons.refresh),
+            for(var i=0;i<lists.length;i++)ValueListenableBuilder<Map<String,_ListStatus>>(valueListenable:widget.listStatuses,builder:(_,states,__){
+              final item=lists[i],active=item['active']=='true',status=states[item['id']],updated=status?.updated;
+              final info=active?status?.label??'Pendiente de carga':'Inactiva';
+              return row(i,Row(children:[Icon(active?Icons.check_circle:Icons.pause_circle_outline,size:23),const SizedBox(width:12),Expanded(child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
                 Row(children:[Expanded(child:Text(item['name']??'Lista IPTV',maxLines:1,overflow:TextOverflow.ellipsis,style:TextStyle(fontSize:16,fontWeight:FontWeight.bold))),Text(_isXtream(item)?'Xtream Codes':'M3U',style:TextStyle(fontSize:12))]),
-                SizedBox(height:3),Text('${active?'Activa · ':''}$info',maxLines:2,overflow:TextOverflow.ellipsis,style:TextStyle(fontSize:13)),
-                if(active&&updated!=null) Text('Actualizada: ${updated.day}/${updated.month}/${updated.year} ${_clock(updated)}',style:TextStyle(fontSize:11)),
-                if(active&&status!=null&&status.vod>0) Text('${status.vod} VOD descartados',style:TextStyle(fontSize:11)),
-              ])),SizedBox(width:12),Icon(Icons.chevron_right,size:20)
-            ])));
-          }))),
-          SizedBox(height:8),Align(alignment:Alignment.centerRight,child:TextButton(style:_iptvDialogButtonStyle,onPressed:()=>Navigator.pop(ctx),child:Text('Cerrar'))),
+                const SizedBox(height:3),Text('${active?'Activa · ':''}$info',maxLines:2,overflow:TextOverflow.ellipsis,style:TextStyle(fontSize:13)),
+                if(active&&updated!=null)Text('Actualizada: ${updated.day}/${updated.month}/${updated.year} ${_clock(updated)}',style:TextStyle(fontSize:11)),
+                if(active&&status!=null&&status.vod>0)Text('${status.vod} VOD descartados',style:TextStyle(fontSize:11)),
+              ])),const SizedBox(width:12),const Icon(Icons.chevron_right,size:20)]));
+            }),
+          ]))),
+          const SizedBox(height:8),simple(-4,'Cerrar',Icons.close),
         ])))));
+      }));
+      unawaited(Future<void>.delayed(const Duration(milliseconds:350),scroll.dispose));
       if (!mounted || action==null) break;
       last=action;
       await Future<void>.delayed(const Duration(milliseconds:200));
@@ -3960,40 +3977,19 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
     final fresh=index<0;
     final original=fresh?<String,String>{}:Map<String,String>.of(lists[index]);
     final draft=<String,String>{'type':'m3u','active':'true','excludeVod':'true',...original};
-    final nodes=<String,FocusNode>{};
-    FocusNode node(String key)=>nodes.putIfAbsent(key,()=>FocusNode(debugLabel:'IPTV list $key'));
-    final footerCancel=node('footerCancel'),footerSave=node('footerSave');
-    String lastField='name';
+    final rowKeys=<String,GlobalKey>{};
+    final actions=<String,VoidCallback>{};
+    String selected='name';
+    StateSetter? repaint;
     List<String> fieldOrder()=>['name',if(fresh)'type','url',if(_isXtream(draft))...['user','password'],'epg','connectionLimit','active','interval',if(!_isXtream(draft))'excludeVod',if(!fresh)...['names','account','groups','hiddenChannels',if(original['active']=='true')'refresh','delete']];
     void restoreField(String key){
       if(!mounted||_listEditorRoute?.isCurrent!=true)return;
-      final n=node(key);
-      n.requestFocus();
-      lastField=key;
-      final target=n.context;
-      if(target!=null)unawaited(Scrollable.ensureVisible(target,alignment:.5,duration:Duration.zero));
-    }
-    KeyEventResult navigate(KeyEvent event){
-      final k=event.logicalKey;
-      final vertical=k==LogicalKeyboardKey.arrowUp||k==LogicalKeyboardKey.arrowDown;
-      final horizontal=k==LogicalKeyboardKey.arrowLeft||k==LogicalKeyboardKey.arrowRight;
-      final footer=footerCancel.hasFocus||footerSave.hasFocus;
-      if(!vertical&&!(horizontal&&footer))return KeyEventResult.ignored;
-      if(event is KeyUpEvent)return KeyEventResult.handled;
-      final order=fieldOrder();
-      if(footer){
-        if(k==LogicalKeyboardKey.arrowUp)restoreField(order.last);
-        else if(k==LogicalKeyboardKey.arrowLeft)footerCancel.requestFocus();
-        else if(k==LogicalKeyboardKey.arrowRight)footerSave.requestFocus();
-      }else{
-        final current=order.indexWhere((key)=>node(key).hasFocus);
-        final i=current>=0?current:order.indexOf(lastField).clamp(0,order.length-1).toInt();
-        final next=i+(k==LogicalKeyboardKey.arrowDown?1:-1);
-        if(next>=order.length)footerSave.requestFocus();
-        else if(next>=0)restoreField(order[next]);
-        else restoreField(order.first);
-      }
-      return KeyEventResult.handled;
+      repaint?.call(()=>selected=key);
+      WidgetsBinding.instance.addPostFrameCallback((_){
+        if(!mounted||_listEditorRoute?.isCurrent!=true)return;
+        final target=rowKeys[key]?.currentContext;
+        if(target!=null)unawaited(Scrollable.ensureVisible(target,alignment:.5,duration:Duration.zero));
+      });
     }
     String error='';
     bool busy=false;
@@ -4008,26 +4004,58 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
       return null;
     }
     final previousEditor=_listEditorRoute;
-    final previousNavigation=_listEditorNavigation;
-    _listEditorNavigation=navigate;
     final result=await showDialog<String>(context:context,barrierDismissible:false,builder:(ctx){
       _listEditorRoute=ModalRoute.of(ctx);
       return StatefulBuilder(builder:(ctx,update){
+      repaint=update;
       Future<void> edit(String key,String label,{bool url=false,bool secret=false}) async {
         if(busy)return;busy=true;
         final value=await _askListField(label,draft[key]??'',isUrl:url,secret:secret);
         busy=false;if(!ctx.mounted)return;
         if(value!=null)update((){draft[key]=key=='password'?value:value.trim();error='';});
-        node(key).requestFocus();
+        restoreField(key);
       }
-      Widget field(String key,String label,String value,VoidCallback action,{IconData icon=Icons.edit,bool autofocus=false})=>Focus(canRequestFocus:false,onFocusChange:(focused){
-        if(focused){lastField=key;}
-      },child:_listEditorRow(label,value,action,icon:icon,focusNode:node(key),autofocus:autofocus,opens:!const {'type','active','interval','excludeVod','refresh','delete'}.contains(key)));
-      return Dialog(backgroundColor:_iptvColors.panel,shape:RoundedRectangleBorder(borderRadius:BorderRadius.circular(14)),child:ConstrainedBox(constraints:const BoxConstraints(maxWidth:620),child:Padding(padding:const EdgeInsets.all(18),child:Column(mainAxisSize:MainAxisSize.min,crossAxisAlignment:CrossAxisAlignment.stretch,children:[
+      Widget field(String key,String label,String value,VoidCallback action,{IconData icon=Icons.edit,bool autofocus=false}){
+        actions[key]=action;
+        final active=selected==key;
+        final color=active?_iptvColors.focusedText:_iptvColors.text;
+        final opens=!const {'type','active','interval','excludeVod','refresh','delete'}.contains(key);
+        return GestureDetector(key:rowKeys.putIfAbsent(key,()=>GlobalKey()),onTap:(){restoreField(key);action();},child:Container(
+          margin:const EdgeInsets.only(bottom:5),padding:const EdgeInsets.symmetric(horizontal:14,vertical:10),
+          decoration:BoxDecoration(color:active?_iptvColors.focus:_iptvColors.button,borderRadius:BorderRadius.circular(8)),
+          child:Row(children:[Icon(icon,size:18,color:color),const SizedBox(width:12),Expanded(child:Text(label,maxLines:1,overflow:TextOverflow.ellipsis,style:TextStyle(color:color))),Flexible(child:Text(value,maxLines:1,overflow:TextOverflow.ellipsis,textAlign:TextAlign.end,style:TextStyle(color:color,fontSize:13))),const SizedBox(width:10),if(opens)Icon(Icons.chevron_right,size:18,color:color)else const SizedBox(width:18)])));
+      }
+      void save(){final problem=validate();if(problem!=null){update(()=>error=problem);return;}Navigator.pop(ctx,'save');}
+      void activate(){if(busy)return;if(selected=='footerCancel'){Navigator.pop(ctx);return;}if(selected=='footerSave'){save();return;}actions[selected]?.call();}
+      KeyEventResult navigate(FocusNode _,KeyEvent event){
+        if(_listEditorRoute?.isCurrent!=true)return KeyEventResult.ignored;
+        final k=event.logicalKey,footer=selected=='footerCancel'||selected=='footerSave';
+        if(k==LogicalKeyboardKey.arrowUp||k==LogicalKeyboardKey.arrowDown){
+          if(event is! KeyUpEvent){
+            final order=fieldOrder(),i=order.indexOf(selected);
+            if(footer){if(k==LogicalKeyboardKey.arrowUp)restoreField(order.last);}
+            else if(k==LogicalKeyboardKey.arrowUp){restoreField(order[(i-1).clamp(0,order.length-1).toInt()]);}
+            else if(i>=order.length-1){update(()=>selected='footerSave');}
+            else{restoreField(order[(i+1).clamp(0,order.length-1).toInt()]);}
+          }return KeyEventResult.handled;
+        }
+        if(footer&&(k==LogicalKeyboardKey.arrowLeft||k==LogicalKeyboardKey.arrowRight)){
+          if(event is! KeyUpEvent)update(()=>selected=k==LogicalKeyboardKey.arrowLeft?'footerCancel':'footerSave');return KeyEventResult.handled;
+        }
+        if(k==LogicalKeyboardKey.select||k==LogicalKeyboardKey.enter||k==LogicalKeyboardKey.numpadEnter||k==LogicalKeyboardKey.space||k==LogicalKeyboardKey.arrowRight){
+          if(event is KeyUpEvent&&(k!=LogicalKeyboardKey.arrowRight||!const {'type','active','interval','excludeVod','refresh','delete'}.contains(selected)))activate();return KeyEventResult.handled;
+        }
+        return KeyEventResult.ignored;
+      }
+      Widget footer(String key,String label,VoidCallback action)=>Expanded(child:GestureDetector(onTap:action,child:Container(
+        padding:const EdgeInsets.symmetric(vertical:12),alignment:Alignment.center,
+        decoration:BoxDecoration(color:selected==key?_iptvColors.focus:_iptvColors.button,borderRadius:BorderRadius.circular(8)),
+        child:Text(label,style:TextStyle(color:selected==key?_iptvColors.focusedText:_iptvColors.text,fontWeight:FontWeight.bold)))));
+      return Dialog(backgroundColor:_iptvColors.panel,shape:RoundedRectangleBorder(borderRadius:BorderRadius.circular(14)),child:SizedBox(width:620,height:(MediaQuery.sizeOf(ctx).height-64).clamp(240.0,560.0).toDouble(),child:Padding(padding:const EdgeInsets.all(18),child:Focus(autofocus:true,onKeyEvent:navigate,child:Column(crossAxisAlignment:CrossAxisAlignment.stretch,children:[
         Text(fresh?'Nueva lista IPTV':'Editar lista IPTV',style:TextStyle(fontSize:21,fontWeight:FontWeight.bold)),
         if(!fresh) Padding(padding:const EdgeInsets.only(top:4),child:Text(_isXtream(draft)?'Xtream Codes':'M3U',style:TextStyle(color:_iptvColors.focus,fontSize:13))),
         SizedBox(height:12),
-        Flexible(child:SingleChildScrollView(child:Column(crossAxisAlignment:CrossAxisAlignment.stretch,children:[
+        Expanded(child:SingleChildScrollView(child:Column(crossAxisAlignment:CrossAxisAlignment.stretch,children:[
           field('name','Nombre',(draft['name']??'').isEmpty?'Sin configurar':draft['name']!,()=>unawaited(edit('name','Nombre de la lista')),autofocus:true),
           if(fresh)field('type','Tipo',_isXtream(draft)?'Xtream Codes':'M3U',()=>update((){draft['type']=_isXtream(draft)?'m3u':'xc';if(_isXtream(draft))draft['excludeVod']='true';error='';}),icon:Icons.swap_horiz),
           field('url',_isXtream(draft)?'URL servidor':'URL M3U',configured('url'),()=>unawaited(edit('url',_isXtream(draft)?'URL del servidor Xtream':'URL M3U',url:true))),
@@ -4041,7 +4069,7 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
             final value=await _askListField('Conexiones (vacío = automático)',draft['connectionLimit']??'',isUrl:false);
             busy=false;if(!ctx.mounted)return;
             if(value!=null)update((){final n=int.tryParse(value.trim());if(value.trim().isEmpty){draft.remove('connectionLimit');error='';}else if(n!=null&&n>0){draft['connectionLimit']='$n';error='';}else{error='Introduce un número positivo o deja vacío.';}});
-            node('connectionLimit').requestFocus();
+            restoreField('connectionLimit');
           },icon:Icons.dns),
           field('active','Estado',draft['active']=='true'?'Activa':'Inactiva',()=>update(()=>draft['active']=draft['active']=='true'?'false':'true'),icon:Icons.power_settings_new),
           field('interval','Intervalo de actualización',draft['refreshHours']==null?'Predeterminado · ${_refreshLabel(_refreshHours(prefs,false))}':_refreshLabel(_listInterval(prefs,draft)),()=>update((){
@@ -4052,8 +4080,8 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
           }),icon:Icons.timer),
           if(!_isXtream(draft))field('excludeVod','Excluir VOD',_excludeVod(draft)?'Sí':'No',()=>update(()=>draft['excludeVod']=_excludeVod(draft)?'false':'true'),icon:Icons.video_library),
           if(!fresh)...[
-            field('names','Editar nombres de canales','Prefijos y sufijos',()async{if(busy)return;busy=true;await _editNames(original['id']!,null,list:original);busy=false;if(ctx.mounted)node('names').requestFocus();},icon:Icons.edit),
-            field('account','Información de la lista','Caducidad y conexiones',()async{if(busy)return;busy=true;await _showListAccount(original);busy=false;if(ctx.mounted)node('account').requestFocus();},icon:Icons.info_outline),
+            field('names','Editar nombres de canales','Prefijos y sufijos',()async{if(busy)return;busy=true;await _editNames(original['id']!,null,list:original);busy=false;if(ctx.mounted)restoreField('names');},icon:Icons.edit),
+            field('account','Información de la lista','Caducidad y conexiones',()async{if(busy)return;busy=true;await _showListAccount(original);busy=false;if(ctx.mounted)restoreField('account');},icon:Icons.info_outline),
             field('groups','Gestionar grupos','${_hiddenGroups(draft).length} ocultos',()async{
               if(busy)return;busy=true;
               try{
@@ -4073,33 +4101,32 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
               final hidden=await _manageHiddenChannels(draft);
               busy=false;if(!ctx.mounted)return;
               if(hidden!=null){final encoded=jsonEncode(hidden.toList()); original['hiddenChannels']=encoded; lists[index]=Map<String,String>.of(original); await _saveLists(prefs,lists); if(ctx.mounted)update(()=>draft['hiddenChannels']=encoded);}
-              if(ctx.mounted)node('hiddenChannels').requestFocus();
+              if(ctx.mounted)restoreField('hiddenChannels');
             },icon:Icons.visibility_off),
             if(original['active']=='true')field('refresh','Actualizar lista','Ahora',()async{
-              if(busy)return;busy=true;await _refreshListNow(original);busy=false;if(ctx.mounted)node('refresh').requestFocus();
+              if(busy)return;busy=true;await _refreshListNow(original);busy=false;if(ctx.mounted)restoreField('refresh');
             },icon:Icons.refresh),
             field('delete','Eliminar lista','',()async{
               final yes=await showDialog<bool>(context:ctx,builder:(confirm)=>AlertDialog(title:Text('Eliminar lista IPTV'),content:Text('¿Eliminar ${original['name']??'esta lista'}?'),actions:[
                 TextButton(autofocus:true,style:_iptvDialogButtonStyle,onPressed:()=>Navigator.pop(confirm,true),child:Text('OK')),
               ]));
               if(ctx.mounted&&yes==true)Navigator.pop(ctx,'delete');
-              else if(ctx.mounted)node('delete').requestFocus();
+              else if(ctx.mounted)restoreField('delete');
             },icon:Icons.delete_outline),
           ],
         ]))),
         if(error.isNotEmpty) Padding(padding:const EdgeInsets.only(top:5),child:Text(error,style:TextStyle(color:_iptvColors.focus,fontSize:12))),
         SizedBox(height:8),
         Row(mainAxisAlignment:MainAxisAlignment.end,children:[
-          TextButton(focusNode:footerCancel,style:_iptvDialogButtonStyle,onPressed:()=>Navigator.pop(ctx),child:Text('Cancelar')),
-          SizedBox(width:8),
-          TextButton(focusNode:footerSave,style:_iptvDialogButtonStyle,onPressed:(){final problem=validate();if(problem!=null){update(()=>error=problem);return;}Navigator.pop(ctx,'save');},child:Text(fresh?'Guardar lista':'Guardar cambios')),
+          footer('footerCancel','Cancelar',()=>Navigator.pop(ctx)),
+          const SizedBox(width:8),
+          footer('footerSave',fresh?'Guardar lista':'Guardar cambios',save),
         ]),
-      ]))));
+      ])))));
     });});
     _listEditorRoute=previousEditor;
-    _listEditorNavigation=previousNavigation;
     _listEditorBackKey=null;
-    unawaited(Future<void>.delayed(const Duration(milliseconds:350),(){for(final n in nodes.values)n.dispose();}));
+    repaint=null;
     if(!mounted||result==null)return;
     if(result=='delete'){lists.removeAt(index);await _saveLists(prefs,lists);return;}
     if(result!='save')return;
