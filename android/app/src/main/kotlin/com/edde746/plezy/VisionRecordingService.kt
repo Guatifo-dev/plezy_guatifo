@@ -78,10 +78,15 @@ internal object VisionRecordingStore {
     }
     fun directory(c: Context) = File(prefs(c).getString("directory", File(c.filesDir, "Recordings").absolutePath)!!)
     fun total(c: Context) = prefs(c).getInt("total", 2)
-    fun providerLimit(c: Context) = prefs(c).getInt("provider", 1)
+    fun providerLimit(c: Context, job: JSONObject): Int {
+        val limits = try { JSONObject(prefs(c).getString("providerLimits", "{}") ?: "{}") } catch (_: Exception) { JSONObject() }
+        return limits.optInt(provider(job), prefs(c).getInt("provider", 1)).coerceAtLeast(1)
+    }
     fun provider(job: JSONObject) = Uri.parse(job.optString("url")).host?.lowercase() ?: ""
-    @Synchronized fun limits(c: Context, total: Int, provider: Int) {
-        check(prefs(c).edit().putInt("total",total.coerceIn(1,4)).putInt("provider",provider.coerceIn(1,4)).commit())
+    @Synchronized fun limits(c: Context, total: Int, provider: Int, providerLimits: String? = null) {
+        val edit = prefs(c).edit().putInt("total",total.coerceIn(1,4)).putInt("provider",provider.coerceIn(1,4))
+        if (providerLimits != null) edit.putString("providerLimits", providerLimits)
+        check(edit.commit())
         arm(c)
     }
     @Synchronized fun schedule(c: Context, key: String, job: JSONObject) {
@@ -101,7 +106,7 @@ internal object VisionRecordingStore {
         }
         for (at in (listOf(from) + overlaps.map { maxOf(from,it.optLong("start")) }).distinct()) {
             val concurrent = overlaps.filter { it.optLong("start") <= at && it.optLong("stop") > at }
-            require(concurrent.size < total(c) && concurrent.count { provider(it) == provider(job) } < providerLimit(c)) { "Conflicto de grabaciones" }
+            require(concurrent.size < total(c) && concurrent.filter { provider(it) == provider(job) }.map { it.optString("url") }.filter { it != job.optString("url") }.distinct().size < providerLimit(c, job)) { "Conflicto de grabaciones" }
         }
         all.put(key,job)
         write(c,all)
@@ -254,7 +259,7 @@ internal object VisionRecordingChannel {
                     }
                     "cancel" -> {VisionRecordingStore.cancel(c,call.argument<String>("key")!!);result.success(VisionRecordingStore.read(c).toString())}
                     "delete" -> {VisionRecordingStore.delete(c,call.argument<String>("key")!!);result.success(VisionRecordingStore.read(c).toString())}
-                    "limits" -> {VisionRecordingStore.limits(c,call.argument<Int>("total") ?: 2,call.argument<Int>("provider") ?: 1);result.success(null)}
+                    "limits" -> {VisionRecordingStore.limits(c,call.argument<Int>("total") ?: 2,call.argument<Int>("provider") ?: 1,call.argument<String>("providerLimits"));result.success(null)}
                     "exact" -> {VisionRecordingStore.arm(c);result.success(VisionRecordingStore.exact(c))}
                     "alarmSettings" -> {
                         if(Build.VERSION.SDK_INT>=31&&!VisionRecordingStore.exact(c)) context.startActivity(Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM, Uri.parse("package:"+c.packageName)))
@@ -325,7 +330,7 @@ class VisionRecordingService : Service() {
                     if(state!="scheduled")continue
                     if(now>=job.optLong("stop")){VisionRecordingStore.patch(this@VisionRecordingService,key){it.put("state","missed")};continue}
                     if(now<job.optLong("start"))continue
-                    if(active.size>=VisionRecordingStore.total(this@VisionRecordingService)||active.values.count{VisionRecordingStore.provider(it.job)==VisionRecordingStore.provider(job)}>=VisionRecordingStore.providerLimit(this@VisionRecordingService))continue
+                    if(active.size>=VisionRecordingStore.total(this@VisionRecordingService)||active.values.filter{VisionRecordingStore.provider(it.job)==VisionRecordingStore.provider(job)}.map{it.job.optString("url")}.filter{it!=job.optString("url")}.distinct().size>=VisionRecordingStore.providerLimit(this@VisionRecordingService, job))continue
                     val disk=VisionRecordingStore.directory(this@VisionRecordingService).let{if(it.exists())it else filesDir}
                     if(job.optString("storage")!="smb"&&disk.usableSpace<=VisionRecordingStore.RESERVE){VisionRecordingStore.patch(this@VisionRecordingService,key){it.put("state","failed");it.put("reason","Espacio insuficiente (reserva 500 MB)")};VisionRecordingStore.event(this@VisionRecordingService,"Low storage before capture");continue}
                     val capture=Capture(job)
