@@ -52,8 +52,24 @@ jobs:
           asset_id=$(jq -er '[.[] | select(.name == "app-release.apk" or .name == "PlezyVision.apk")] | if length == 1 then .[0].id else error("Expected exactly one APK") end' <<< "$assets")
           gh api --method PATCH "repos/$GITHUB_REPOSITORY/releases/assets/$asset_id" -f name=PlezyVision-2.0.0.apk -f label=PlezyVision-2.0.0.apk --jq '.name'
 
+  edit-v210-notes:
+    if: ${{ github.ref == 'refs/heads/main' && contains(github.event.head_commit.message, '[edit-v2.1.0-notes]') }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout release documentation
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Update published release title and notes only
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          awk '/^## 2\.1\.0 / {emit=1} /^## 2\.0\.0 / {emit=0} emit' CHANGELOG.md > /tmp/plezyvision-release.md
+          grep -q 'Failover inteligente' /tmp/plezyvision-release.md
+          gh release edit v2.1.0 --repo "$GITHUB_REPOSITORY" --title "Plezy Vision 2.1.0 — Failover automático, Grabaciones, Timeshift y Chase Play" --notes-file /tmp/plezyvision-release.md
   build-android:
-    if: ${{ github.event_name != 'push' || !contains(github.event.head_commit.message, '[rename-v2.0.0-apk]') }}
+    if: ${{ github.event_name != 'push' || (!contains(github.event.head_commit.message, '[rename-v2.0.0-apk]') && !contains(github.event.head_commit.message, '[edit-v2.1.0-notes]')) }}
     name: Build Android ARM32 APK
     runs-on: ubuntu-latest
     steps:
