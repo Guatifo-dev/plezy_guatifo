@@ -36,7 +36,14 @@ jobs:
           cp "$GITHUB_WORKSPACE/remote_client/lib/main.dart" lib/main.dart
           flutter pub add http crypto shared_preferences flutter_secure_storage mobile_scanner
           test -n "$PLEZY_KEYSTORE_BASE64" && test -n "$PLEZY_KEYSTORE_PASSWORD"
+          umask 077
           printf '%s' "$PLEZY_KEYSTORE_BASE64" | base64 --decode > android/app/remote-release.jks
+          cat > android/key.properties <<EOF
+          storePassword=$PLEZY_KEYSTORE_PASSWORD
+          keyPassword=$PLEZY_KEYSTORE_PASSWORD
+          keyAlias=plezy-guatifo
+          storeFile=remote-release.jks
+          EOF
           python - <<'PY'
           from pathlib import Path
           p=Path('android/app/src/main/AndroidManifest.xml')
@@ -47,7 +54,8 @@ jobs:
           p=Path('android/app/build.gradle.kts')
           s=p.read_text()
           assert 'signingConfig = signingConfigs.getByName("debug")' in s
-          s=s.replace('    buildTypes {','    signingConfigs {\n        create("remoteRelease") {\n            storeFile = file("remote-release.jks")\n            storePassword = System.getenv("PLEZY_KEYSTORE_PASSWORD")\n            keyAlias = "plezy-guatifo"\n            keyPassword = System.getenv("PLEZY_KEYSTORE_PASSWORD")\n        }\n    }\n    buildTypes {',1)
+          s='import java.util.Properties\n'+s
+          s=s.replace('    buildTypes {','    signingConfigs {\n        create("remoteRelease") {\n            val props = Properties().apply { rootProject.file("key.properties").inputStream().use { load(it) } }\n            storeFile = file(props.getProperty("storeFile"))\n            storePassword = props.getProperty("storePassword")\n            keyAlias = props.getProperty("keyAlias")\n            keyPassword = props.getProperty("keyPassword")\n        }\n    }\n    buildTypes {',1)
           s=s.replace('signingConfig = signingConfigs.getByName("debug")','signingConfig = signingConfigs.getByName("remoteRelease")')
           p.write_text(s)
           p=next(Path('android/app/src/main/kotlin').rglob('MainActivity.kt'))
