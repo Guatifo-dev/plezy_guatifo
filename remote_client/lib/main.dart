@@ -172,7 +172,11 @@ class RemotePlayerPage extends StatefulWidget {
 class _RemotePlayerPageState extends State<RemotePlayerPage> with WidgetsBindingObserver {
  late int index=widget.initial;
  Map<String,dynamic>? stream;
- Timer? timer,watchdog;
+ Timer? timer,watchdog,sourceDeadline,noticeTimer;
+ final attempted=<String>{};
+ String sourceNotice="";
+ bool sourceChanging=false;
+ List<Map<String,dynamic>> sources=[];
  bool busy=false,closed=false,renewing=false,full=false,controlsVisible=true;
  bool? manualFull;
  Timer? rotationTimer;
@@ -182,10 +186,13 @@ class _RemotePlayerPageState extends State<RemotePlayerPage> with WidgetsBinding
  @override void initState(){
   super.initState();WidgetsBinding.instance.addObserver(this);
   playerUi.setMethodCallHandler((call)async{
-   if(call.method=='controls'&&mounted&&!closed){
-    final args=call.arguments;
-    if(args is Map&&args['lease']==stream?['lease'])setState(()=>controlsVisible=args['visible']==true);
-   }
+   if(!mounted||closed)return;
+   final args=call.arguments;
+   if(args is! Map||args['lease']!=stream?['lease'])return;
+   if(call.method=='controls')setState(()=>controlsVisible=args['visible']==true);
+   if(call.method=='ready'){sourceDeadline?.cancel();}
+   if(call.method=='buffering')armSourceDeadline();
+   if(call.method=='failed')unawaited(nextSource());
   });
   unawaited(windowMode('sensor'));
   open(index);
@@ -216,7 +223,21 @@ class _RemotePlayerPageState extends State<RemotePlayerPage> with WidgetsBinding
   if(old==null)return;
   try{await widget.client.call('/v1/playback/release',data:{'lease':old['lease']}).timeout(const Duration(seconds:3));}catch(_){}
  }
- void clearTimers(){timer?.cancel();watchdog?.cancel();}
+ void clearTimers(){timer?.cancel();watchdog?.cancel();sourceDeadline?.cancel();noticeTimer?.cancel();}
+ void armSourceDeadline(){
+  sourceDeadline?.cancel();final value=stream;if(value==null||value["failover"]!=true)return;
+  sourceDeadline=Timer(Duration(seconds:(value["timeout"] as num? ?? 10).toInt()),()=>unawaited(nextSource()));
+ }
+ Future<void> nextSource()async{
+  final value=stream;if(value==null||closed||busy||sourceChanging)return;
+  if(value["failover"]!=true){await stop("No se pudo reproducir el canal");return;}
+  attempted.add(value["source"].toString());
+  await open(index,continuing:true);
+ }
+ Future<void> chooseSource()async{
+  final selected=await showDialog<String>(context:context,builder:(ctx)=>SimpleDialog(title:const Text("Fuente de reproducción"),children:[for(final s in sources)SimpleDialogOption(onPressed:()=>Navigator.pop(ctx,s["id"].toString()),child:Text(s["label"]?.toString()??"Fuente"))]));
+  if(selected!=null&&mounted)await open(index,requested:selected);
+ }
  void armWatchdog(){watchdog?.cancel();watchdog=Timer(const Duration(seconds:15),()=>stop('Se perdió la autorización de reproducción'));}
  Future<void> stop(String why)async{
   generation++;clearTimers();final old=stream;stream=null;
@@ -224,20 +245,28 @@ class _RemotePlayerPageState extends State<RemotePlayerPage> with WidgetsBinding
   await WidgetsBinding.instance.endOfFrame;
   await release(old);
  }
- Future<void> open(int next)async{
+ Future<void> open(int next,{bool continuing=false,String? requested})async{
   if(busy||closed||next<0||next>=widget.channels.length)return;
   final epoch=++generation;clearTimers();final old=stream;
-  setState((){stream=null;busy=true;message='';index=next;controlsVisible=true;});
+  if(!continuing){attempted.clear();sources=[];}
+  sourceChanging=true;
+  setState((){stream=null;busy=true;message='';sourceNotice='';index=next;controlsVisible=true;});
   await WidgetsBinding.instance.endOfFrame;
   await release(old);
   if(!mounted||closed||epoch!=generation)return;
   try{
-   final value=await widget.client.call('/v1/playback',data:{'channel':widget.channels[next]['id']});
+   final value=await widget.client.call('/v1/playback',data:{'channel':widget.channels[next]['id'],'skip':attempted.toList(),if(requested!=null)'source':requested});
    if(!mounted||closed||epoch!=generation){await release(value);return;}
-   setState(()=>stream=value);armWatchdog();
+   setState((){
+    stream=value;
+    sources=(value['sources'] as List? ?? []).whereType<Map>().map((e)=>Map<String,dynamic>.from(e)).toList();
+    if(continuing&&value['notice']==true)sourceNotice='Fuente: '+(value['sourceLabel']?.toString()??'');
+   });
+   if(sourceNotice.isNotEmpty)noticeTimer=Timer(const Duration(seconds:4),(){if(mounted)setState(()=>sourceNotice='');});
+   armWatchdog();armSourceDeadline();
    timer=Timer.periodic(const Duration(seconds:5),(_)=>renew());
   }catch(e){if(mounted&&epoch==generation)setState(()=>message=e.toString().replaceFirst('Exception: ',''));}
-  finally{if(mounted&&epoch==generation)setState(()=>busy=false);}
+  finally{if(mounted&&epoch==generation){sourceChanging=false;setState(()=>busy=false);}}
  }
  Future<void> renew()async{
   final current=stream;if(current==null||renewing)return;renewing=true;
@@ -273,6 +302,7 @@ class _RemotePlayerPageState extends State<RemotePlayerPage> with WidgetsBinding
    if(data==null&&!busy)IconButton(onPressed:()=>open(index),icon:const Icon(Icons.refresh),tooltip:'Reintentar'),
    Flexible(child:Text(c['name']?.toString()??'',maxLines:1,overflow:TextOverflow.ellipsis)),
    IconButton(onPressed:busy||index+1>=widget.channels.length?null:()=>open(index+1),icon:const Icon(Icons.skip_next),tooltip:'Canal siguiente'),
+   if(sources.length>1)IconButton(onPressed:busy?null:chooseSource,icon:const Icon(Icons.swap_horiz),tooltip:'Cambiar fuente'),
    IconButton(onPressed:toggleFull,icon:Icon(full?Icons.fullscreen_exit:Icons.fullscreen),tooltip:'Pantalla completa'),
   ]);
   final safe=MediaQuery.of(context).viewPadding;
@@ -285,6 +315,7 @@ class _RemotePlayerPageState extends State<RemotePlayerPage> with WidgetsBinding
      Positioned(key:const ValueKey('video-surface'),left:0,right:0,top:videoTop,height:videoHeight,child:video),
      if(!full)Positioned(top:safe.top,left:0,right:0,height:56,child:Row(children:[IconButton(onPressed:()=>Navigator.pop(context),icon:const Icon(Icons.arrow_back)),Expanded(child:Text(c['name']?.toString()??'TV en vivo',maxLines:1,overflow:TextOverflow.ellipsis))])),
      if(!full)Positioned(top:videoTop+videoHeight,left:0,right:0,child:Column(children:[controls,Padding(padding:const EdgeInsets.all(12),child:Text('${c['source']} · ${c['group']}'))])),
+     if(sourceNotice.isNotEmpty)Positioned(left:12,right:12,bottom:24,child:IgnorePointer(child:Center(child:Material(color:Colors.black87,child:Padding(padding:const EdgeInsets.all(8),child:Text(sourceNotice)))))),
      if(full&&(controlsVisible||data==null))Positioned(top:safe.top+4,left:safe.left+8,right:safe.right+8,child:Material(color:Colors.black54,borderRadius:BorderRadius.circular(12),child:Row(children:[
       IconButton(onPressed:(){toggleFull();},icon:const Icon(Icons.arrow_back),tooltip:'Salir de pantalla completa'),
       Expanded(child:controls),

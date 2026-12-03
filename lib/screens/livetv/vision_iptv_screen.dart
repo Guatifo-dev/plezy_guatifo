@@ -3064,10 +3064,22 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
         final order=widget.favoriteOrder();
         final ranks={for(var i=0;i<order.length;i++)order[i]:i+1};
         final visible=widget.channels.where((c)=>!widget.isIndividuallyHidden(c)&&(!widget.isHidden(c)||ranks.containsKey(c.favoriteId)));
+        final byId={for(final c in widget.channels)c.favoriteId:c};
+        final associations={for(final g in _sourceAssociations)for(final id in g)id:g};
+        Map<String,dynamic> remoteSource(_Channel c){
+          final license=c.drmLicense?.trim()??'';
+          final uri=Uri.tryParse(license);
+          final licensedUrl=uri!=null&&['http','https'].contains(uri.scheme)&&uri.host.isNotEmpty?license:'';
+          return {'id':_remoteChannelId(c),'url':c.url,'manifest':c.manifestType??'','drm':c.drmType??'','protected':(c.drmType??'').isNotEmpty||license.isNotEmpty,'licenseUrl':licensedUrl,'sourceId':c.source,'label':'${c.sourceName} / ${c.group}'};
+        }
+        List<Map<String,dynamic>> remoteSources(_Channel c){
+          final ids=associations[c.favoriteId]??[c.favoriteId];
+          return [for(final id in ids)if(byId.containsKey(id))remoteSource(byId[id]!)];
+        }
         final dir=await getApplicationSupportDirectory();
         final file=File('${dir.path}/vision_remote_channels.json');
         final temp=File('${file.path}.tmp');
-        await temp.writeAsString(jsonEncode([for(final c in visible){'id':_remoteChannelId(c),'name':_name(c),'group':c.group,'source':c.sourceName,'sourceId':c.source,'logo':_logo(c),'favorite':ranks.containsKey(c.favoriteId),'favoriteRank':ranks[c.favoriteId],'recordable':_visionRecorder.supported(c),'epgKey':widget.epgId(c),'recordUrl':c.url,'favoriteId':c.favoriteId,'playManifest':c.manifestType??'','playDrm':(c.drmType??'').isNotEmpty||(c.drmLicense??'').isNotEmpty}]),flush:true);
+        await temp.writeAsString(jsonEncode([for(final c in visible){'id':_remoteChannelId(c),'name':_name(c),'group':c.group,'source':c.sourceName,'sourceId':c.source,'logo':_logo(c),'favorite':ranks.containsKey(c.favoriteId),'favoriteRank':ranks[c.favoriteId],'recordable':_visionRecorder.supported(c),'epgKey':widget.epgId(c),'recordUrl':c.url,'favoriteId':c.favoriteId,'playManifest':c.manifestType??'','playDrm':(c.drmType??'').isNotEmpty||(c.drmLicense??'').isNotEmpty,'playSources':remoteSources(c),'playPrimary':remoteSource(c),'failover':_failoverEnabled,'failoverSeconds':_failoverSeconds,'failoverNotice':_failoverNotice}]),flush:true);
         await temp.rename(file.path);
         await const MethodChannel('com.plezy/vision_remote_probe').invokeMethod<bool>('start',{'secret':_remoteSecret,'catalog':file.path});
       }else{

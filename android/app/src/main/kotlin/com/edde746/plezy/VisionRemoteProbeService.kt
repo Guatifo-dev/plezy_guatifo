@@ -62,7 +62,7 @@ class VisionRemoteProbeService : Service() {
         }
         return cachedCatalog!!
     }
-    private fun publicChannel(c: JSONObject): JSONObject = JSONObject(c.toString()).apply { remove("epgKey"); remove("recordUrl"); remove("favoriteId"); remove("playManifest"); remove("playDrm") }
+    private fun publicChannel(c: JSONObject): JSONObject = JSONObject(c.toString()).apply { remove("epgKey"); remove("recordUrl"); remove("favoriteId"); remove("playManifest"); remove("playDrm"); remove("playSources"); remove("playPrimary"); remove("failover"); remove("failoverSeconds"); remove("failoverNotice") }
     private fun queryParam(target: String, key: String): String =
         target.substringAfter('?', "").split('&').firstOrNull { it.substringBefore('=') == key }
             ?.substringAfter('=', "")?.let { URLDecoder.decode(it, "UTF-8") } ?: ""
@@ -293,24 +293,43 @@ class VisionRemoteProbeService : Service() {
         val id=data.optString("channel")
         val all=catalog()
         val c=(0 until all.length()).asSequence().map{all.getJSONObject(it)}.firstOrNull{it.optString("id")==id}?:fail(404,"Canal no encontrado")
-        if(!c.has("playDrm"))fail(409,"Reinicia la prueba nativa en el Fire TV para actualizar el catálogo")
-        if(c.optBoolean("playDrm"))fail(400,"DRM no disponible en esta primera versión")
-        val url=c.optString("recordUrl")
-        val uri=android.net.Uri.parse(url)
-        if(uri.scheme !in listOf("http","https")||uri.host.isNullOrEmpty())fail(400,"Canal no compatible")
-        val source=c.optString("sourceId")
-        if(!playbackAllowed(url,source))fail(409,"No hay conexiones libres para el móvil")
+        if(!c.has("playPrimary"))fail(409,"Reinicia la prueba nativa en el Fire TV para actualizar el catálogo")
+        val sources=c.optJSONArray("playSources")?:JSONArray()
+        val primary=c.getJSONObject("playPrimary")
+        val auto=c.optBoolean("failover",true)
+        val requested=data.optString("source")
+        val skipped=data.optJSONArray("skip")?:JSONArray()
+        val skip=(0 until skipped.length()).map{skipped.optString(it)}.toSet()
+        val available=(0 until sources.length()).map{sources.getJSONObject(it)}.ifEmpty{listOf(primary)}
+        val candidates=if(requested.isNotEmpty())available.filter{it.optString("id")==requested}
+            else if(auto)available else listOf(primary)
+        fun drmSupported(item:JSONObject):Boolean {
+            if(!item.optBoolean("protected"))return true
+            val drm=item.optString("drm").lowercase(Locale.ROOT)
+            val license=android.net.Uri.parse(item.optString("licenseUrl"))
+            return drm in listOf("clearkey","org.w3.clearkey","widevine","com.widevine.alpha")&&license.scheme in listOf("http","https")&&!license.host.isNullOrEmpty()
+        }
+        val compatible=candidates.filter{it.optString("id") !in skip&&drmSupported(it)}
+        val chosen=compatible.firstOrNull{
+            val uri=android.net.Uri.parse(it.optString("url"))
+            uri.scheme in listOf("http","https")&&!uri.host.isNullOrEmpty()&&playbackAllowed(it.optString("url"),it.optString("sourceId"))
+        }?:fail(409,if(compatible.isEmpty())"No quedan fuentes compatibles o con licencia de servidor disponible" else "No hay conexiones libres para el móvil")
+        val url=chosen.getString("url")
+        val source=chosen.optString("sourceId")
         val lease=UUID.randomUUID().toString()
         val key=MessageDigest.getInstance("SHA-256").digest(("vision-playback-v1:"+secret).toByteArray(Charsets.UTF_8))
         val cipher=javax.crypto.Cipher.getInstance("AES/GCM/NoPadding")
         val iv=ByteArray(12).also{java.security.SecureRandom().nextBytes(it)}
         cipher.init(javax.crypto.Cipher.ENCRYPT_MODE,javax.crypto.spec.SecretKeySpec(key,"AES"),javax.crypto.spec.GCMParameterSpec(128,iv))
         cipher.updateAAD(lease.toByteArray(Charsets.UTF_8))
-        val payload=JSONObject().put("url",url).put("manifest",c.optString("playManifest")).toString()
+        val payload=JSONObject().put("url",url).put("manifest",chosen.optString("manifest")).put("drm",chosen.optString("drm")).put("licenseUrl",chosen.optString("licenseUrl")).toString()
         val encrypted=cipher.doFinal(payload.toByteArray(Charsets.UTF_8))
         playbackLease=PlaybackLease(lease,url,source,now+20000)
         JSONObject().put("lease",lease).put("iv",android.util.Base64.encodeToString(iv,android.util.Base64.NO_WRAP))
             .put("encrypted",android.util.Base64.encodeToString(encrypted,android.util.Base64.NO_WRAP))
+            .put("source",chosen.optString("id")).put("sourceLabel",chosen.optString("label")).put("failover",auto)
+            .put("timeout",c.optInt("failoverSeconds",10).coerceIn(3,15)).put("notice",c.optBoolean("failoverNotice",true))
+            .put("sources",JSONArray(available.map{JSONObject().put("id",it.optString("id")).put("label",it.optString("label"))}))
     }
 
     private val nonces = mutableMapOf<String, Long>()

@@ -8,6 +8,7 @@ import android.widget.TextView
 import android.view.Gravity
 import android.graphics.Color
 import androidx.media3.common.MediaItem
+import androidx.media3.common.C
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.Player
 import androidx.media3.common.PlaybackException
@@ -37,12 +38,14 @@ private class RemotePlayer(context:Context,args:Map<*,*>,ui:MethodChannel):Platf
         setTextColor(Color.WHITE);gravity=Gravity.CENTER;setBackgroundColor(Color.BLACK);visibility=View.GONE
     }
     private var player:ExoPlayer?=null
+    private val lease=args["lease"] as? String ?: ""
+    private var disposed=false
+    private fun report(event:String){if(!disposed)ui.invokeMethod(event,mapOf("lease" to lease))}
     init {
         root.addView(view,FrameLayout.LayoutParams(-1,-1))
         root.addView(error,FrameLayout.LayoutParams(-1,-1))
         try {
             val secret=args["secret"] as String
-            val lease=args["lease"] as String
             val key=MessageDigest.getInstance("SHA-256").digest(("vision-playback-v1:"+secret).toByteArray(Charsets.UTF_8))
             val cipher=Cipher.getInstance("AES/GCM/NoPadding")
             cipher.init(Cipher.DECRYPT_MODE,SecretKeySpec(key,"AES"),GCMParameterSpec(128,Base64.decode(args["iv"] as String,Base64.DEFAULT)))
@@ -56,6 +59,17 @@ private class RemotePlayer(context:Context,args:Map<*,*>,ui:MethodChannel):Platf
                 "hls","m3u8"->item.setMimeType(MimeTypes.APPLICATION_M3U8)
                 "dash","mpd"->item.setMimeType(MimeTypes.APPLICATION_MPD)
             }
+            val drm=data.optString("drm").lowercase(java.util.Locale.ROOT)
+            val license=data.optString("licenseUrl")
+            if(drm.isNotEmpty()){
+                val uuid=when(drm){
+                    "clearkey","org.w3.clearkey"->C.CLEARKEY_UUID
+                    "widevine","com.widevine.alpha"->C.WIDEVINE_UUID
+                    else->throw IllegalArgumentException("Unsupported DRM")
+                }
+                require(license.isNotEmpty())
+                item.setDrmConfiguration(MediaItem.DrmConfiguration.Builder(uuid).setLicenseUri(license).build())
+            }
             val exo=ExoPlayer.Builder(context).build()
             player=exo
             view.player=exo
@@ -66,7 +80,15 @@ private class RemotePlayer(context:Context,args:Map<*,*>,ui:MethodChannel):Platf
             })
             view.showController()
             exo.addListener(object:Player.Listener{
+                override fun onPlaybackStateChanged(state:Int){
+                    when(state){
+                        Player.STATE_BUFFERING->report("buffering")
+                        Player.STATE_READY->report("ready")
+                        Player.STATE_ENDED->report("failed")
+                    }
+                }
                 override fun onPlayerError(e:PlaybackException){
+                    report("failed")
                     exo.stop()
                     error.text="No se pudo reproducir el canal ("+e.errorCodeName+"). Vuelve atrás o cambia de canal."
                     error.visibility=View.VISIBLE
@@ -77,10 +99,11 @@ private class RemotePlayer(context:Context,args:Map<*,*>,ui:MethodChannel):Platf
             exo.playWhenReady=true
         } catch(e:Exception) {
             player?.release();player=null
+            report("failed")
             error.text="No se pudo iniciar el reproductor"
             error.visibility=View.VISIBLE
         }
     }
     override fun getView():View=root
-    override fun dispose(){view.player=null;player?.release();player=null;root.keepScreenOn=false}
+    override fun dispose(){disposed=true;view.player=null;player?.release();player=null;root.keepScreenOn=false}
 }
