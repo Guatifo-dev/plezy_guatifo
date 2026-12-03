@@ -4,8 +4,11 @@ import 'package:crypto/crypto.dart';
 import 'package:flutter/material.dart';
 import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+import 'package:mobile_scanner/mobile_scanner.dart';
 
-void main()=>runApp(const RemoteApp());
+Future<void> main() async {WidgetsFlutterBinding.ensureInitialized();await SystemChrome.setPreferredOrientations([DeviceOrientation.portraitUp]);runApp(const RemoteApp());}
 class RemoteApp extends StatelessWidget{
  const RemoteApp({super.key});
  @override Widget build(BuildContext context)=>MaterialApp(title:'PlezyVision Remote',debugShowCheckedModeBanner:false,theme:ThemeData.dark(useMaterial3:true).copyWith(colorScheme:ColorScheme.fromSeed(seedColor:Colors.deepOrange,brightness:Brightness.dark)),home:const RemoteHome());
@@ -38,11 +41,20 @@ class _RemoteHomeState extends State<RemoteHome>{
  RemoteApi? api;
  bool busy=false,hide=true,favorites=false;
  int tab=0;
- String message='';String? group;
+ String message='';String? group,source;
+ final storage=const FlutterSecureStorage();
+ final programmeSearch=TextEditingController();
+ List<Map<String,dynamic>> programmes=[];
+ String groupKey(Map<String,dynamic> c)=>jsonEncode([c['sourceId']??c['source'],c['group']]);
+ String sourceKey(Map<String,dynamic> c)=>(c['sourceId']??c['source']).toString();
+ String norm(String v)=>v.toLowerCase().replaceAll(RegExp('[áàäâ]'),'a').replaceAll(RegExp('[éèëê]'),'e').replaceAll(RegExp('[íìïî]'),'i').replaceAll(RegExp('[óòöô]'),'o').replaceAll(RegExp('[úùüû]'),'u');
  List<Map<String,dynamic>> channels=[],recordings=[];
  List<Map<String,dynamic>> rows(dynamic value)=>(value as List? ?? []).map((e)=>Map<String,dynamic>.from(e as Map)).toList();
- @override void initState(){super.initState();SharedPreferences.getInstance().then((p){if(!mounted)return;host.text=p.getString('host')??'';});}
- @override void dispose(){host.dispose();secret.dispose();search.dispose();super.dispose();}
+ @override void initState(){super.initState();restore();}
+ Future<void> restore()async{try{final p=await SharedPreferences.getInstance();final key=await storage.read(key:'remote_secret');if(!mounted)return;host.text=p.getString('host')??'';secret.text=key??'';if(host.text.isNotEmpty&&secret.text.isNotEmpty)await connect();}catch(e){if(mounted)setState(()=>message=error(e));}}
+ Future<void> unlink()async{await storage.delete(key:'remote_secret');final p=await SharedPreferences.getInstance();await p.remove('host');if(mounted)setState((){api=null;channels=[];recordings=[];secret.clear();host.clear();message='';});}
+ Future<void> scan()async{final raw=await Navigator.push<String>(context,MaterialPageRoute(builder:(_)=>const ScanPage()));if(raw==null||!mounted)return;try{final data=jsonDecode(raw) as Map;host.text=data['host'] as String;secret.text=data['secret'] as String;await connect();}catch(_){if(mounted)setState(()=>message='QR de emparejamiento no válido');}}
+ @override void dispose(){host.dispose();secret.dispose();search.dispose();programmeSearch.dispose();super.dispose();}
  String error(Object e)=>e.toString().replaceFirst('Exception: ','');
  Future<void> connect()async{
   final ip=host.text.trim(),key=secret.text.trim().toLowerCase();
@@ -58,8 +70,8 @@ class _RemoteHomeState extends State<RemoteHome>{
     final page=rows(response['items']);result.addAll(page);
     if(page.isEmpty||result.length>=(response['total'] as num))break;
    }
-   final prefs=await SharedPreferences.getInstance();await prefs.setString('host',ip);
-   if(mounted)setState((){api=client;channels=result;tab=0;group=null;favorites=false;});
+   final prefs=await SharedPreferences.getInstance();await prefs.setString('host',ip);await storage.write(key:'remote_secret',value:key);
+   if(mounted)setState((){api=client;channels=result;tab=0;group=null;source=null;favorites=false;});
   }catch(e){if(mounted)setState(()=>message=error(e));}
   finally{if(mounted)setState(()=>busy=false);}
  }
@@ -74,27 +86,47 @@ class _RemoteHomeState extends State<RemoteHome>{
   final client=api;if(client==null)return;
   await Navigator.push(context,MaterialPageRoute(builder:(_)=>GuidePage(client:client,channel:channel)));
  }
+ Future<void> findProgrammes()async{
+  final client=api,q=programmeSearch.text.trim();if(client==null||q.length<2)return;
+  setState((){busy=true;message='';programmes=[];});
+  try{final r=await client.call('/v1/search',query:{'q':q});if(mounted)setState(()=>programmes=rows(r['items']));}
+  catch(e){if(mounted)setState(()=>message=error(e));}finally{if(mounted)setState(()=>busy=false);}
+ }
+ Future<void> recordResult(Map<String,dynamic> p)async{
+  final client=api;if(client==null)return;
+  final ok=await showDialog<bool>(context:context,builder:(ctx)=>AlertDialog(title:const Text('Programar grabación'),content:Text('${p['title']}\n${time(p['start'])}'),actions:[TextButton(onPressed:()=>Navigator.pop(ctx,false),child:const Text('Cancelar')),FilledButton(onPressed:()=>Navigator.pop(ctx,true),child:const Text('Grabar'))]));
+  if(ok!=true||!mounted)return;setState(()=>busy=true);
+  try{await client.call('/v1/schedule',data:{'channel':p['channel'],'start':p['start'],'stop':p['stop']});if(mounted)ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content:Text('Grabación confirmada por el Fire TV')));}
+  catch(e){if(mounted)setState(()=>message=error(e));}finally{if(mounted)setState(()=>busy=false);}
+ }
+ Widget logo(Map<String,dynamic> c){final url=c['logo']?.toString()??'';return SizedBox(width:48,height:40,child:url.startsWith('http://')||url.startsWith('https://')?Image.network(url,fit:BoxFit.contain,errorBuilder:(_,__,___)=>const Icon(Icons.tv)):const Icon(Icons.tv));}
  @override Widget build(BuildContext context){
   final connected=api!=null;
-  final groups=channels.map((c)=>c['group']?.toString()??'').toSet().toList()..sort();
-  final visible=channels.where((c)=>(!favorites||c['favorite']==true)&&(group==null||group==c['group'])&&('${c['name']} ${c['source']}'.toLowerCase().contains(search.text.toLowerCase()))).toList();
-  return Scaffold(appBar:AppBar(title:const Text('PlezyVision Remote'),actions:[if(connected)IconButton(icon:const Icon(Icons.link_off),tooltip:'Desconectar',onPressed:()=>setState((){api=null;channels=[];recordings=[];secret.clear();message='';}))]),body:SafeArea(child:!connected?ListView(padding:const EdgeInsets.all(24),children:[
+  final sources=<String,String>{for(final c in channels)sourceKey(c):c['source'].toString()};
+  final groups=<String,String>{for(final c in channels)if(source==null||sourceKey(c)==source)groupKey(c):source==null?"${c['source']} · ${c['group']}":c['group'].toString()};
+  final visible=channels.where((c)=>(favorites?c['favorite']==true:(source==null||sourceKey(c)==source)&&(group==null||group==groupKey(c)))&&norm('${c['name']} ${c['source']}').contains(norm(search.text))).toList();
+  if(favorites)visible.sort((a,b)=>(a['favoriteRank'] as num? ?? 999999).compareTo(b['favoriteRank'] as num? ?? 999999));
+  return Scaffold(appBar:AppBar(title:const Text('PlezyVision Remote'),actions:[if(connected)IconButton(icon:const Icon(Icons.link_off),tooltip:'Desconectar',onPressed:busy?null:unlink)]),body:SafeArea(child:!connected?ListView(padding:const EdgeInsets.all(24),children:[
    const Icon(Icons.tv,size:72,color:Colors.deepOrangeAccent),const SizedBox(height:20),Text('Conectar con tu Fire TV',style:Theme.of(context).textTheme.headlineSmall),const SizedBox(height:12),const Text('En TV en vivo → Ajustes IPTV → Grabaciones → PlezyVision Remote, activa el servidor. Mantén IPTV abierto durante esta primera prueba.'),const SizedBox(height:20),
-   TextField(controller:host,decoration:const InputDecoration(labelText:'IP del Fire TV',hintText:'192.168.1.20',border:OutlineInputBorder()),keyboardType:TextInputType.number),const SizedBox(height:12),
+   TextField(controller:host,decoration:const InputDecoration(labelText:'IP del Fire TV',hintText:'192.168.1.20',border:OutlineInputBorder()),keyboardType:TextInputType.url),const SizedBox(height:12),
    TextField(controller:secret,obscureText:hide,autocorrect:false,enableSuggestions:false,decoration:InputDecoration(labelText:'Clave de emparejamiento',border:const OutlineInputBorder(),suffixIcon:IconButton(onPressed:()=>setState(()=>hide=!hide),icon:Icon(hide?Icons.visibility:Icons.visibility_off)))),const SizedBox(height:16),
-   FilledButton.icon(onPressed:busy?null:connect,icon:const Icon(Icons.link),label:const Text('Conectar')),if(busy)const LinearProgressIndicator(),if(message.isNotEmpty)Padding(padding:const EdgeInsets.only(top:12),child:Text(message,style:TextStyle(color:Theme.of(context).colorScheme.error))),const SizedBox(height:20),const Text('Versión experimental · Solo red local de confianza. No abras el puerto en el router.'),
+   FilledButton.icon(onPressed:busy?null:connect,icon:const Icon(Icons.link),label:const Text('Conectar')),OutlinedButton.icon(onPressed:busy?null:scan,icon:const Icon(Icons.qr_code_scanner),label:const Text('Escanear QR')),if(busy)const LinearProgressIndicator(),if(message.isNotEmpty)Padding(padding:const EdgeInsets.only(top:12),child:Text(message,style:TextStyle(color:Theme.of(context).colorScheme.error))),const SizedBox(height:20),const Text('Versión experimental · Solo red local de confianza. No abras el puerto en el router.'),
   ]):Column(children:[
    ListTile(leading:const Icon(Icons.tv,color:Colors.greenAccent),title:Text('Fire TV · ${host.text}'),subtitle:Text('${channels.length} canales disponibles')),
    if(busy)const LinearProgressIndicator(),if(message.isNotEmpty)Padding(padding:const EdgeInsets.all(8),child:Text(message)),
    if(tab==0)...[
     Padding(padding:const EdgeInsets.all(12),child:TextField(controller:search,onChanged:(_)=>setState((){}),decoration:const InputDecoration(prefixIcon:Icon(Icons.search),labelText:'Buscar canales',border:OutlineInputBorder()))),
-    Padding(padding:const EdgeInsets.symmetric(horizontal:12),child:Row(children:[FilterChip(label:const Text('Favoritos'),selected:favorites,onSelected:(v)=>setState(()=>favorites=v)),const SizedBox(width:8),Expanded(child:DropdownButton<String>(isExpanded:true,value:group, hint:const Text('Todos los grupos'),items:[const DropdownMenuItem<String>(value:null,child:Text('Todos los grupos')),for(final g in groups)DropdownMenuItem(value:g,child:Text(g,overflow:TextOverflow.ellipsis))],onChanged:(v)=>setState(()=>group=v)))])),
-    Expanded(child:ListView.builder(itemCount:visible.length,itemBuilder:(_,i){final c=visible[i];return ListTile(leading:Icon(c['favorite']==true?Icons.star:Icons.tv),title:Text(c['name']?.toString()??''),subtitle:Text('${c['source']} · ${c['group']}'),trailing:const Icon(Icons.chevron_right),onTap:()=>guide(c));})),
+    Padding(padding:const EdgeInsets.symmetric(horizontal:12),child:Row(children:[FilterChip(label:const Text('Favoritos'),selected:favorites,onSelected:(v)=>setState((){favorites=v;source=null;group=null;})),const SizedBox(width:8),Expanded(child:DropdownButton<String>(isExpanded:true,value:source,hint:const Text('Todas las listas'),items:[const DropdownMenuItem<String>(value:null,child:Text('Todas las listas')),for(final e in sources.entries)DropdownMenuItem(value:e.key,child:Text(e.value,overflow:TextOverflow.ellipsis))],onChanged:favorites?null:(v)=>setState((){source=v;group=null;})))])),
+    if(!favorites)Padding(padding:const EdgeInsets.symmetric(horizontal:12),child:DropdownButton<String>(isExpanded:true,value:group,hint:const Text('Todos los grupos'),items:[const DropdownMenuItem<String>(value:null,child:Text('Todos los grupos')),for(final e in groups.entries)DropdownMenuItem(value:e.key,child:Text(e.value,overflow:TextOverflow.ellipsis))],onChanged:(v)=>setState(()=>group=v))),
+    Expanded(child:ListView.builder(itemCount:visible.length,itemBuilder:(_,i){final c=visible[i];return ListTile(leading:logo(c),title:Text(c['name']?.toString()??''),subtitle:Text('${c['source']} · ${c['group']}'),trailing:const Icon(Icons.chevron_right),onTap:()=>guide(c));})),
+   ]else if(tab==2)...[
+    Padding(padding:const EdgeInsets.all(12),child:TextField(controller:programmeSearch,onSubmitted:(_)=>findProgrammes(),decoration:InputDecoration(labelText:'Buscar programas EPG',border:const OutlineInputBorder(),suffixIcon:IconButton(onPressed:busy?null:findProgrammes,icon:const Icon(Icons.search))))),
+    Expanded(child:ListView.builder(itemCount:programmes.length,itemBuilder:(_,i){final p=programmes[i];return Card(child:ExpansionTile(leading:logo(p),title:Text(p['title']?.toString()??''),subtitle:Text('${p['name']} · ${time(p['start'])}'),children:[Padding(padding:const EdgeInsets.all(12),child:Text(p['description']?.toString()??'')),if(p['recordable']==true)FilledButton.icon(onPressed:busy?null:()=>recordResult(p),icon:const Icon(Icons.fiber_manual_record),label:const Text('Grabar'))]));})),
    ]else...[
     Align(alignment:Alignment.centerRight,child:TextButton.icon(onPressed:busy?null:loadRecordings,icon:const Icon(Icons.refresh),label:const Text('Actualizar'))),
     Expanded(child:ListView.builder(itemCount:recordings.length,itemBuilder:(_,i){final r=recordings[i];return ListTile(leading:const Icon(Icons.fiber_manual_record,color:Colors.redAccent),title:Text(r['title']?.toString()??''),subtitle:Text('${r['name']} · ${time(r['start'])}'),trailing:Text(r['state']?.toString()??''));})),
    ],
-  ])),bottomNavigationBar:connected?NavigationBar(selectedIndex:tab,onDestinationSelected:(v){setState(()=>tab=v);if(v==1)loadRecordings();},destinations:const [NavigationDestination(icon:Icon(Icons.tv),label:'Canales y EPG'),NavigationDestination(icon:Icon(Icons.video_library),label:'Grabaciones')]):null);
+  ])),bottomNavigationBar:connected?NavigationBar(selectedIndex:tab,onDestinationSelected:(v){setState(()=>tab=v);if(v==1)loadRecordings();},destinations:const [NavigationDestination(icon:Icon(Icons.tv),label:'Canales y EPG'),NavigationDestination(icon:Icon(Icons.video_library),label:'Grabaciones'),NavigationDestination(icon:Icon(Icons.search),label:'Buscar EPG')]):null);
  }
 }
 class GuidePage extends StatefulWidget{
@@ -119,3 +151,6 @@ class _GuidePageState extends State<GuidePage>{
  }
  @override Widget build(BuildContext context)=>Scaffold(appBar:AppBar(title:Text(widget.channel['name']?.toString()??'EPG')),body:Column(children:[if(busy)const LinearProgressIndicator(),if(message.isNotEmpty)Text(message),if(!busy&&items.isEmpty)const Padding(padding:EdgeInsets.all(24),child:Text('No hay programación disponible.')),Expanded(child:ListView.builder(itemCount:items.length,itemBuilder:(_,i){final p=items[i];return Card(child:ExpansionTile(title:Text(p['title']?.toString()??''),subtitle:Text('${time(p['start'])} – ${time(p['stop'])}'),children:[Padding(padding:const EdgeInsets.all(12),child:Text(p['description']?.toString()??'')),if(p['recordable']==true)FilledButton.icon(onPressed:busy?null:()=>record(p),icon:const Icon(Icons.fiber_manual_record),label:const Text('Grabar'))]));}))]));
 }
+
+class ScanPage extends StatefulWidget{const ScanPage({super.key});@override State<ScanPage> createState()=>_ScanPageState();}
+class _ScanPageState extends State<ScanPage>{bool done=false;@override Widget build(BuildContext context)=>Scaffold(appBar:AppBar(title:const Text('Escanear QR')),body:MobileScanner(onDetect:(capture){if(done)return;for(final code in capture.barcodes){final raw=code.rawValue;if(raw!=null){done=true;Navigator.pop(context,raw);break;}}}));}
