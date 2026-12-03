@@ -2435,7 +2435,7 @@ class _VisionIptvScreenState extends State<VisionIptvScreen> implements Focusabl
           custom: custom, customKey: _customKey, epgLogos: () => _epgLogos, logoSource: prefs.getString('vision_iptv_logo_source') ?? 'epg', useEpgNames: prefs.getBool('vision_iptv_use_epg_names') ?? false, passthrough: _passthrough, afr: _afr,
           onFavorite: _toggleFavorite, isFavorite: (c) => _favorites.contains(c.favoriteId), onFullscreen: _rememberChannel,
           recent: () => List.unmodifiable(_recent), onTuned: (c) async { await _rememberChannel(c); final prefs = await SharedPreferences.getInstance(); if (!_activeChannelSource(prefs, c)) return; _recent = [c.favoriteId, ..._recent.where((id) => id != c.favoriteId)].take(50).toList(); await prefs.setStringList('vision_iptv_recent', _recent); visionDiscoverIptvChanged.value++; },
-          onRefreshGuide: _refreshGuideNow, guideStatus: () => _epgStatus, onGuidePage: _requestGuidePage, onProgrammeSearch:_searchProgrammes,
+          onRefreshGuide: _refreshGuideNow, guideStatus: () => _epgStatus, onGuidePage: _requestGuidePage, onRemoteGuideRead:_remoteGuideRead, onProgrammeSearch:_searchProgrammes,
           bannerSeconds: _bannerSeconds, epgNames: (c) => _epgCatalogues[_epgPrincipal(c).epgSource] ?? {}, rawEpgId: _rawEpgId, epgId: _resolvedEpgId,
           onAssociationsChanged: () async {_setAssociationPrincipals(custom);await _requestGuidePage(_requestedGuideChannels);},
           onAssignEpg: (c, id) async { c=_epgPrincipal(c); if (id == null) { _epgOverrides.remove(c.favoriteId); } else { _epgOverrides[c.favoriteId] = id; } final prefs = await SharedPreferences.getInstance(); await prefs.setString('vision_iptv_epg_overrides', jsonEncode(_epgOverrides)); await _reloadIndexedGuide(); },
@@ -2584,6 +2584,14 @@ class _VisionIptvScreenState extends State<VisionIptvScreen> implements Focusabl
     }
     hits.sort((a,b)=>a.programme!.start.compareTo(b.programme!.start));
     return hits.take(300).toList();
+  }
+  Future<List<_Programme>> _remoteGuideRead(_Channel c) async {
+    final principal=_epgPrincipal(c);
+    final path=_guidePaths[principal.epgSource];
+    if(path==null)return [];
+    final id=_rawEpgId(c);
+    final data=await compute(_readIndexedGuide,(path,[id],false));
+    return data.programmes[id]??const <_Programme>[];
   }
   Future<void> _requestGuidePage(List<_Channel> channels) async {
     _requestedGuideChannels = channels.take(32).toList();
@@ -2983,7 +2991,7 @@ class _VisionIptvScreenState extends State<VisionIptvScreen> implements Focusabl
 }
 
 class _IptvPlayer extends StatefulWidget {
-  const _IptvPlayer({this.settingsOnly = false, this.fromDiscover=false, required this.startFullscreen, required this.quickStart, required this.showLoadingIndicator, required this.showGuidePreview, required this.bannerOpacity, required this.showBannerPoster, required this.showBannerTechnical, required this.showRecent, required this.recentLimit, required this.showAllGroups, required this.onAutomaticRefresh, required this.hasManualRefresh, required this.queueManualList, required this.queueManualGuide, required this.epgUpdatedLabel, this.prepareCatalog, required this.favoriteOrder, required this.onFavoriteOrder, required this.onBulkFavorites, required this.onReloadLists, required this.listStatuses, required this.listGroups, required this.isHidden, required this.isIndividuallyHidden, required this.listError, required this.onFullscreen, required this.bannerSeconds, required this.epgNames, required this.rawEpgId, required this.epgId, required this.onAssignEpg, required this.onAssociationsChanged, required this.recent, required this.onTuned, required this.onRefreshGuide, required this.onGuidePage, required this.onProgrammeSearch, required this.guideStatus, required this.channel, required this.channels, required this.guide, required this.guideSource, required this.allChannels, required this.onFavorite, required this.isFavorite, required this.useExoPlayer, required this.tunneling, required this.buffer, required this.forceHls, required this.custom, required this.customKey, required this.epgLogos, required this.logoSource, required this.useEpgNames, required this.passthrough, required this.afr});
+  const _IptvPlayer({this.settingsOnly = false, this.fromDiscover=false, required this.startFullscreen, required this.quickStart, required this.showLoadingIndicator, required this.showGuidePreview, required this.bannerOpacity, required this.showBannerPoster, required this.showBannerTechnical, required this.showRecent, required this.recentLimit, required this.showAllGroups, required this.onAutomaticRefresh, required this.hasManualRefresh, required this.queueManualList, required this.queueManualGuide, required this.epgUpdatedLabel, this.prepareCatalog, required this.favoriteOrder, required this.onFavoriteOrder, required this.onBulkFavorites, required this.onReloadLists, required this.listStatuses, required this.listGroups, required this.isHidden, required this.isIndividuallyHidden, required this.listError, required this.onFullscreen, required this.bannerSeconds, required this.epgNames, required this.rawEpgId, required this.epgId, required this.onAssignEpg, required this.onAssociationsChanged, required this.recent, required this.onTuned, required this.onRefreshGuide, required this.onGuidePage, required this.onRemoteGuideRead, required this.onProgrammeSearch, required this.guideStatus, required this.channel, required this.channels, required this.guide, required this.guideSource, required this.allChannels, required this.onFavorite, required this.isFavorite, required this.useExoPlayer, required this.tunneling, required this.buffer, required this.forceHls, required this.custom, required this.customKey, required this.epgLogos, required this.logoSource, required this.useEpgNames, required this.passthrough, required this.afr});
   final Map<String, dynamic> custom;
   final String customKey, logoSource;
   final bool useEpgNames;
@@ -3017,6 +3025,7 @@ class _IptvPlayer extends StatefulWidget {
   final Future<void> Function(_Channel) onTuned;
   final Future<void> Function() onRefreshGuide;
   final Future<void> Function(List<_Channel>) onGuidePage;
+  final Future<List<_Programme>> Function(_Channel) onRemoteGuideRead;
   final Future<List<_IptvSearchHit>> Function(String) onProgrammeSearch;
   final String Function() guideStatus;
   final bool forceHls;
@@ -3118,13 +3127,25 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
       if(request.method=='GET'&&path=='/v1/guide'){
         final c=_remoteChannel(request.uri.queryParameters['channel']);
         if(c==null){reply(404,{'error':'Canal no encontrado'});return;}
-        await widget.onGuidePage([c]);
-        final programmes=(_guide[widget.epgId(c)]??const <_Programme>[]).where((p)=>p.stop.isAfter(DateTime.now())).take(100);
+        final programmes=(await widget.onRemoteGuideRead(c)).where((p)=>p.stop.isAfter(DateTime.now())).take(100);
         reply(200,{'items':[for(final p in programmes){'start':p.start.millisecondsSinceEpoch,'stop':p.stop.millisecondsSinceEpoch,'title':epgPlainText(p.title),'description':epgPlainText(p.displayDescription),'coloredTitle':p.title,'coloredDescription':p.displayDescription,'poster':p.poster,'year':p.year,'episode':p.episode,'subtitle':p.subtitle,'recordable':_visionRecorder.supported(c)}]});return;
       }
       if(request.method=='GET'&&path=='/v1/recordings'){
         await _visionRecorder.refreshConnections();
-        reply(200,{'items':[for(final e in _visionRecorder.jobs.entries){'id':e.key,for(final k in ['title','name','state','start','stop','bytes','storage'])k:e.value[k]}]});return;
+        reply(200,{'items':[for(final e in _visionRecorder.jobs.entries){'id':e.key,for(final k in ['title','name','state','start','stop','bytes','storage','programmeStart','programmeStop','sourceLabel'])k:e.value[k], 'channel':_remoteJobChannel(e.value)}]});return;
+      }
+      if(request.method=='POST'&&path=='/v1/cancel'){
+        if(_remoteWriteBusy){reply(409,{'error':'Otra solicitud en curso'});return;}
+        _remoteWriteBusy=true;
+        try{
+          final data=jsonDecode(raw) as Map;
+          final id=data['id']?.toString()??'';
+          await _visionRecorder.initialize();await _visionRecorder.refreshConnections();
+          final j=_visionRecorder.jobs[id];
+          if(j==null||!_visionRecorder.active(j)){reply(404,{'error':'Grabación no activa'});return;}
+          if(j['state']!='stopping')await _visionRecorder.cancel(id);
+          reply(200,{'ok':true});return;
+        }finally{_remoteWriteBusy=false;}
       }
       if(request.method=='POST'&&path=='/v1/schedule'){
         if(_remoteWriteBusy){reply(409,{'error':'Otra solicitud en curso'});return;}
@@ -3133,8 +3154,7 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
           final data=jsonDecode(raw) as Map;
           final c=_remoteChannel(data['channel']?.toString());
           if(c==null||!_visionRecorder.supported(c)){reply(400,{'error':'Canal no compatible'});return;}
-          await widget.onGuidePage([c]);
-          final p=(_guide[widget.epgId(c)]??const <_Programme>[]).where((p)=>p.start.millisecondsSinceEpoch==data['start']&&p.stop.millisecondsSinceEpoch==data['stop']).firstOrNull;
+          final p=(await widget.onRemoteGuideRead(c)).where((p)=>p.start.millisecondsSinceEpoch==data['start']&&p.stop.millisecondsSinceEpoch==data['stop']).firstOrNull;
           if(p==null||!p.stop.isAfter(DateTime.now())){reply(404,{'error':'Programa no disponible'});return;}
           await _visionRecorder.initialize();await _visionRecorder.refreshProviderLimits();await _visionRecorder.refreshConnections();
           if(_visionRecorder.activeId(c,p)!=null){reply(200,{'ok':true,'already':true});return;}
@@ -3150,6 +3170,7 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
     }catch(_){reply(500,{'error':'No se pudo completar la petición'});}
     finally{try{await res.close();}catch(_){}}
   }
+  String? _remoteJobChannel(Map j){try{final id=(jsonDecode(j['programmeId'] as String) as List).first as String;return sha256.convert(utf8.encode(id)).toString();}catch(_){return null;}}
   String _remoteChannelId(_Channel c)=>sha256.convert(utf8.encode(c.favoriteId)).toString();
   _Channel? _remoteChannel(String? id)=>widget.channels.where((c)=>(!widget.isHidden(c)||widget.isFavorite(c))&&_remoteChannelId(c)==id).firstOrNull;
 
