@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:math';
 import 'package:crypto/crypto.dart';
@@ -50,11 +51,11 @@ class _RemoteHomeState extends State<RemoteHome>{
  String norm(String v)=>v.toLowerCase().replaceAll(RegExp('[áàäâ]'),'a').replaceAll(RegExp('[éèëê]'),'e').replaceAll(RegExp('[íìïî]'),'i').replaceAll(RegExp('[óòöô]'),'o').replaceAll(RegExp('[úùüû]'),'u');
  List<Map<String,dynamic>> channels=[],recordings=[];
  List<Map<String,dynamic>> rows(dynamic value)=>(value as List? ?? []).map((e)=>Map<String,dynamic>.from(e as Map)).toList();
- @override void initState(){super.initState();restore();}
+ @override void initState(){super.initState();restore();recordingTimer=Timer.periodic(const Duration(seconds:5),(_){if(tab==1)unawaited(refreshRecordings());});}
  Future<void> restore()async{try{final p=await SharedPreferences.getInstance();final key=await storage.read(key:'remote_secret');if(!mounted)return;host.text=p.getString('host')??'';secret.text=key??'';if(host.text.isNotEmpty&&secret.text.isNotEmpty)await connect();}catch(e){if(mounted)setState(()=>message=error(e));}}
  Future<void> unlink()async{await storage.delete(key:'remote_secret');final p=await SharedPreferences.getInstance();await p.remove('host');if(mounted)setState((){api=null;channels=[];recordings=[];secret.clear();host.clear();message='';});}
  Future<void> scan()async{final raw=await Navigator.push<String>(context,MaterialPageRoute(builder:(_)=>const ScanPage()));if(raw==null||!mounted)return;try{final data=jsonDecode(raw) as Map;host.text=data['host'] as String;secret.text=data['secret'] as String;await connect();}catch(_){if(mounted)setState(()=>message='QR de emparejamiento no válido');}}
- @override void dispose(){host.dispose();secret.dispose();search.dispose();programmeSearch.dispose();super.dispose();}
+ @override void dispose(){recordingTimer?.cancel();host.dispose();secret.dispose();search.dispose();programmeSearch.dispose();super.dispose();}
  String error(Object e)=>e.toString().replaceFirst('Exception: ','');
  Future<void> connect()async{
   final ip=host.text.trim(),key=secret.text.trim().toLowerCase();
@@ -74,6 +75,21 @@ class _RemoteHomeState extends State<RemoteHome>{
    if(mounted)setState((){api=client;channels=result;tab=0;group=null;source=null;favorites=false;});
   }catch(e){if(mounted)setState(()=>message=error(e));}
   finally{if(mounted)setState(()=>busy=false);}
+ }
+ Timer? recordingTimer;
+ bool refreshingRecordings=false;
+ Future<void> refreshRecordings()async{
+  if(api==null||refreshingRecordings)return;
+  final client=api!;refreshingRecordings=true;
+  try{final result=await client.call('/v1/recordings');if(mounted&&identical(api,client))setState(()=>recordings=rows(result['items'])..sort((a,b)=>(b['start'] as num? ?? 0).compareTo(a['start'] as num? ?? 0)));}
+  catch(_){}finally{refreshingRecordings=false;}
+ }
+ Future<void> manageRecording(Map<String,dynamic> r)async{
+  final client=api;if(client==null||!['scheduled','recording'].contains(r['state']))return;
+  final action=r['state']=='scheduled'?'Cancelar':'Detener';
+  final ok=await showDialog<bool>(context:context,builder:(ctx)=>AlertDialog(title:Text('$action grabación'),content:Text(r['title']?.toString()??''),actions:[TextButton(onPressed:()=>Navigator.pop(ctx,false),child:const Text('Volver')),FilledButton(onPressed:()=>Navigator.pop(ctx,true),child:Text(action))]));
+  if(ok!=true||!mounted)return;
+  try{await client.call('/v1/cancel',data:{'id':r['id']});await refreshRecordings();}catch(e){if(mounted)setState(()=>message=error(e));}
  }
  Future<void> loadRecordings()async{
   final client=api;if(client==null)return;
@@ -121,10 +137,10 @@ class _RemoteHomeState extends State<RemoteHome>{
     Expanded(child:ListView.builder(itemCount:visible.length,itemBuilder:(_,i){final c=visible[i];return ListTile(leading:logo(c),title:Text(c['name']?.toString()??''),subtitle:Text('${c['source']} · ${c['group']}'),trailing:const Icon(Icons.chevron_right),onTap:()=>guide(c));})),
    ]else if(tab==2)...[
     Padding(padding:const EdgeInsets.all(12),child:TextField(controller:programmeSearch,onSubmitted:(_)=>findProgrammes(),decoration:InputDecoration(labelText:'Buscar programas EPG',border:const OutlineInputBorder(),suffixIcon:IconButton(onPressed:busy?null:findProgrammes,icon:const Icon(Icons.search))))),
-    Expanded(child:ListView.builder(itemCount:programmes.length,itemBuilder:(_,i){final p=programmes[i];return Card(child:ExpansionTile(leading:logo(p),title:EpgColorText((p['coloredTitle']??p['title']??'').toString()),subtitle:Text('${p['name']} · ${time(p['start'])}'),children:[ProgrammeDetails(programme:p),if(p['recordable']==true)FilledButton.icon(onPressed:busy?null:()=>recordResult(p),icon:const Icon(Icons.fiber_manual_record),label:const Text('Grabar'))]));})),
+    Expanded(child:ListView.builder(itemCount:programmes.length,itemBuilder:(_,i){final p=programmes[i];return Card(child:ExpansionTile(leading:logo(p),title:EpgColorText((p['coloredTitle']??p['title']??'').toString()),subtitle:Text('${p['name']} · ${time(p['start'])}'),children:[ProgrammeDetails(programme:p),RecordingControl(client:api!,programme:p,channel:p['channel'].toString())]));})),
    ]else...[
     Align(alignment:Alignment.centerRight,child:TextButton.icon(onPressed:busy?null:loadRecordings,icon:const Icon(Icons.refresh),label:const Text('Actualizar'))),
-    Expanded(child:ListView.builder(itemCount:recordings.length,itemBuilder:(_,i){final r=recordings[i];return ListTile(leading:const Icon(Icons.fiber_manual_record,color:Colors.redAccent),title:Text(r['title']?.toString()??''),subtitle:Text('${r['name']} · ${time(r['start'])}'),trailing:Text(r['state']?.toString()??''));})),
+    Expanded(child:ListView.builder(itemCount:recordings.length,itemBuilder:(_,i){final r=recordings[i];return ListTile(leading:const Icon(Icons.fiber_manual_record,color:Colors.redAccent),title:Text(r['title']?.toString()??''),subtitle:Text('${r['name']} · ${time(r['start'])}'),trailing:RecordingStatus(state:r['state']?.toString()??''),onTap:()=>manageRecording(r));})),
    ],
   ])),bottomNavigationBar:connected?NavigationBar(selectedIndex:tab,onDestinationSelected:(v){setState(()=>tab=v);if(v==1)loadRecordings();},destinations:const [NavigationDestination(icon:Icon(Icons.tv),label:'Canales y EPG'),NavigationDestination(icon:Icon(Icons.video_library),label:'Grabaciones'),NavigationDestination(icon:Icon(Icons.search),label:'Buscar EPG')]):null));
  }
@@ -149,7 +165,7 @@ class _GuidePageState extends State<GuidePage>{
   try{await widget.client.call('/v1/schedule',data:{'channel':widget.channel['id'],'start':p['start'],'stop':p['stop']});if(mounted)ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content:Text('Grabación confirmada por el Fire TV')));}
   catch(e){if(mounted)ScaffoldMessenger.of(context).showSnackBar(SnackBar(content:Text(e.toString().replaceFirst('Exception: ',''))));}finally{if(mounted)setState(()=>busy=false);}
  }
- @override Widget build(BuildContext context)=>Scaffold(appBar:AppBar(title:Text(widget.channel['name']?.toString()??'EPG')),body:Column(children:[if(busy)const LinearProgressIndicator(),if(message.isNotEmpty)Text(message),if(!busy&&items.isEmpty)const Padding(padding:EdgeInsets.all(24),child:Text('No hay programación disponible.')),Expanded(child:ListView.builder(itemCount:items.length,itemBuilder:(_,i){final p=items[i];return Card(child:ExpansionTile(title:EpgColorText((p['coloredTitle']??p['title']??'').toString()),subtitle:Text('${time(p['start'])} – ${time(p['stop'])}'),children:[ProgrammeDetails(programme:p),if(p['recordable']==true)FilledButton.icon(onPressed:busy?null:()=>record(p),icon:const Icon(Icons.fiber_manual_record),label:const Text('Grabar'))]));}))]));
+ @override Widget build(BuildContext context)=>Scaffold(appBar:AppBar(title:Text(widget.channel['name']?.toString()??'EPG')),body:Column(children:[if(busy)const LinearProgressIndicator(),if(message.isNotEmpty)Text(message),if(!busy&&items.isEmpty)const Padding(padding:EdgeInsets.all(24),child:Text('No hay programación disponible.')),Expanded(child:ListView.builder(itemCount:items.length,itemBuilder:(_,i){final p=items[i];return Card(child:ExpansionTile(title:EpgColorText((p['coloredTitle']??p['title']??'').toString()),subtitle:Text('${time(p['start'])} – ${time(p['stop'])}'),children:[ProgrammeDetails(programme:p),RecordingControl(client:widget.client,programme:p,channel:widget.channel['id'].toString())]));}))]));
 }
 
 class ScanPage extends StatefulWidget{const ScanPage({super.key});@override State<ScanPage> createState()=>_ScanPageState();}
@@ -232,6 +248,52 @@ class ProgrammeDetails extends StatelessWidget{
    if(subtitle.isNotEmpty)Padding(padding:const EdgeInsets.only(bottom:6),child:EpgColorText(subtitle,style:const TextStyle(fontWeight:FontWeight.bold))),
    EpgColorText((p['coloredDescription']??p['description']??'').toString()),
    if(p['source']!=null)Padding(padding:const EdgeInsets.only(top:10),child:Text('${p['source']} · ${p['group']??''}',style:Theme.of(context).textTheme.bodySmall)),
+  ]));
+ }
+}
+
+class RecordingStatus extends StatelessWidget{
+ const RecordingStatus({super.key,required this.state});
+ final String state;
+ @override Widget build(BuildContext context){
+  final label=switch(state){'scheduled'=>'Programada','recording'=>'Grabando','stopping'=>'Deteniendo','completed'=>'Grabada','finished'=>'Grabada','failed'=>'Error','stopped'=>'Detenida',_=>state};
+  final color=switch(state){'scheduled'=>Colors.amber,'recording'||'stopping'=>Colors.redAccent,'completed'||'finished'=>Colors.greenAccent,_=>Colors.grey};
+  return Row(mainAxisSize:MainAxisSize.min,children:[Icon(state=='scheduled'?Icons.schedule:state=='recording'?Icons.fiber_manual_record:state=='stopping'?Icons.stop:Icons.info_outline,color:color,size:18),const SizedBox(width:5),Text(label,style:TextStyle(color:color))]);
+ }
+}
+class RecordingControl extends StatefulWidget{
+ const RecordingControl({super.key,required this.client,required this.programme,required this.channel});
+ final RemoteApi client;final Map<String,dynamic> programme;final String channel;
+ @override State<RecordingControl> createState()=>_RecordingControlState();
+}
+class _RecordingControlState extends State<RecordingControl>{
+ Timer? timer;Map<String,dynamic>? job;bool busy=false,loaded=false,refreshing=false;String? failure;
+ @override void initState(){super.initState();refresh();timer=Timer.periodic(const Duration(seconds:5),(_)=>refresh());}
+ @override void dispose(){timer?.cancel();super.dispose();}
+ @override void didUpdateWidget(covariant RecordingControl old){super.didUpdateWidget(old);if(old.channel!=widget.channel||old.programme['start']!=widget.programme['start']){job=null;loaded=false;refresh();}}
+ Future<void> refresh()async{
+  if(refreshing)return;refreshing=true;
+  try{final response=await widget.client.call('/v1/recordings');final matches=(response['items'] as List? ?? []).whereType<Map>().where((r)=>r['channel']==widget.channel&&r['programmeStart']==widget.programme['start']).map((r)=>Map<String,dynamic>.from(r)).toList();
+   final active=matches.where((r)=>['scheduled','recording','stopping'].contains(r['state'])).toList();
+   if(mounted)setState((){job=active.isNotEmpty?active.last:matches.isNotEmpty?matches.last:null;loaded=true;failure=null;});
+  }catch(e){if(mounted)setState(()=>failure=e.toString().replaceFirst('Exception: ',''));}finally{refreshing=false;}
+ }
+ Future<void> act()async{
+  final state=job?['state'];final active=['scheduled','recording'].contains(state);final label=state=='scheduled'?'Cancelar':state=='recording'?'Detener':'Grabar';
+  final ok=await showDialog<bool>(context:context,builder:(ctx)=>AlertDialog(title:Text('$label grabación'),content:Text(widget.programme['title']?.toString()??''),actions:[TextButton(onPressed:()=>Navigator.pop(ctx,false),child:const Text('Volver')),FilledButton(onPressed:()=>Navigator.pop(ctx,true),child:Text(label))]));
+  if(ok!=true||!mounted)return;setState(()=>busy=true);
+  try{if(active){await widget.client.call('/v1/cancel',data:{'id':job!['id']});}else{await widget.client.call('/v1/schedule',data:{'channel':widget.channel,'start':widget.programme['start'],'stop':widget.programme['stop']});}
+   await refresh();
+  }catch(e){if(mounted)ScaffoldMessenger.of(context).showSnackBar(SnackBar(content:Text(e.toString().replaceFirst('Exception: ',''))));}finally{if(mounted)setState(()=>busy=false);}
+ }
+ @override Widget build(BuildContext context){
+  final state=job?['state']?.toString()??'';
+  final active=['scheduled','recording','stopping'].contains(state);
+  final finished=['completed','finished'].contains(state);
+  if(!loaded)return Padding(padding:const EdgeInsets.all(8),child:failure==null?const LinearProgressIndicator():TextButton(onPressed:refresh,child:const Text('Reintentar estado de grabación')));
+  return Padding(padding:const EdgeInsets.all(8),child:Column(children:[
+   if(state.isNotEmpty)RecordingStatus(state:state),
+   if(active||(!finished&&widget.programme['recordable']==true))FilledButton.icon(onPressed:busy||state=='stopping'?null:act,icon:Icon(active?Icons.stop:Icons.fiber_manual_record),label:Text(state=='scheduled'?'Cancelar':state=='recording'?'Detener':state=='stopping'?'Deteniendo':'Grabar')),
   ]));
  }
 }
