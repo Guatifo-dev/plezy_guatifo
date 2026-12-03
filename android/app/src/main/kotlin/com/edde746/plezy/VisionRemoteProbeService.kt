@@ -38,6 +38,8 @@ class VisionRemoteProbeService : Service() {
         @Volatile private var live = Pair("",false)
         fun updateLive(url: String, split: Boolean) { live = Pair(url,split) }
     }
+    private data class PlaybackLease(val id:String,val url:String,val source:String,val until:Long)
+    private var playbackLease:PlaybackLease?=null
     private val recordingWrites = Any()
     private val running = AtomicBoolean(false)
     @Volatile private var listener: ServerSocket? = null
@@ -60,7 +62,7 @@ class VisionRemoteProbeService : Service() {
         }
         return cachedCatalog!!
     }
-    private fun publicChannel(c: JSONObject): JSONObject = JSONObject(c.toString()).apply { remove("epgKey"); remove("recordUrl"); remove("favoriteId") }
+    private fun publicChannel(c: JSONObject): JSONObject = JSONObject(c.toString()).apply { remove("epgKey"); remove("recordUrl"); remove("favoriteId"); remove("playManifest"); remove("playDrm") }
     private fun queryParam(target: String, key: String): String =
         target.substringAfter('?', "").split('&').firstOrNull { it.substringBefore('=') == key }
             ?.substringAfter('=', "")?.let { URLDecoder.decode(it, "UTF-8") } ?: ""
@@ -219,6 +221,14 @@ class VisionRemoteProbeService : Service() {
                 }
             }
         }
+        val mobile=playbackLease?.takeIf{it.until>android.os.SystemClock.elapsedRealtime()}
+        if(mobile!=null&&job.optLong("start")<=System.currentTimeMillis()&&VisionRecordingStore.provider(job)==VisionRecordingStore.provider(JSONObject().put("url",mobile.url))){
+            val occupied=jobs.map{it.second}.filter{it.optString("state") in listOf("recording","stopping")&&VisionRecordingStore.provider(it)==VisionRecordingStore.provider(job)}.map{it.optString("url")}.toMutableSet()
+            val liveUrl=live.first
+            if(liveUrl.isNotEmpty()&&VisionRecordingStore.provider(JSONObject().put("url",liveUrl))==VisionRecordingStore.provider(job))occupied.add(liveUrl)
+            occupied.add(job.optString("url"))
+            if(occupied.size+1>VisionRecordingStore.providerLimit(this,job))fail(409,"Detén la reproducción móvil antes de iniciar la grabación")
+        }
         val recordId=JSONArray().put(base).put(System.currentTimeMillis()*1000L).put(UUID.randomUUID().toString()).toString()
         try{VisionRecordingStore.schedule(this,recordId,job)}catch(e:Exception){fail(409,e.message?:"Conflicto de grabaciones")}
         if(job.optLong("start")<=System.currentTimeMillis())VisionRecordingStore.start(this)
@@ -247,6 +257,60 @@ class VisionRemoteProbeService : Service() {
             }
             return JSONObject().put("ok",true)
         }
+    }
+
+
+    private fun playbackAllowed(url:String,source:String):Boolean {
+        val job=JSONObject().put("url",url).put("sourceId",source)
+        val provider=VisionRecordingStore.provider(job)
+        if(provider.isEmpty())return false
+        val now=System.currentTimeMillis()
+        val limit=VisionRecordingStore.providerLimit(this,job)
+        val occupied=VisionRecordingStore.entries(VisionRecordingStore.read(this)).map{it.second}
+            .filter{VisionRecordingStore.provider(it)==provider&&(it.optString("state") in listOf("recording","stopping")||(it.optString("state")=="scheduled"&&it.optLong("start")<=now+60000&&it.optLong("stop")>now))}
+            .map{it.optString("url")}.toMutableSet()
+        val liveUrl=live.first
+        if(liveUrl.isNotEmpty()&&VisionRecordingStore.provider(JSONObject().put("url",liveUrl))==provider)occupied.add(liveUrl)
+        // The mobile uses a separate upstream connection even for the same URL.
+        return occupied.size<limit
+    }
+    private fun playback(path:String,data:JSONObject):JSONObject = synchronized(recordingWrites) {
+        val now=android.os.SystemClock.elapsedRealtime()
+        val existing=playbackLease?.takeIf{it.until>now}
+        playbackLease=existing
+        val token=data.optString("lease")
+        if(path=="/v1/playback/release"){
+            if(existing?.id==token)playbackLease=null
+            return@synchronized JSONObject().put("ok",true)
+        }
+        if(path=="/v1/playback/renew"){
+            if(existing==null||existing.id!=token)fail(409,"Sesión de reproducción caducada")
+            if(!playbackAllowed(existing.url,existing.source)){playbackLease=null;fail(409,"Conexión reservada para TV o grabaciones")}
+            playbackLease=existing.copy(until=now+20000)
+            return@synchronized JSONObject().put("ok",true)
+        }
+        if(existing!=null)fail(409,"Ya hay una reproducción móvil activa")
+        val id=data.optString("channel")
+        val all=catalog()
+        val c=(0 until all.length()).asSequence().map{all.getJSONObject(it)}.firstOrNull{it.optString("id")==id}?:fail(404,"Canal no encontrado")
+        if(!c.has("playDrm"))fail(409,"Reinicia la prueba nativa en el Fire TV para actualizar el catálogo")
+        if(c.optBoolean("playDrm"))fail(400,"DRM no disponible en esta primera versión")
+        val url=c.optString("recordUrl")
+        val uri=android.net.Uri.parse(url)
+        if(uri.scheme !in listOf("http","https")||uri.host.isNullOrEmpty())fail(400,"Canal no compatible")
+        val source=c.optString("sourceId")
+        if(!playbackAllowed(url,source))fail(409,"No hay conexiones libres para el móvil")
+        val lease=UUID.randomUUID().toString()
+        val key=MessageDigest.getInstance("SHA-256").digest(("vision-playback-v1:"+secret).toByteArray(Charsets.UTF_8))
+        val cipher=javax.crypto.Cipher.getInstance("AES/GCM/NoPadding")
+        val iv=ByteArray(12).also{java.security.SecureRandom().nextBytes(it)}
+        cipher.init(javax.crypto.Cipher.ENCRYPT_MODE,javax.crypto.spec.SecretKeySpec(key,"AES"),javax.crypto.spec.GCMParameterSpec(128,iv))
+        cipher.updateAAD(lease.toByteArray(Charsets.UTF_8))
+        val payload=JSONObject().put("url",url).put("manifest",c.optString("playManifest")).toString()
+        val encrypted=cipher.doFinal(payload.toByteArray(Charsets.UTF_8))
+        playbackLease=PlaybackLease(lease,url,source,now+20000)
+        JSONObject().put("lease",lease).put("iv",android.util.Base64.encodeToString(iv,android.util.Base64.NO_WRAP))
+            .put("encrypted",android.util.Base64.encodeToString(encrypted,android.util.Base64.NO_WRAP))
     }
 
     private val nonces = mutableMapOf<String, Long>()
@@ -415,6 +479,10 @@ class VisionRemoteProbeService : Service() {
                         }
                     }
                     else if(method=="GET"&&path=="/v1/recordings"){body=records().toString();statusCode=200}
+                    else if(method=="POST"&&path in listOf("/v1/playback","/v1/playback/renew","/v1/playback/release")){
+                        val data=try{JSONObject(raw)}catch(_:Exception){fail(400,"Petición no válida")}
+                        body=playback(path,data).toString();statusCode=200
+                    }
                     else if(method=="POST"&&path in listOf("/v1/schedule","/v1/cancel","/v1/delete")){
                         val data=try{JSONObject(raw)}catch(_:Exception){fail(400,"Petición no válida")}
                         body=changeRecording(path,data).toString();statusCode=200

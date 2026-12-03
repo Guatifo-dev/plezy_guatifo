@@ -1,5 +1,5 @@
 name: PlezyVision Remote Android
-run-name: 'Remote 0.6.0 · ${{ github.event.head_commit.message || github.sha }}'
+run-name: 'Remote 0.7.0 · ${{ github.event.head_commit.message || github.sha }}'
 on:
   push:
     branches:
@@ -59,11 +59,18 @@ jobs:
           s=s.replace('    buildTypes {','    signingConfigs {\n        create("remoteRelease") {\n            val props = Properties().apply { rootProject.file("key.properties").inputStream().use { load(it) } }\n            storeFile = file(props.getProperty("storeFile"))\n            storePassword = props.getProperty("storePassword")\n            keyAlias = props.getProperty("keyAlias")\n            keyPassword = props.getProperty("keyPassword")\n        }\n    }\n    buildTypes {',1)
           s=s.replace('signingConfig = signingConfigs.getByName("debug")','signingConfig = signingConfigs.getByName("remoteRelease")')
           p.write_text(s)
+          p=Path('android/app/build.gradle.kts')
+          with p.open('a') as f:
+              f.write('\ndependencies {\n'+''.join('    implementation("androidx.media3:'+a+':1.11.0")\n' for a in ['media3-exoplayer','media3-exoplayer-hls','media3-exoplayer-dash','media3-ui'])+'}\n')
           p=next(Path('android/app/src/main/kotlin').rglob('MainActivity.kt'))
           pkg=p.read_text().splitlines()[0]
-          p.write_text(pkg+'''\n          import io.flutter.embedding.android.FlutterActivity\n          import io.flutter.embedding.engine.FlutterEngine\n          import io.flutter.plugin.common.MethodChannel\n          class MainActivity: FlutterActivity() {\n              override fun configureFlutterEngine(flutterEngine: FlutterEngine) {\n                  super.configureFlutterEngine(flutterEngine)\n                  MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "plezyvision.remote/task").setMethodCallHandler { call, result ->\n                      if (call.method == "background") { moveTaskToBack(true); result.success(null) } else { result.notImplemented() }\n                  }\n              }\n          }\n          ''')
+          p.write_text(pkg+'''\n          import io.flutter.embedding.android.FlutterActivity\n          import io.flutter.embedding.engine.FlutterEngine\n          import io.flutter.plugin.common.MethodChannel\n          class MainActivity: FlutterActivity() {\n              override fun configureFlutterEngine(flutterEngine: FlutterEngine) {\n                  super.configureFlutterEngine(flutterEngine)
+                  flutterEngine.platformViewsController.registry.registerViewFactory("vision-remote-player", RemotePlayerFactory())\n                  MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "plezyvision.remote/task").setMethodCallHandler { call, result ->\n                      if (call.method == "background") { moveTaskToBack(true); result.success(null) } else { result.notImplemented() }\n                  }\n              }\n          }\n          ''')
+          import os
+          source=Path(os.environ['GITHUB_WORKSPACE'])/'remote_client/android/RemotePlayer.kt'
+          (p.parent/'RemotePlayer.kt').write_text(source.read_text())
           PY
-          flutter build apk --release --build-name=0.6.0 --build-number="${GITHUB_RUN_NUMBER}"
+          flutter build apk --release --build-name=0.7.0 --build-number="${GITHUB_RUN_NUMBER}"
           cp build/app/outputs/flutter-apk/app-release.apk "$GITHUB_WORKSPACE/PlezyVisionRemote.apk"
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         with:

@@ -3067,7 +3067,7 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
         final dir=await getApplicationSupportDirectory();
         final file=File('${dir.path}/vision_remote_channels.json');
         final temp=File('${file.path}.tmp');
-        await temp.writeAsString(jsonEncode([for(final c in visible){'id':_remoteChannelId(c),'name':_name(c),'group':c.group,'source':c.sourceName,'sourceId':c.source,'logo':_logo(c),'favorite':ranks.containsKey(c.favoriteId),'favoriteRank':ranks[c.favoriteId],'recordable':_visionRecorder.supported(c),'epgKey':widget.epgId(c),'recordUrl':c.url,'favoriteId':c.favoriteId}]),flush:true);
+        await temp.writeAsString(jsonEncode([for(final c in visible){'id':_remoteChannelId(c),'name':_name(c),'group':c.group,'source':c.sourceName,'sourceId':c.source,'logo':_logo(c),'favorite':ranks.containsKey(c.favoriteId),'favoriteRank':ranks[c.favoriteId],'recordable':_visionRecorder.supported(c),'epgKey':widget.epgId(c),'recordUrl':c.url,'favoriteId':c.favoriteId,'playManifest':c.manifestType??'','playDrm':(c.drmType??'').isNotEmpty||(c.drmLicense??'').isNotEmpty}]),flush:true);
         await temp.rename(file.path);
         await const MethodChannel('com.plezy/vision_remote_probe').invokeMethod<bool>('start',{'secret':_remoteSecret,'catalog':file.path});
       }else{

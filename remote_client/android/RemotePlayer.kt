@@ -1,0 +1,79 @@
+package com.guatifo.plezyremote
+
+import android.content.Context
+import android.net.Uri
+import android.view.View
+import android.widget.FrameLayout
+import android.widget.TextView
+import android.view.Gravity
+import android.graphics.Color
+import androidx.media3.common.MediaItem
+import androidx.media3.common.MimeTypes
+import androidx.media3.common.Player
+import androidx.media3.common.PlaybackException
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.ui.PlayerView
+import io.flutter.plugin.platform.PlatformView
+import io.flutter.plugin.platform.PlatformViewFactory
+import io.flutter.plugin.common.StandardMessageCodec
+import org.json.JSONObject
+import java.security.MessageDigest
+import javax.crypto.Cipher
+import javax.crypto.spec.SecretKeySpec
+import javax.crypto.spec.GCMParameterSpec
+import android.util.Base64
+
+class RemotePlayerFactory:PlatformViewFactory(StandardMessageCodec.INSTANCE) {
+    override fun create(context:Context,viewId:Int,args:Any?):PlatformView =
+        RemotePlayer(context,args as? Map<*,*> ?: emptyMap<String,Any>())
+}
+private class RemotePlayer(context:Context,args:Map<*,*>):PlatformView {
+    private val root=FrameLayout(context).apply{setBackgroundColor(Color.BLACK);keepScreenOn=true}
+    private val view=PlayerView(context)
+    private val error=TextView(context).apply{
+        setTextColor(Color.WHITE);gravity=Gravity.CENTER;setBackgroundColor(Color.BLACK);visibility=View.GONE
+    }
+    private var player:ExoPlayer?=null
+    init {
+        root.addView(view,FrameLayout.LayoutParams(-1,-1))
+        root.addView(error,FrameLayout.LayoutParams(-1,-1))
+        try {
+            val secret=args["secret"] as String
+            val lease=args["lease"] as String
+            val key=MessageDigest.getInstance("SHA-256").digest(("vision-playback-v1:"+secret).toByteArray(Charsets.UTF_8))
+            val cipher=Cipher.getInstance("AES/GCM/NoPadding")
+            cipher.init(Cipher.DECRYPT_MODE,SecretKeySpec(key,"AES"),GCMParameterSpec(128,Base64.decode(args["iv"] as String,Base64.DEFAULT)))
+            cipher.updateAAD(lease.toByteArray(Charsets.UTF_8))
+            val data=JSONObject(String(cipher.doFinal(Base64.decode(args["encrypted"] as String,Base64.DEFAULT)),Charsets.UTF_8))
+            val url=data.getString("url")
+            val uri=Uri.parse(url)
+            require(uri.scheme in listOf("http","https"))
+            val item=MediaItem.Builder().setUri(uri)
+            when(data.optString("manifest").lowercase()){
+                "hls","m3u8"->item.setMimeType(MimeTypes.APPLICATION_M3U8)
+                "dash","mpd"->item.setMimeType(MimeTypes.APPLICATION_MPD)
+            }
+            val exo=ExoPlayer.Builder(context).build()
+            player=exo
+            view.player=exo
+            view.useController=true
+            view.controllerShowTimeoutMs=3000
+            exo.addListener(object:Player.Listener{
+                override fun onPlayerError(e:PlaybackException){
+                    exo.stop()
+                    error.text="No se pudo reproducir el canal ("+e.errorCodeName+"). Vuelve atrás o cambia de canal."
+                    error.visibility=View.VISIBLE
+                }
+            })
+            exo.setMediaItem(item.build())
+            exo.prepare()
+            exo.playWhenReady=true
+        } catch(e:Exception) {
+            player?.release();player=null
+            error.text="No se pudo iniciar el reproductor"
+            error.visibility=View.VISIBLE
+        }
+    }
+    override fun getView():View=root
+    override fun dispose(){view.player=null;player?.release();player=null;root.keepScreenOn=false}
+}

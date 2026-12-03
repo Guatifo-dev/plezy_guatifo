@@ -126,6 +126,10 @@ class _RemoteHomeState extends State<RemoteHome>{
   try{await client.call('/v1/schedule',data:{'channel':p['channel'],'start':p['start'],'stop':p['stop']});if(mounted)ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content:Text('Grabación confirmada por el Fire TV')));}
   catch(e){if(mounted)setState(()=>message=error(e));}finally{if(mounted)setState(()=>busy=false);}
  }
+ Future<void> playChannel(List<Map<String,dynamic>> list,int index)async{
+  final client=api;if(client==null||!client.native)return;
+  await Navigator.push(context,MaterialPageRoute(builder:(_)=>RemotePlayerPage(client:client,channels:List.of(list),initial:index)));
+ }
  Widget logo(Map<String,dynamic> c){final url=c['logo']?.toString()??'';return SizedBox(width:48,height:40,child:url.startsWith('http://')||url.startsWith('https://')?Image.network(url,fit:BoxFit.contain,errorBuilder:(_,__,___)=>const Icon(Icons.tv)):const Icon(Icons.tv));}
  @override Widget build(BuildContext context){
   final connected=api!=null;
@@ -148,7 +152,7 @@ class _RemoteHomeState extends State<RemoteHome>{
     Padding(padding:const EdgeInsets.all(12),child:TextField(controller:search,onChanged:(_)=>setState((){}),decoration:const InputDecoration(prefixIcon:Icon(Icons.search),labelText:'Buscar canales',border:OutlineInputBorder()))),
     Padding(padding:const EdgeInsets.symmetric(horizontal:12),child:Row(children:[FilterChip(label:const Text('Favoritos'),selected:favorites,onSelected:(v)=>setState((){favorites=v;source=null;group=null;})),const SizedBox(width:8),Expanded(child:DropdownButton<String>(isExpanded:true,value:source,hint:const Text('Todas las listas'),items:[const DropdownMenuItem<String>(value:null,child:Text('Todas las listas')),for(final e in sources.entries)DropdownMenuItem(value:e.key,child:Text(e.value,overflow:TextOverflow.ellipsis))],onChanged:favorites?null:(v)=>setState((){source=v;group=null;})))])),
     if(!favorites)Padding(padding:const EdgeInsets.symmetric(horizontal:12),child:DropdownButton<String>(isExpanded:true,value:group,hint:const Text('Todos los grupos'),items:[const DropdownMenuItem<String>(value:null,child:Text('Todos los grupos')),for(final e in groups.entries)DropdownMenuItem(value:e.key,child:Text(e.value,overflow:TextOverflow.ellipsis))],onChanged:(v)=>setState(()=>group=v))),
-    Expanded(child:ListView.builder(itemCount:visible.length,itemBuilder:(_,i){final c=visible[i];return ListTile(leading:logo(c),title:Text(c['name']?.toString()??''),subtitle:Text('${c['source']} · ${c['group']}'),trailing:const Icon(Icons.chevron_right),onTap:()=>guide(c));})),
+    Expanded(child:ListView.builder(itemCount:visible.length,itemBuilder:(_,i){final c=visible[i];return ListTile(leading:logo(c),title:Text(c['name']?.toString()??''),subtitle:Text('${c['source']} · ${c['group']}'),trailing:Row(mainAxisSize:MainAxisSize.min,children:[if(api!.native)IconButton(icon:const Icon(Icons.play_circle_outline),tooltip:'Reproducir',onPressed:()=>playChannel(visible,i)),const Icon(Icons.chevron_right)]),onTap:()=>guide(c));})),
    ]else if(tab==2)...[
     Padding(padding:const EdgeInsets.all(12),child:TextField(controller:programmeSearch,onSubmitted:(_)=>findProgrammes(),decoration:InputDecoration(labelText:'Buscar programas EPG',border:const OutlineInputBorder(),suffixIcon:IconButton(onPressed:busy?null:findProgrammes,icon:const Icon(Icons.search))))),
     Expanded(child:ListView.builder(itemCount:programmes.length,itemBuilder:(_,i){final p=programmes[i];return Card(child:ExpansionTile(leading:logo(p),title:EpgColorText((p['coloredTitle']??p['title']??'').toString()),subtitle:Text('${p['name']} · ${time(p['start'])}'),children:[ProgrammeDetails(programme:p),RecordingControl(client:api!,programme:p,channel:p['channel'].toString())]));})),
@@ -159,6 +163,84 @@ class _RemoteHomeState extends State<RemoteHome>{
   ])),bottomNavigationBar:connected?NavigationBar(selectedIndex:tab,onDestinationSelected:(v){setState(()=>tab=v);if(v==1)loadRecordings();},destinations:const [NavigationDestination(icon:Icon(Icons.tv),label:'Canales y EPG'),NavigationDestination(icon:Icon(Icons.video_library),label:'Grabaciones'),NavigationDestination(icon:Icon(Icons.search),label:'Buscar EPG')]):null));
  }
 }
+
+class RemotePlayerPage extends StatefulWidget {
+ const RemotePlayerPage({super.key,required this.client,required this.channels,required this.initial});
+ final RemoteApi client;final List<Map<String,dynamic>> channels;final int initial;
+ @override State<RemotePlayerPage> createState()=>_RemotePlayerPageState();
+}
+class _RemotePlayerPageState extends State<RemotePlayerPage> with WidgetsBindingObserver {
+ late int index=widget.initial;
+ Map<String,dynamic>? stream;
+ Timer? timer,watchdog;
+ bool busy=false,closed=false,full=false,renewing=false;
+ String message='';
+ int generation=0;
+ @override void initState(){super.initState();WidgetsBinding.instance.addObserver(this);open(index);}
+ Future<void> release(Map<String,dynamic>? old)async{
+  if(old==null)return;
+  try{await widget.client.call('/v1/playback/release',data:{'lease':old['lease']}).timeout(const Duration(seconds:3));}catch(_){}
+ }
+ void clearTimers(){timer?.cancel();watchdog?.cancel();}
+ void armWatchdog(){watchdog?.cancel();watchdog=Timer(const Duration(seconds:15),()=>stop('Se perdió la autorización de reproducción'));}
+ Future<void> stop(String why)async{
+  generation++;clearTimers();final old=stream;stream=null;
+  if(mounted)setState((){busy=false;message=why;});
+  await WidgetsBinding.instance.endOfFrame;
+  await release(old);
+ }
+ Future<void> open(int next)async{
+  if(busy||closed||next<0||next>=widget.channels.length)return;
+  final epoch=++generation;clearTimers();final old=stream;
+  setState((){stream=null;busy=true;message='';index=next;});
+  await WidgetsBinding.instance.endOfFrame;
+  await release(old);
+  if(!mounted||closed||epoch!=generation)return;
+  try{
+   final value=await widget.client.call('/v1/playback',data:{'channel':widget.channels[next]['id']});
+   if(!mounted||closed||epoch!=generation){await release(value);return;}
+   setState(()=>stream=value);armWatchdog();
+   timer=Timer.periodic(const Duration(seconds:5),(_)=>renew());
+  }catch(e){if(mounted&&epoch==generation)setState(()=>message=e.toString().replaceFirst('Exception: ',''));}
+  finally{if(mounted&&epoch==generation)setState(()=>busy=false);}
+ }
+ Future<void> renew()async{
+  final current=stream;if(current==null||renewing)return;renewing=true;
+  try{await widget.client.call('/v1/playback/renew',data:{'lease':current['lease']}).timeout(const Duration(seconds:5));if(mounted&&identical(stream,current))armWatchdog();}
+  catch(_){if(mounted&&identical(stream,current))await stop('Reproducción detenida: conexión no disponible o reservada para grabaciones');}
+  finally{renewing=false;}
+ }
+ Future<void> toggleFull()async{
+  setState(()=>full=!full);
+  await SystemChrome.setPreferredOrientations(full?[DeviceOrientation.landscapeLeft,DeviceOrientation.landscapeRight]:[DeviceOrientation.portraitUp]);
+  await SystemChrome.setEnabledSystemUIMode(full?SystemUiMode.immersiveSticky:SystemUiMode.edgeToEdge);
+ }
+ @override void didChangeAppLifecycleState(AppLifecycleState state){
+  if(state==AppLifecycleState.paused||state==AppLifecycleState.detached||state==AppLifecycleState.hidden){unawaited(stop('Reproducción pausada al salir de la aplicación'));}
+ }
+ @override void dispose(){
+  closed=true;generation++;WidgetsBinding.instance.removeObserver(this);clearTimers();unawaited(release(stream));
+  unawaited(SystemChrome.setPreferredOrientations([DeviceOrientation.portraitUp]));unawaited(SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge));super.dispose();
+ }
+ @override Widget build(BuildContext context){
+  final c=widget.channels[index],data=stream;
+  final video=data==null?Center(child:busy?const CircularProgressIndicator():Padding(padding:const EdgeInsets.all(20),child:Text(message.isEmpty?'Sin reproducción':message,textAlign:TextAlign.center))):AndroidView(key:ValueKey(data['lease']),viewType:'vision-remote-player',creationParams:{...data,'secret':widget.client.secret},creationParamsCodec:const StandardMessageCodec());
+  final controls=Row(mainAxisAlignment:MainAxisAlignment.spaceEvenly,children:[
+   IconButton(onPressed:busy||index==0?null:()=>open(index-1),icon:const Icon(Icons.skip_previous),tooltip:'Canal anterior'),
+   if(data==null&&!busy)IconButton(onPressed:()=>open(index),icon:const Icon(Icons.refresh),tooltip:'Reintentar'),
+   Flexible(child:Text(c['name']?.toString()??'',maxLines:1,overflow:TextOverflow.ellipsis)),
+   IconButton(onPressed:busy||index+1>=widget.channels.length?null:()=>open(index+1),icon:const Icon(Icons.skip_next),tooltip:'Canal siguiente'),
+   IconButton(onPressed:toggleFull,icon:Icon(full?Icons.fullscreen_exit:Icons.fullscreen),tooltip:'Pantalla completa'),
+  ]);
+  return Scaffold(backgroundColor:Colors.black,appBar:full?null:AppBar(title:Text(c['name']?.toString()??'TV en vivo')),body:SafeArea(child:Column(children:[
+   if(full)Align(alignment:Alignment.centerLeft,child:IconButton(onPressed:()=>Navigator.pop(context),icon:const Icon(Icons.arrow_back))),
+   if(full)Expanded(child:video)else AspectRatio(aspectRatio:16/9,child:video),
+   controls,
+   if(!full)Expanded(child:Center(child:Text('${c['source']} · ${c['group']}'))),
+  ])));
+ }
+}
+
 class GuidePage extends StatefulWidget{
  const GuidePage({super.key,required this.client,required this.channel});
  final RemoteApi client;final Map<String,dynamic> channel;
