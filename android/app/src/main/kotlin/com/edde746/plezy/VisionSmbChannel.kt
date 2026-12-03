@@ -264,6 +264,65 @@ object VisionSmbChannel {
       }
     }
   }
+  private fun storageRefs(context:Context,target:Map<String,String>,name:String):List<Pair<String,JSONObject>> =
+    VisionRecordingStore.entries(VisionRecordingStore.read(context)).filter { (_,j)->
+      val t=j.optJSONObject("smbTarget")
+      t!=null && listOf("host","share","dir").all{t.optString(it)==target[it]} &&
+        (j.optString("smbFile")==name||j.optString("smbPartial")==name)
+    }
+  private fun recordingStorage(context:Context):String{
+    val target=recordingTarget(context)
+    return withRecordingShare(context,target){disk,dir->
+      val files=org.json.JSONArray()
+      var bytes=0L
+      if(dir.isEmpty()||disk.folderExists(dir)){
+        for(item in disk.list(dir)){
+          val name=item.fileName
+          if((item.fileAttributes and 16L)!=0L||!name.matches(Regex("[A-Za-z0-9 _-]{1,200}\\.ts(?:\\.part)?")))continue
+          val refs=storageRefs(context,target,name)
+          val hasMeta=name.endsWith(".ts")&&disk.fileExists(sidecar(dir,name))
+          val meta=if(hasMeta)try{JSONObject(String(read(disk,sidecar(dir,name)),Charsets.UTF_8))}catch(_:Exception){null}else null
+          val active=refs.any{VisionRecordingStore.owned.contains(it.first)||it.second.optString("state") in listOf("recording","stopping")}
+          bytes+=item.endOfFile
+          files.put(JSONObject().put("name",name).put("bytes",item.endOfFile).put("active",active)
+            .put("orphan",refs.isEmpty()&&meta==null).put("title",refs.firstOrNull()?.second?.optString("title")?:meta?.optString("title",name)?:name))
+        }
+      }
+      val info=disk.shareInformation
+      JSONObject().put("total",info.totalSpace).put("free",info.freeSpace).put("recordings",bytes).put("files",files).toString()
+    }
+  }
+  private fun manageRecordingStorage(context:Context,name:String,recover:Boolean){
+    val target=recordingTarget(context)
+    withRecordingShare(context,target){disk,dir->
+      val path=recordingPath(dir,name)
+      val refs=storageRefs(context,target,name)
+      require(refs.none{VisionRecordingStore.owned.contains(it.first)||it.second.optString("state") in listOf("recording","stopping")}){"Grabación en curso"}
+      // Exclusive handle also protects captures and playback on another device.
+      val access=if(recover)EnumSet.of(AccessMask.GENERIC_READ,AccessMask.DELETE) else EnumSet.of(AccessMask.DELETE)
+      val finalName=name.removeSuffix(".part")
+      disk.openFile(path,access,null,EnumSet.noneOf(SMB2ShareAccess::class.java),SMB2CreateDisposition.FILE_OPEN,null).use{file->
+        if(recover){
+          val probe=ByteArray(377)
+          require(file.read(probe,0L,0,probe.size)==probe.size&&listOf(0,188,376).all{(probe[it].toInt() and 255)==0x47}){"No es un archivo MPEG-TS válido"}
+          if(name!=finalName)file.rename(recordingPath(dir,finalName),false)
+        }else{
+          file.deleteOnClose()
+        }
+      }
+      if(recover){
+        val size=disk.getFileInformation(recordingPath(dir,finalName)).standardInformation.endOfFile
+        val now=System.currentTimeMillis()
+        val meta=refs.firstOrNull()?.second?:JSONObject().put("title",finalName).put("name","Recuperada").put("start",now).put("stop",now)
+        meta.put("bytes",size).put("state","stopped")
+        if(!disk.fileExists(sidecar(dir,finalName)))publishRecording(disk,dir,finalName,meta)
+        for((key,_) in refs)VisionRecordingStore.patch(context,key){it.put("smbFile",finalName);it.remove("smbPartial");it.put("bytes",size);it.put("state","stopped");it.put("writing",false)}
+      }else{
+        if(name.endsWith(".ts")&&disk.fileExists(sidecar(dir,name)))disk.rm(sidecar(dir,name))
+        for((key,_) in refs)VisionRecordingStore.patch(context,key){it.remove("smbFile");it.remove("smbPartial");it.put("bytes",0);it.put("reason","Archivo eliminado")}
+      }
+    }
+  }
   private class RemoteReader(val client:SMBClient,val connection:com.hierynomus.smbj.connection.Connection,
     val disk:DiskShare,val file:com.hierynomus.smbj.share.File,val size:Long,val growing:Boolean){
     fun length():Long=if(growing)file.getFileInformation().standardInformation.endOfFile else size
@@ -464,6 +523,8 @@ object VisionSmbChannel {
               check(prefs.edit().putString(kind+"Share",share).putString(kind,dir).commit())
               true
             }
+            "recordingStorage" -> recordingStorage(app)
+            "recordingManageStorage" -> {manageRecordingStorage(app,call.argument<String>("name")!!,call.argument<Boolean>("recover")==true);true}
             "recordingCatalog" -> catalog(app)
             "recordingDelete" -> {deleteRecording(app,targetFrom(app,call.argument<String>("target")),call.argument<String>("name")!!);true}
             "testRecording" -> withRecordingShare(app,recordingTarget(app)){disk,dir->
