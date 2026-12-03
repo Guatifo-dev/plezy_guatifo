@@ -14,12 +14,26 @@ Cliente de Plex basado en [Plezy](https://github.com/edde746/plezy), adaptado y 
 
 ---
 
-## Nueva versión 2.1.0 — Grabaciones, Timeshift y mejoras IPTV
+## Nueva versión 2.1.0 — Failover automático, Grabaciones, Timeshift y Chase Play
+
+**La gran novedad: Failover inteligente.** Asocia varias fuentes de un canal, incluso de distintos proveedores, para que Plezy Vision pueda cambiar automáticamente a una alternativa cuando la reproducción falla, manteniendo el nombre, el logo y la EPG del canal.
+
+### Failover inteligente y fuentes alternativas — novedad destacada
+
+- Asocia un mismo canal con varias fuentes, incluso de diferentes proveedores.
+- Define la fuente principal y el orden de prioridad de las alternativas.
+- Conmutación automática ante errores de reproducción, con tiempo de espera configurable y recorrido circular de las fuentes.
+- Nombre, logotipo y EPG comunes para todo el grupo asociado, sin perder la identidad al cambiar de fuente principal.
+- Conservación del contexto de navegación, posición y numeración del canal original.
+- Selección manual de fuentes alternativas y vista previa con información técnica durante su asociación.
+- Asociaciones persistentes al reiniciar la aplicación.
+
+### Otras novedades
 
 - Grabaciones inmediatas y programadas, locales o en red SMB.
 - Grabaciones simultáneas con detección de límites por lista y gestión de conflictos.
 - Timeshift y Chase Play en canales y grabaciones compatibles.
-- Fuentes alternativas, failover, recordatorios EPG y opciones de organización.
+- Recordatorios EPG y opciones de organización.
 - Fila de grabaciones en Discover, temas personalizables y gestión de almacenamiento local/SMB.
 
 [Consultar el changelog completo](CHANGELOG.md)
