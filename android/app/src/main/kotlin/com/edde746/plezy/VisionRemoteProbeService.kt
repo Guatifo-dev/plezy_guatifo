@@ -75,6 +75,21 @@ class VisionRemoteProbeService : Service() {
             if (b < 0 || b == 10) break
             if (b != 13) line.append(b.toChar())
         }
+        // Consume all request headers before closing the TCP connection.
+        var headerBytes = 0
+        var lineBytes = 0
+        while (headerBytes < 16384) {
+            val b = input.read()
+            if (b < 0) return
+            headerBytes++
+            if (b == 10) {
+                if (lineBytes == 0) break
+                lineBytes = 0
+            } else if (b != 13) {
+                lineBytes++
+            }
+        }
+        if (headerBytes >= 16384) return
         val ok = line.toString().startsWith("GET /health HTTP/")
         val body = if (ok) "{\"ok\":true,\"service\":\"native-probe\"}" else "{\"error\":\"not found\"}"
         val bytes = body.toByteArray(Charsets.UTF_8)
@@ -83,6 +98,7 @@ class VisionRemoteProbeService : Service() {
         output.write(("HTTP/1.1 $status\r\nContent-Type: application/json\r\nCache-Control: no-store\r\nConnection: close\r\nContent-Length: ${bytes.size}\r\n\r\n").toByteArray(Charsets.US_ASCII))
         output.write(bytes)
         output.flush()
+        socket.shutdownOutput()
         if (ok) Log.i("VisionRemoteProbe", "Health request answered")
     }
 
