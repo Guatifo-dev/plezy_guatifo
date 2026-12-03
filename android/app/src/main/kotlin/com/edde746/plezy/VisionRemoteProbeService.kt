@@ -18,6 +18,11 @@ import java.net.ServerSocket
 import java.net.Socket
 import java.net.SocketTimeoutException
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.ThreadPoolExecutor
+import java.util.concurrent.ArrayBlockingQueue
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.RejectedExecutionException
+import java.util.concurrent.ConcurrentHashMap
 import java.io.File
 import java.security.MessageDigest
 import javax.crypto.Mac
@@ -31,12 +36,15 @@ class VisionRemoteProbeService : Service() {
     private val running = AtomicBoolean(false)
     @Volatile private var listener: ServerSocket? = null
     private var worker: Thread? = null
+    private val clients = ThreadPoolExecutor(4,4,0L,TimeUnit.MILLISECONDS,ArrayBlockingQueue<Runnable>(16))
+    private val searchBusy = AtomicBoolean(false)
+    private val sourceHashes = ConcurrentHashMap<String,String>()
     @Volatile private var secret = ""
     @Volatile private var catalogPath = ""
     private var cachedCatalog: JSONArray? = null
     private var cachedStamp = -1L
     private var cachedPath = ""
-    private fun catalog(): JSONArray {
+    @Synchronized private fun catalog(): JSONArray {
         val file = File(catalogPath)
         val stamp = file.lastModified()
         if (cachedCatalog == null || cachedPath != catalogPath || cachedStamp != stamp) {
@@ -56,16 +64,19 @@ class VisionRemoteProbeService : Service() {
             val source = a.getString(0)
             val id = a.getString(1)
             if (source.isEmpty() || id.isEmpty()) null else {
-                val hash = MessageDigest.getInstance("SHA-256").digest(source.toByteArray(Charsets.UTF_8))
-                    .joinToString("") { "%02x".format(it.toInt() and 255) }
+                val hash = sourceHashes.computeIfAbsent(source) { key ->
+                    MessageDigest.getInstance("SHA-256").digest(key.toByteArray(Charsets.UTF_8))
+                        .joinToString("") { "%02x".format(it.toInt() and 255) }
+                }
                 Pair(hash,id)
             }
         } catch (_: Exception) { null }
     }
     private val colorTags = Regex("""\[COLOR\s+[^\]]+\]|\[/COLOR\]""", RegexOption.IGNORE_CASE)
     private fun plain(s: String) = colorTags.replace(s, "")
+    private val marks = Regex("\\p{M}+")
     private fun normalized(s: String) = Normalizer.normalize(plain(s).lowercase(Locale.ROOT).replace("ñ", "\u0001"), Normalizer.Form.NFD)
-        .replace(Regex("\\p{M}+"), "").replace("\u0001", "ñ")
+        .replace(marks, "").replace("\u0001", "ñ")
     private fun programme(row: Cursor, c: JSONObject): JSONObject {
         val rawTitle = row.getString(3) ?: ""
         var title = rawTitle
@@ -116,12 +127,17 @@ class VisionRemoteProbeService : Service() {
                 val where = if(search) "stop>?" else "stop>? AND channel=?"
                 val args = if(search) arrayOf(now.toString()) else arrayOf(now.toString(),channels.keys.first())
                 val limit = if(search) "" else " LIMIT 100"
-                db.rawQuery("SELECT channel,start,stop,title,description,poster,$subtitle,$year FROM programmes WHERE $where ORDER BY start$limit",args).use { rows ->
+                val projection = if(search) "channel,start,stop,title,rowid" else "channel,start,stop,title,description,poster,$subtitle,$year"
+                db.rawQuery("SELECT $projection FROM programmes WHERE $where ORDER BY start$limit",args).use { rows ->
                     var count = 0
                     while(rows.moveToNext()) {
                         val c = channels[rows.getString(0)] ?: continue
                         if(search && !terms.all { normalized(rows.getString(3) ?: "").contains(it) }) continue
-                        result.add(programme(rows,c))
+                        if(search) {
+                            db.rawQuery("SELECT channel,start,stop,title,description,poster,$subtitle,$year FROM programmes WHERE rowid=?",arrayOf(rows.getLong(4).toString())).use { detail ->
+                                if(detail.moveToFirst()) result.add(programme(detail,c))
+                            }
+                        } else result.add(programme(rows,c))
                         if(++count >= if(search) 300 else 100) break
                     }
                 }
@@ -170,7 +186,10 @@ class VisionRemoteProbeService : Service() {
             Log.i("VisionRemoteProbe", "Listening on 8766")
             while (running.get()) {
                 try {
-                    server.accept().use { socket -> handle(socket) }
+                    val socket = server.accept()
+                    try {
+                        clients.execute { socket.use { try { handle(it) } catch (e: Exception) { Log.w("VisionRemoteProbe", "Client request failed", e) } } }
+                    } catch (_: RejectedExecutionException) { socket.close() }
                 } catch (_: SocketTimeoutException) {
                 } catch (e: Exception) {
                     if (running.get()) Log.w("VisionRemoteProbe", "Connection failed", e)
@@ -230,18 +249,20 @@ class VisionRemoteProbeService : Service() {
             val now = System.currentTimeMillis()
             val stamp = headers["x-vision-time"]?.toLongOrNull() ?: 0L
             val provided = headers["x-vision-mac"] ?: ""
-            nonces.entries.removeAll { now - it.value > 120000 }
-            val valid = secret.isNotEmpty() && nonce.matches(Regex("[a-f0-9]{32}")) &&
-                stamp in (now - 60000)..(now + 60000) && !nonces.containsKey(nonce) &&
-                MessageDigest.isEqual(provided.toByteArray(), mac("GET\n$target\n$stamp\n$nonce\n").toByteArray())
-            if (!valid) {
+            val auth = synchronized(nonces) {
+                nonces.entries.removeAll { now - it.value > 120000 }
+                val valid = secret.isNotEmpty() && nonce.matches(Regex("[a-f0-9]{32}")) &&
+                    stamp in (now - 60000)..(now + 60000) && !nonces.containsKey(nonce) &&
+                    MessageDigest.isEqual(provided.toByteArray(), mac("GET\n$target\n$stamp\n$nonce\n").toByteArray())
+                if (!valid) 401 else if (nonces.size >= 4096) 429 else { nonces[nonce] = now; 200 }
+            }
+            if (auth == 401) {
                 statusCode = 401
                 body = """{"error":"Clave incorrecta o reloj desajustado"}"""
-            } else if (nonces.size >= 4096) {
+            } else if (auth == 429) {
                 statusCode = 429
                 body = """{"error":"Demasiadas peticiones"}"""
             } else {
-                nonces[nonce] = now
                 signed = true
                 try {
                     val path = target.substringBefore('?')
@@ -264,8 +285,22 @@ class VisionRemoteProbeService : Service() {
                             statusCode = 400
                             body = """{"error":"Introduce entre 2 y 160 caracteres"}"""
                         } else {
-                            body = readGuide(target,path == "/v1/search").toString()
-                            statusCode = 200
+                            val searching = path == "/v1/search"
+                            if (searching && !searchBusy.compareAndSet(false,true)) {
+                                statusCode = 429
+                                body = """{"error":"Hay otra búsqueda en curso"}"""
+                            } else {
+                                val started = android.os.SystemClock.elapsedRealtime()
+                                try {
+                                    body = readGuide(target,searching).toString()
+                                    statusCode = 200
+                                } finally {
+                                    if(searching) {
+                                        searchBusy.set(false)
+                                        Log.i("VisionRemoteProbe", "EPG search duration: " + (android.os.SystemClock.elapsedRealtime()-started) + " ms")
+                                    }
+                                }
+                            }
                         }
                     }
                 } catch (e: Exception) {
@@ -290,6 +325,7 @@ class VisionRemoteProbeService : Service() {
         running.set(false)
         try { listener?.close() } catch (_: Exception) {}
         worker?.interrupt()
+        clients.shutdownNow()
         Log.i("VisionRemoteProbe", "Stopped")
         super.onDestroy()
     }
