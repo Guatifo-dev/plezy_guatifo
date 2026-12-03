@@ -27,7 +27,7 @@ internal object VisionStreamHub {
     private val routes = LinkedHashMap<String, String>(16, 0.75f, true)
     private var server: ServerSocket? = null
 
-    fun urlFor(raw: String): String = synchronized(lock) {
+    fun urlFor(raw: String, recording: Boolean = false): String = synchronized(lock) {
         val parsed = URL(raw)
         require(parsed.protocol in listOf("http", "https") && parsed.host.isNotEmpty())
         val listener = server ?: ServerSocket(0, 16, InetAddress.getByName("127.0.0.1")).also { socket ->
@@ -51,12 +51,12 @@ internal object VisionStreamHub {
                 if (entry.key != token && !sources.containsKey(entry.value)) iter.remove()
             }
         }
-        "http://127.0.0.1:${listener.localPort}/$token.ts"
+        "http://127.0.0.1:${listener.localPort}/$token.ts" + if (recording) "?rec=1" else ""
     }
 
-    private class Consumer(val socket: Socket) {
-        // At most about 6 MiB of shared immutable blocks per consumer.
-        val queue = ArrayBlockingQueue<ByteArray>(512)
+    private class Consumer(val socket: Socket, val recording: Boolean) {
+        // Keep bounded queues; capture can absorb a larger initial burst.
+        val queue = ArrayBlockingQueue<ByteArray>(if (recording) 1024 else 512)
         @Volatile var closed = false
         fun close() {
             closed = true
@@ -111,7 +111,7 @@ internal object VisionStreamHub {
 
     private fun serve(socket: Socket) {
         var source: Source? = null
-        val consumer = Consumer(socket)
+        var consumer: Consumer? = null
         try {
             socket.soTimeout = 5000
             socket.tcpNoDelay = true
@@ -125,11 +125,13 @@ internal object VisionStreamHub {
             if (!complete) return
             val token = request[1].substringBefore('?').removePrefix("/").removeSuffix(".ts")
             val raw = synchronized(lock) { routes[token] } ?: return
+            val client = Consumer(socket, request[1].substringAfter('?', "") == "rec=1")
+            consumer = client
             // A just-closed source may still be unwinding its blocking HTTP read.
             val until = System.nanoTime() + TimeUnit.SECONDS.toNanos(5)
             while (source == null) {
                 synchronized(lock) {
-                    if (sources[raw]?.ended != true) source = attach(raw, consumer)
+                    if (sources[raw]?.ended != true) source = attach(raw, client)
                 }
                 if (source != null) break
                 if (System.nanoTime() >= until) throw IOException("Previous source closing")
@@ -139,15 +141,17 @@ internal object VisionStreamHub {
             output.write(("HTTP/1.1 200 OK\r\nContent-Type: video/mp2t\r\n" +
                 "Cache-Control: no-store\r\nAccept-Ranges: none\r\nConnection: close\r\n\r\n").toByteArray(Charsets.US_ASCII))
             output.flush()
-            while (!consumer.closed) {
-                val block = consumer.queue.poll(1, TimeUnit.SECONDS)
+            while (!client.closed) {
+                val block = client.queue.poll(1, TimeUnit.SECONDS)
                 if (block != null) output.write(block)
                 else if (source?.ended == true) break
             }
         } catch (_: Exception) {
             // Normal channel change and recorder stop also close their socket.
         } finally {
-            source?.let { detach(it, consumer) } ?: consumer.close()
+            val client = consumer
+            if (client != null) { source?.let { detach(it, client) } ?: client.close() }
+            else try { socket.close() } catch (_: IOException) {}
         }
     }
 
@@ -183,15 +187,25 @@ internal object VisionStreamHub {
                     val aligned = pending / 188 * 188
                     if (aligned == 0) continue
                     val block = buffer.copyOf(aligned)
-                    synchronized(lock) {
-                        for (consumer in source.consumers.toList()) {
-                            if (!consumer.queue.offer(block)) {
-                                Log.w(TAG, "Slow consumer disconnected")
-                                consumer.close()
-                                source.consumers.remove(consumer)
+                    val subscribers = synchronized(lock) { source.consumers.toList() }
+                    // Never wait on a recorder while holding the global hub lock.
+                    // Independent streams must not interfere with each other.
+                    for (consumer in subscribers.sortedBy { it.recording }) {
+                        if (consumer.closed) continue
+                        var accepted = consumer.queue.offer(block)
+                        if (!accepted && consumer.recording) {
+                            val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(15)
+                            while (!accepted && !consumer.closed && !source.ended) {
+                                val shared = synchronized(lock) { source.consumers.any { it !== consumer && !it.closed } }
+                                // A sole recorder can pace its upstream; a shared viewer must not freeze for seconds.
+                                if (shared || System.nanoTime() >= deadline) break
+                                accepted = consumer.queue.offer(block, 100, TimeUnit.MILLISECONDS)
                             }
                         }
-                        if (source.consumers.isEmpty()) source.ended = true
+                        if (!accepted && !consumer.closed) {
+                            Log.w(TAG, if (consumer.recording) "Recorder queue saturated; capture disconnected" else "Slow consumer disconnected")
+                            detach(source, consumer)
+                        }
                     }
                     pending -= aligned
                     if (pending > 0) System.arraycopy(buffer, aligned, buffer, 0, pending)
