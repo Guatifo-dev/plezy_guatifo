@@ -84,6 +84,15 @@ class _RemoteHomeState extends State<RemoteHome>{
   try{final result=await client.call('/v1/recordings');if(mounted&&identical(api,client))setState(()=>recordings=rows(result['items'])..sort((a,b)=>(b['start'] as num? ?? 0).compareTo(a['start'] as num? ?? 0)));}
   catch(_){}finally{refreshingRecordings=false;}
  }
+ Future<void> recordingInfo(Map<String,dynamic> r)async{
+  await showDialog<void>(context:context,builder:(ctx)=>AlertDialog(title:EpgColorText((r['coloredTitle']??r['title']??'').toString()),content:SingleChildScrollView(child:Column(mainAxisSize:MainAxisSize.min,children:[Text('${r['name']} · ${time(r['programmeStart']??r['start'])}'),RecordingStatus(state:r['state']?.toString()??''),ProgrammeDetails(programme:{...r,'coloredDescription':r['description']}),if(r['sourceLabel']!=null)Text(r['sourceLabel'].toString())])),actions:[TextButton(onPressed:()=>Navigator.pop(ctx),child:const Text('Cerrar'))]));
+ }
+ Future<void> deleteRecording(Map<String,dynamic> r)async{
+  final client=api;if(client==null||['scheduled','recording','stopping'].contains(r['state']))return;
+  final ok=await showDialog<bool>(context:context,builder:(ctx)=>AlertDialog(title:const Text('Eliminar grabación'),content:Text('¿Eliminar definitivamente ${r['title']} y su archivo?'),actions:[TextButton(onPressed:()=>Navigator.pop(ctx,false),child:const Text('Cancelar')),FilledButton(onPressed:()=>Navigator.pop(ctx,true),child:const Text('Eliminar'))]));
+  if(ok!=true||!mounted)return;
+  try{await client.call('/v1/delete',data:{'id':r['id']});await loadRecordings();}catch(e){if(mounted)setState(()=>message=error(e));}
+ }
  Future<void> manageRecording(Map<String,dynamic> r)async{
   final client=api;if(client==null||!['scheduled','recording'].contains(r['state']))return;
   final action=r['state']=='scheduled'?'Cancelar':'Detener';
@@ -140,7 +149,7 @@ class _RemoteHomeState extends State<RemoteHome>{
     Expanded(child:ListView.builder(itemCount:programmes.length,itemBuilder:(_,i){final p=programmes[i];return Card(child:ExpansionTile(leading:logo(p),title:EpgColorText((p['coloredTitle']??p['title']??'').toString()),subtitle:Text('${p['name']} · ${time(p['start'])}'),children:[ProgrammeDetails(programme:p),RecordingControl(client:api!,programme:p,channel:p['channel'].toString())]));})),
    ]else...[
     Align(alignment:Alignment.centerRight,child:TextButton.icon(onPressed:busy?null:loadRecordings,icon:const Icon(Icons.refresh),label:const Text('Actualizar'))),
-    Expanded(child:ListView.builder(itemCount:recordings.length,itemBuilder:(_,i){final r=recordings[i];return ListTile(leading:const Icon(Icons.fiber_manual_record,color:Colors.redAccent),title:Text(r['title']?.toString()??''),subtitle:Text('${r['name']} · ${time(r['start'])}'),trailing:RecordingStatus(state:r['state']?.toString()??''),onTap:()=>manageRecording(r));})),
+    Expanded(child:ListView.builder(itemCount:recordings.length,itemBuilder:(_,i){final r=recordings[i];return RecordingSwipeRow(key:ValueKey(r['id']),recording:r,time:time(r['start']),onManage:()=>manageRecording(r),onDelete:()=>deleteRecording(r),onInfo:()=>recordingInfo(r));})),
    ],
   ])),bottomNavigationBar:connected?NavigationBar(selectedIndex:tab,onDestinationSelected:(v){setState(()=>tab=v);if(v==1)loadRecordings();},destinations:const [NavigationDestination(icon:Icon(Icons.tv),label:'Canales y EPG'),NavigationDestination(icon:Icon(Icons.video_library),label:'Grabaciones'),NavigationDestination(icon:Icon(Icons.search),label:'Buscar EPG')]):null));
  }
@@ -295,5 +304,36 @@ class _RecordingControlState extends State<RecordingControl>{
    if(state.isNotEmpty)RecordingStatus(state:state),
    if(active||(!finished&&widget.programme['recordable']==true))FilledButton.icon(onPressed:busy||state=='stopping'?null:act,icon:Icon(active?Icons.stop:Icons.fiber_manual_record),label:Text(state=='scheduled'?'Cancelar':state=='recording'?'Detener':state=='stopping'?'Deteniendo':'Grabar')),
   ]));
+ }
+}
+
+class RecordingSwipeRow extends StatefulWidget{
+ const RecordingSwipeRow({super.key,required this.recording,required this.time,required this.onManage,required this.onDelete,required this.onInfo});
+ final Map<String,dynamic> recording;final String time;final VoidCallback onManage,onDelete,onInfo;
+ @override State<RecordingSwipeRow> createState()=>_RecordingSwipeRowState();
+}
+class _RecordingSwipeRowState extends State<RecordingSwipeRow>{
+ double offset=0;
+ @override Widget build(BuildContext context){
+  final r=widget.recording,state=r['state']?.toString()??'';
+  final active=['scheduled','recording','stopping'].contains(state);
+  final actions=<({IconData icon,String label,Color color,VoidCallback? action})>[
+   if(active)(icon:state=='scheduled'?Icons.event_busy:Icons.stop,label:state=='scheduled'?'Cancelar':'Detener',color:Colors.red.shade700,action:state=='stopping'?null:widget.onManage),
+   if(!active)(icon:Icons.play_arrow,label:'Reproducir',color:Colors.grey.shade800,action:null),
+   (icon:Icons.info_outline,label:'Información',color:Colors.blueGrey.shade700,action:widget.onInfo),
+   if(!active)(icon:Icons.delete_outline,label:'Eliminar',color:Colors.red.shade700,action:widget.onDelete),
+  ];
+  return LayoutBuilder(builder:(context,constraints){
+   final width=(actions.length*88.0).clamp(0.0,constraints.maxWidth*0.86).toDouble();
+   final shown=offset.clamp(0.0,width).toDouble();
+   return ClipRect(child:GestureDetector(
+    onHorizontalDragUpdate:(d)=>setState(()=>offset=(offset-d.delta.dx).clamp(0.0,width).toDouble()),
+    onHorizontalDragEnd:(d)=>setState(()=>offset=d.primaryVelocity!=null&&d.primaryVelocity! < -200?width:d.primaryVelocity!=null&&d.primaryVelocity! > 200?0:shown>width/2?width:0),
+    child:Stack(children:[
+     Positioned.fill(child:Align(alignment:Alignment.centerRight,child:SizedBox(width:width,child:Row(children:[for(final a in actions)Expanded(child:Material(color:a.color,child:InkWell(onTap:a.action==null?null:(){setState(()=>offset=0);a.action!();},child:Center(child:Column(mainAxisSize:MainAxisSize.min,children:[Icon(a.icon,color:a.action==null?Colors.white38:Colors.white),Text(a.label,style:TextStyle(fontSize:11,color:a.action==null?Colors.white38:Colors.white),textAlign:TextAlign.center)])))))]))))),
+     Transform.translate(offset:Offset(-shown,0),child:Material(color:Theme.of(context).scaffoldBackgroundColor,child:ListTile(leading:const Icon(Icons.fiber_manual_record,color:Colors.redAccent),title:Text(r['title']?.toString()??''),subtitle:Text('${r['name']} · ${widget.time}'),trailing:RecordingStatus(state:state),onTap:()=>setState(()=>offset=shown>0?0:width)))),
+    ]),
+   ));
+  });
  }
 }
