@@ -90,12 +90,14 @@ ThemeData _iptvTheme(ThemeData base,_VisionPalette p){
 }
 
 class _VisionThemeEditor extends StatefulWidget {
-  const _VisionThemeEditor({required this.initial});
+  const _VisionThemeEditor({required this.initial,required this.saved});
+  final Map<String,_VisionPalette> saved;
   final _VisionPalette initial;
   @override State<_VisionThemeEditor> createState()=>_VisionThemeEditorState();
 }
 class _VisionThemeEditorState extends State<_VisionThemeEditor>{
   late _VisionPalette draft=widget.initial;
+  late final Map<String,_VisionPalette> themes={...widget.saved,widget.initial.name:widget.initial};
   static const choices=[Color(0xFF000000),Color(0xFF10151D),Color(0xFF1B202A),Color(0xFF242A36),Color(0xFF374151),Color(0xFFFFFFFF),Color(0xFFB0B8C5),Color(0xFF90CAF9),Color(0xFF2563EB),Color(0xFF00BCD4),Color(0xFF14B8A6),Color(0xFF4ADE80),Color(0xFFFACC15),Color(0xFFFF9138),Color(0xFFEF4444),Color(0xFFEC4899),Color(0xFFA78BFA),Color(0xFF7C3AED)];
   Future<void> _edit(int index)async{
     final result=await showDialog<Color>(context:context,builder:(ctx)=>AlertDialog(
@@ -104,15 +106,16 @@ class _VisionThemeEditorState extends State<_VisionThemeEditor>{
         for(final color in choices) OutlinedButton(onPressed:()=>Navigator.pop(ctx,color),style:ButtonStyle(backgroundColor:WidgetStatePropertyAll(color),minimumSize:const WidgetStatePropertyAll(Size(52,42)),side:WidgetStateProperty.resolveWith((states)=>BorderSide(color:states.contains(WidgetState.focused)?Colors.white:Colors.grey,width:states.contains(WidgetState.focused)?4:1))),child:Icon(draft.colors[index]==color?Icons.check:Icons.circle,size:16,color:color.computeLuminance()>.45?Colors.black:Colors.white))
       ])),
       actions:[TextButton(onPressed:()=>Navigator.pop(ctx),child:const Text('Cancelar'))]));
-    if(result!=null&&mounted)setState((){final colors=List<Color>.of(draft.colors);colors[index]=result;draft=_VisionPalette('Personalizado',colors);});
+    if(result!=null&&mounted)setState((){final colors=List<Color>.of(draft.colors);colors[index]=result;draft=_VisionPalette(draft.name,colors);themes[draft.name]=draft;});
   }
   @override Widget build(BuildContext context)=>AlertDialog(
     backgroundColor:draft.panel,
     title:Text('Tema IPTV',style:TextStyle(color:draft.text)),
     content:SizedBox(width:650,height:(MediaQuery.sizeOf(context).height-170).clamp(170.0,430.0).toDouble(),child:Row(crossAxisAlignment:CrossAxisAlignment.stretch,children:[
       Expanded(child:ListView(children:[
-        for(final preset in _VisionPalette.presets) Focus(key:ValueKey(preset.name),canRequestFocus:false,onFocusChange:(focused){if(focused&&mounted&&draft!=preset)setState(()=>draft=preset);},child:TextButton(autofocus:preset.name==widget.initial.name,onPressed:()=>setState(()=>draft=preset),child:Align(alignment:Alignment.centerLeft,child:Text(preset.name+(preset.name==draft.name?' ✓':''))))),
+        for(final preset in [..._VisionPalette.presets,if(themes.containsKey('Personalizado'))themes['Personalizado']!]) TextButton(key:ValueKey(preset.name),autofocus:preset.name==widget.initial.name,onPressed:()=>setState(()=>draft=themes[preset.name]??preset),child:Align(alignment:Alignment.centerLeft,child:Text(preset.name+(preset.name==draft.name?' ✓':'')))),
         const Divider(),
+        Padding(padding:const EdgeInsets.all(8),child:Text('Personalizar: ${draft.name}',style:TextStyle(color:draft.text,fontWeight:FontWeight.bold))),
         for(var i=0;i<8;i++)TextButton(onPressed:()=>_edit(i),child:Row(children:[Container(width:22,height:22,decoration:BoxDecoration(color:draft.colors[i],border:Border.all(color:Colors.grey),borderRadius:BorderRadius.circular(4))),const SizedBox(width:8),Expanded(child:Text(_VisionPalette.labels[i]))]))
       ])),
       const SizedBox(width:16),
@@ -129,7 +132,7 @@ class _VisionThemeEditorState extends State<_VisionThemeEditor>{
         ]))
       ])))
     ])),
-    actions:[TextButton(onPressed:()=>setState(()=>draft=_VisionPalette.presets.first),child:const Text('Restablecer')),TextButton(onPressed:()=>Navigator.pop(context),child:const Text('Cancelar')),FilledButton(onPressed:()=>Navigator.pop(context,draft),child:const Text('Guardar'))]);
+    actions:[TextButton(onPressed:()=>setState((){draft=_VisionPalette.presets.where((p)=>p.name==draft.name).firstOrNull??_VisionPalette.presets.first;themes[draft.name]=draft;}),child:const Text('Restablecer')),TextButton(onPressed:()=>Navigator.pop(context),child:const Text('Cancelar')),FilledButton(onPressed:()=>Navigator.pop(context,(draft,themes)),child:const Text('Guardar'))]);
 }
 
 
@@ -3044,7 +3047,7 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
   }
 
   Future<void> _loadPalette()async{final prefs=await SharedPreferences.getInstance();if(mounted)setState((){_visionPalette.value=_VisionPalette.read(prefs);final seek=prefs.getInt('vision_iptv_seek_seconds')??30;_visionSeekSeconds=_visionSeekChoices.contains(seek)?seek:30;});}
-  Future<void> _editPalette()async{final result=await showDialog<_VisionPalette>(context:context,builder:(_)=>_VisionThemeEditor(initial:_palette));if(result==null||!mounted)return;final prefs=await SharedPreferences.getInstance();await result.save(prefs);if(mounted)setState(()=>_visionPalette.value=result);}
+  Future<void> _editPalette()async{final prefs=await SharedPreferences.getInstance();if(!mounted)return;final saved=<String,_VisionPalette>{};try{final raw=jsonDecode(prefs.getString('vision_iptv_theme_customizations')??'{}') as Map;for(final entry in raw.entries){final colors=(entry.value as List).map((v)=>Color(v as int)).toList();if(colors.length==8)saved[entry.key as String]=_VisionPalette(entry.key as String,colors);}}catch(_){}final result=await showDialog<(_VisionPalette,Map<String,_VisionPalette>)>(context:context,builder:(_)=>_VisionThemeEditor(initial:_palette,saved:saved));if(result==null||!mounted)return;await prefs.setString('vision_iptv_theme_customizations',jsonEncode(result.$2.map((k,v)=>MapEntry(k,v.colors.map((c)=>c.value).toList()))));await result.$1.save(prefs);if(mounted)setState(()=>_visionPalette.value=result.$1);}
 
   final _wakelock = WakelockController();
   final _startup = Stopwatch();
@@ -5365,11 +5368,19 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
   }
   Future<void> _manageRecordingStorage() async {
     while(mounted){
+      final destination=await _consultationDialog<int>(builder:(_)=>_VisionReminderMenu(title:'Gestionar almacenamiento',rows:const [(0,'Local','',Icons.storage),(1,'SMB','Carpeta de grabaciones en red',Icons.folder_shared)]));
+      if(destination==null||!mounted)return;
+      await _manageRecordingStorageLocation(destination==1);
+    }
+  }
+  Future<void> _manageRecordingStorageLocation(bool remote) async {
+    const smb=MethodChannel('plezy/vision_smb');
+    while(mounted){
       try{
-        final data=await _visionRecorder.storage();if(!mounted)return;
+        final data=remote?Map<String,dynamic>.from(jsonDecode(await smb.invokeMethod<String>('recordingStorage')??'{}') as Map):await _visionRecorder.storage();if(!mounted)return;
         final files=(data['files'] as List? ?? const []).map((e)=>Map<String,dynamic>.from(e as Map)).toList();
-        final summary='Total: ${_recordingSize(data['total'])} · Libre: ${_recordingSize(data['free'])}\nGrabaciones: ${_recordingSize(data['recordings'])} · Servicio: ${data['service']==true?'Activo':'Inactivo'}';
-        final choice=await _consultationDialog<int>(builder:(_)=>_VisionReminderMenu(title:'Gestionar almacenamiento',subtitle:summary,submenuIds:{for(var i=0;i<files.length;i++)i},rows:[
+        final summary='Total: ${_recordingSize(data['total'])} · Libre: ${_recordingSize(data['free'])}\nGrabaciones: ${_recordingSize(data['recordings'])}${remote?'':' · Servicio: ${data['service']==true?'Activo':'Inactivo'}'}';
+        final choice=await _consultationDialog<int>(builder:(_)=>_VisionReminderMenu(title:remote?'Almacenamiento SMB':'Almacenamiento local',subtitle:summary,submenuIds:{for(var i=0;i<files.length;i++)i},rows:[
           for(var i=0;i<files.length;i++)(i,files[i]['title'] as String,'${_recordingSize(files[i]['bytes'])} · ${files[i]['active']==true?'En curso':files[i]['orphan']==true?'Huérfano':(files[i]['name'] as String).endsWith('.part')?'Temporal':'Archivo de grabación'}',Icons.video_library),
           (-1,'Volver','',Icons.arrow_back)]));
         if(!mounted||choice==null||choice<0)return;
@@ -5379,10 +5390,10 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
           if(f['active']!=true)(2,'Eliminar archivo','',Icons.delete_outline),
           (0,'Volver','',Icons.arrow_back)]));
         if(!mounted)return;
-        if(action==1)await _visionRecorder.manageFile(name,recover:true);
+        if(action==1){if(remote){await smb.invokeMethod<bool>('recordingManageStorage',{'name':name,'recover':true});await _visionRecorder.refreshConnections();visionDiscoverIptvChanged.value++;}else{await _visionRecorder.manageFile(name,recover:true);}}
         if(action==2){
           final confirm=await _consultationDialog<int>(builder:(_)=>_VisionReminderMenu(title:'Confirmar eliminación',subtitle:f['title'] as String,rows:const [(1,'OK','',Icons.check)]));
-          if(confirm==1)await _visionRecorder.manageFile(name,recover:false);
+          if(confirm==1){if(remote){await smb.invokeMethod<bool>('recordingManageStorage',{'name':name,'recover':false});await _visionRecorder.refreshConnections();visionDiscoverIptvChanged.value++;}else{await _visionRecorder.manageFile(name,recover:false);}}
         }
       }catch(e){if(mounted)await _consultationDialog<int>(builder:(_)=>_VisionReminderMenu(title:'No se pudo completar la operación',subtitle:e is PlatformException?e.message??'Error de almacenamiento':'Error de almacenamiento',rows:const [(0,'Volver','',Icons.arrow_back)]));return;}
     }
