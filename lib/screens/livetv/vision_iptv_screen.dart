@@ -3111,7 +3111,7 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
           final c=hit.channel,p=hit.programme;
           if(p==null||!p.stop.isAfter(DateTime.now()))continue;
           if(!seen.add(jsonEncode([widget.epgId(c),p.start.millisecondsSinceEpoch,p.stop.millisecondsSinceEpoch])))continue;
-          items.add({'channel':_remoteChannelId(c),'name':_name(c),'logo':_logo(c),'source':c.sourceName,'group':c.group,'start':p.start.millisecondsSinceEpoch,'stop':p.stop.millisecondsSinceEpoch,'title':epgPlainText(p.title),'description':epgPlainText(p.displayDescription),'recordable':_visionRecorder.supported(c)});
+          items.add({'channel':_remoteChannelId(c),'name':_name(c),'logo':_logo(c),'source':c.sourceName,'group':c.group,'start':p.start.millisecondsSinceEpoch,'stop':p.stop.millisecondsSinceEpoch,'title':epgPlainText(p.title),'description':epgPlainText(p.displayDescription),'coloredTitle':p.title,'coloredDescription':p.displayDescription,'poster':p.poster,'year':p.year,'episode':p.episode,'subtitle':p.subtitle,'recordable':_visionRecorder.supported(c)});
         }
         reply(200,{'items':items});return;
       }
@@ -3120,7 +3120,7 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
         if(c==null){reply(404,{'error':'Canal no encontrado'});return;}
         await widget.onGuidePage([c]);
         final programmes=(_guide[widget.epgId(c)]??const <_Programme>[]).where((p)=>p.stop.isAfter(DateTime.now())).take(100);
-        reply(200,{'items':[for(final p in programmes){'start':p.start.millisecondsSinceEpoch,'stop':p.stop.millisecondsSinceEpoch,'title':epgPlainText(p.title),'description':epgPlainText(p.displayDescription),'recordable':_visionRecorder.supported(c)}]});return;
+        reply(200,{'items':[for(final p in programmes){'start':p.start.millisecondsSinceEpoch,'stop':p.stop.millisecondsSinceEpoch,'title':epgPlainText(p.title),'description':epgPlainText(p.displayDescription),'coloredTitle':p.title,'coloredDescription':p.displayDescription,'poster':p.poster,'year':p.year,'episode':p.episode,'subtitle':p.subtitle,'recordable':_visionRecorder.supported(c)}]});return;
       }
       if(request.method=='GET'&&path=='/v1/recordings'){
         await _visionRecorder.refreshConnections();
