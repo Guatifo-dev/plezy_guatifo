@@ -15,11 +15,13 @@ class RemoteApp extends StatelessWidget{
  @override Widget build(BuildContext context)=>MaterialApp(title:'PlezyVision Remote',debugShowCheckedModeBanner:false,theme:ThemeData.dark(useMaterial3:true).copyWith(colorScheme:ColorScheme.fromSeed(seedColor:Colors.deepOrange,brightness:Brightness.dark)),home:const RemoteHome());
 }
 class RemoteApi{
- RemoteApi(this.host,this.secret);
+ RemoteApi(this.host,this.secret,{this.port=8765});
+ final int port;
+ bool get native=>port==8766;
  final String host,secret;
  String mac(String value)=>Hmac(sha256,utf8.encode(secret)).convert(utf8.encode(value)).toString();
  Future<Map<String,dynamic>> call(String path,{Map<String,String>? query,Map<String,dynamic>? data})async{
-  final uri=Uri.http('$host:8765',path,query);
+  final uri=Uri.http('$host:$port',path,query);
   final method=data==null?'GET':'POST',raw=data==null?'':jsonEncode(data),stamp=DateTime.now().millisecondsSinceEpoch;
   final random=Random.secure(),nonce=List.generate(16,(_)=>random.nextInt(256).toRadixString(16).padLeft(2,'0')).join();
   final target=uri.path+(uri.hasQuery?'?${uri.query}':'');
@@ -41,7 +43,7 @@ class _RemoteHomeState extends State<RemoteHome>{
  final host=TextEditingController(),secret=TextEditingController(),search=TextEditingController();
  RemoteApi? api;
  bool busy=false,hide=true,favorites=false;
- int tab=0;
+ int tab=0,port=8765;
  String message='';String? group,source;
  final storage=const FlutterSecureStorage();
  final programmeSearch=TextEditingController();
@@ -52,8 +54,8 @@ class _RemoteHomeState extends State<RemoteHome>{
  List<Map<String,dynamic>> channels=[],recordings=[];
  List<Map<String,dynamic>> rows(dynamic value)=>(value as List? ?? []).map((e)=>Map<String,dynamic>.from(e as Map)).toList();
  @override void initState(){super.initState();restore();recordingTimer=Timer.periodic(const Duration(seconds:5),(_){if(tab==1)unawaited(refreshRecordings());});}
- Future<void> restore()async{try{final p=await SharedPreferences.getInstance();final key=await storage.read(key:'remote_secret');if(!mounted)return;host.text=p.getString('host')??'';secret.text=key??'';if(host.text.isNotEmpty&&secret.text.isNotEmpty)await connect();}catch(e){if(mounted)setState(()=>message=error(e));}}
- Future<void> unlink()async{await storage.delete(key:'remote_secret');final p=await SharedPreferences.getInstance();await p.remove('host');if(mounted)setState((){api=null;channels=[];recordings=[];secret.clear();host.clear();message='';});}
+ Future<void> restore()async{try{final p=await SharedPreferences.getInstance();final key=await storage.read(key:'remote_secret');if(!mounted)return;port=p.getInt('remote_port')==8766?8766:8765;host.text=p.getString('host')??'';secret.text=key??'';if(host.text.isNotEmpty&&secret.text.isNotEmpty)await connect();}catch(e){if(mounted)setState(()=>message=error(e));}}
+ Future<void> unlink()async{await storage.delete(key:'remote_secret');final p=await SharedPreferences.getInstance();await p.remove('host');await p.remove('remote_port');if(mounted)setState((){api=null;port=8765;channels=[];recordings=[];secret.clear();host.clear();message='';});}
  Future<void> scan()async{final raw=await Navigator.push<String>(context,MaterialPageRoute(builder:(_)=>const ScanPage()));if(raw==null||!mounted)return;try{final data=jsonDecode(raw) as Map;host.text=data['host'] as String;secret.text=data['secret'] as String;await connect();}catch(_){if(mounted)setState(()=>message='QR de emparejamiento no válido');}}
  @override void dispose(){recordingTimer?.cancel();host.dispose();secret.dispose();search.dispose();programmeSearch.dispose();super.dispose();}
  String error(Object e)=>e.toString().replaceFirst('Exception: ','');
@@ -63,7 +65,7 @@ class _RemoteHomeState extends State<RemoteHome>{
   if(parts.length!=4||parts.any((p)=>p==null||p<0||p>255)||!(parts[0]==10||parts[0]==192&&parts[1]==168||parts[0]==172&&(parts[1]??0)>=16&&(parts[1]??0)<=31)||!RegExp(r'^[a-f0-9]{32}$').hasMatch(key)){setState(()=>message='Introduce la IP local y la clave de 32 caracteres que muestra el Fire TV.');return;}
   setState((){busy=true;message='';});
   try{
-   final client=RemoteApi(ip,key);
+   final client=RemoteApi(ip,key,port:port);
    await client.call('/v1/status');
    final result=<Map<String,dynamic>>[];
    for(var offset=0;;offset+=200){
@@ -71,15 +73,15 @@ class _RemoteHomeState extends State<RemoteHome>{
     final page=rows(response['items']);result.addAll(page);
     if(page.isEmpty||result.length>=(response['total'] as num))break;
    }
-   final prefs=await SharedPreferences.getInstance();await prefs.setString('host',ip);await storage.write(key:'remote_secret',value:key);
-   if(mounted)setState((){api=client;channels=result;tab=0;group=null;source=null;favorites=false;});
+   final prefs=await SharedPreferences.getInstance();await prefs.setString('host',ip);await prefs.setInt('remote_port',port);await storage.write(key:'remote_secret',value:key);
+   if(mounted)setState((){api=client;channels=result;recordings=[];programmes=[];tab=0;group=null;source=null;favorites=false;});
   }catch(e){if(mounted)setState(()=>message=error(e));}
   finally{if(mounted)setState(()=>busy=false);}
  }
  Timer? recordingTimer;
  bool refreshingRecordings=false;
  Future<void> refreshRecordings()async{
-  if(api==null||refreshingRecordings)return;
+  if(api==null||api!.native||refreshingRecordings)return;
   final client=api!;refreshingRecordings=true;
   try{final result=await client.call('/v1/recordings');if(mounted&&identical(api,client))setState(()=>recordings=rows(result['items'])..sort((a,b)=>(b['start'] as num? ?? 0).compareTo(a['start'] as num? ?? 0)));}
   catch(_){}finally{refreshingRecordings=false;}
@@ -131,19 +133,22 @@ class _RemoteHomeState extends State<RemoteHome>{
   final groups=<String,String>{for(final c in channels)if(source==null||sourceKey(c)==source)groupKey(c):source==null?"${c['source']} · ${c['group']}":c['group'].toString()};
   final visible=channels.where((c)=>(favorites?c['favorite']==true:(source==null||sourceKey(c)==source)&&(group==null||group==groupKey(c)))&&norm('${c['name']} ${c['source']}').contains(norm(search.text))).toList();
   if(favorites)visible.sort((a,b)=>(a['favoriteRank'] as num? ?? 999999).compareTo(b['favoriteRank'] as num? ?? 999999));
-  return PopScope(canPop:false,onPopInvokedWithResult:(didPop,_)async{if(!didPop){await const MethodChannel('plezyvision.remote/task').invokeMethod<void>('background');}},child:Scaffold(appBar:AppBar(title:const Text('PlezyVision Remote'),actions:[if(connected)IconButton(icon:const Icon(Icons.link_off),tooltip:'Desconectar',onPressed:busy?null:unlink)]),body:SafeArea(child:!connected?ListView(padding:const EdgeInsets.all(24),children:[
+  return PopScope(canPop:false,onPopInvokedWithResult:(didPop,_)async{if(!didPop){await const MethodChannel('plezyvision.remote/task').invokeMethod<void>('background');}},child:Scaffold(appBar:AppBar(title:const Text('PlezyVision Remote'),actions:[if(connected)IconButton(icon:const Icon(Icons.swap_horiz),tooltip:'Cambiar servidor',onPressed:busy?null:(){setState((){api=null;channels=[];recordings=[];programmes=[];tab=0;message='';});}),if(connected)IconButton(icon:const Icon(Icons.link_off),tooltip:'Desconectar',onPressed:busy?null:unlink)]),body:SafeArea(child:!connected?ListView(padding:const EdgeInsets.all(24),children:[
    const Icon(Icons.tv,size:72,color:Colors.deepOrangeAccent),const SizedBox(height:20),Text('Conectar con tu Fire TV',style:Theme.of(context).textTheme.headlineSmall),const SizedBox(height:12),const Text('En TV en vivo → Ajustes IPTV → Grabaciones → PlezyVision Remote, activa el servidor. Mantén IPTV abierto durante esta primera prueba.'),const SizedBox(height:20),
    TextField(controller:host,decoration:const InputDecoration(labelText:'IP del Fire TV',hintText:'192.168.1.20',border:OutlineInputBorder()),keyboardType:TextInputType.url),const SizedBox(height:12),
    TextField(controller:secret,obscureText:hide,autocorrect:false,enableSuggestions:false,decoration:InputDecoration(labelText:'Clave de emparejamiento',border:const OutlineInputBorder(),suffixIcon:IconButton(onPressed:()=>setState(()=>hide=!hide),icon:Icon(hide?Icons.visibility:Icons.visibility_off)))),const SizedBox(height:16),
+   DropdownButtonFormField<int>(initialValue:port,decoration:const InputDecoration(labelText:'Tipo de servidor',border:OutlineInputBorder()),items:const [DropdownMenuItem(value:8765,child:Text('Original (Dart) · 8765')),DropdownMenuItem(value:8766,child:Text('Nativo (Kotlin) · 8766'))],onChanged:busy?null:(v){if(v!=null)setState(()=>port=v);}),
+   if(port==8766)const Padding(padding:EdgeInsets.symmetric(vertical:8),child:Text('Experimental: activa la prueba nativa en el Fire TV. Solo canales y favoritos; EPG y grabaciones aún no disponibles.')),
+   const SizedBox(height:16),
    FilledButton.icon(onPressed:busy?null:connect,icon:const Icon(Icons.link),label:const Text('Conectar')),OutlinedButton.icon(onPressed:busy?null:scan,icon:const Icon(Icons.qr_code_scanner),label:const Text('Escanear QR')),if(busy)const LinearProgressIndicator(),if(message.isNotEmpty)Padding(padding:const EdgeInsets.only(top:12),child:Text(message,style:TextStyle(color:Theme.of(context).colorScheme.error))),const SizedBox(height:20),const Text('Versión experimental · Solo red local de confianza. No abras el puerto en el router.'),
   ]):Column(children:[
-   ListTile(leading:const Icon(Icons.tv,color:Colors.greenAccent),title:Text('Fire TV · ${host.text}'),subtitle:Text('${channels.length} canales disponibles')),
+   ListTile(leading:const Icon(Icons.tv,color:Colors.greenAccent),title:Text('Fire TV · ${host.text}'),subtitle:Text('${channels.length} canales · ${api!.native?"Nativo (Kotlin) · 8766":"Original (Dart) · 8765"}')),
    if(busy)const LinearProgressIndicator(),if(message.isNotEmpty)Padding(padding:const EdgeInsets.all(8),child:Text(message)),
    if(tab==0)...[
     Padding(padding:const EdgeInsets.all(12),child:TextField(controller:search,onChanged:(_)=>setState((){}),decoration:const InputDecoration(prefixIcon:Icon(Icons.search),labelText:'Buscar canales',border:OutlineInputBorder()))),
     Padding(padding:const EdgeInsets.symmetric(horizontal:12),child:Row(children:[FilterChip(label:const Text('Favoritos'),selected:favorites,onSelected:(v)=>setState((){favorites=v;source=null;group=null;})),const SizedBox(width:8),Expanded(child:DropdownButton<String>(isExpanded:true,value:source,hint:const Text('Todas las listas'),items:[const DropdownMenuItem<String>(value:null,child:Text('Todas las listas')),for(final e in sources.entries)DropdownMenuItem(value:e.key,child:Text(e.value,overflow:TextOverflow.ellipsis))],onChanged:favorites?null:(v)=>setState((){source=v;group=null;})))])),
     if(!favorites)Padding(padding:const EdgeInsets.symmetric(horizontal:12),child:DropdownButton<String>(isExpanded:true,value:group,hint:const Text('Todos los grupos'),items:[const DropdownMenuItem<String>(value:null,child:Text('Todos los grupos')),for(final e in groups.entries)DropdownMenuItem(value:e.key,child:Text(e.value,overflow:TextOverflow.ellipsis))],onChanged:(v)=>setState(()=>group=v))),
-    Expanded(child:ListView.builder(itemCount:visible.length,itemBuilder:(_,i){final c=visible[i];return ListTile(leading:logo(c),title:Text(c['name']?.toString()??''),subtitle:Text('${c['source']} · ${c['group']}'),trailing:const Icon(Icons.chevron_right),onTap:()=>guide(c));})),
+    Expanded(child:ListView.builder(itemCount:visible.length,itemBuilder:(_,i){final c=visible[i];return ListTile(leading:logo(c),title:Text(c['name']?.toString()??''),subtitle:Text('${c['source']} · ${c['group']}'),trailing:api!.native?null:const Icon(Icons.chevron_right),onTap:api!.native?null:()=>guide(c));})),
    ]else if(tab==2)...[
     Padding(padding:const EdgeInsets.all(12),child:TextField(controller:programmeSearch,onSubmitted:(_)=>findProgrammes(),decoration:InputDecoration(labelText:'Buscar programas EPG',border:const OutlineInputBorder(),suffixIcon:IconButton(onPressed:busy?null:findProgrammes,icon:const Icon(Icons.search))))),
     Expanded(child:ListView.builder(itemCount:programmes.length,itemBuilder:(_,i){final p=programmes[i];return Card(child:ExpansionTile(leading:logo(p),title:EpgColorText((p['coloredTitle']??p['title']??'').toString()),subtitle:Text('${p['name']} · ${time(p['start'])}'),children:[ProgrammeDetails(programme:p),RecordingControl(client:api!,programme:p,channel:p['channel'].toString())]));})),
@@ -151,7 +156,7 @@ class _RemoteHomeState extends State<RemoteHome>{
     Align(alignment:Alignment.centerRight,child:TextButton.icon(onPressed:busy?null:loadRecordings,icon:const Icon(Icons.refresh),label:const Text('Actualizar'))),
     Expanded(child:ListView.builder(itemCount:recordings.length,itemBuilder:(_,i){final r=recordings[i];return RecordingSwipeRow(key:ValueKey(r['id']),recording:r,time:time(r['start']),onManage:()=>manageRecording(r),onDelete:()=>deleteRecording(r),onInfo:()=>recordingInfo(r));})),
    ],
-  ])),bottomNavigationBar:connected?NavigationBar(selectedIndex:tab,onDestinationSelected:(v){setState(()=>tab=v);if(v==1)loadRecordings();},destinations:const [NavigationDestination(icon:Icon(Icons.tv),label:'Canales y EPG'),NavigationDestination(icon:Icon(Icons.video_library),label:'Grabaciones'),NavigationDestination(icon:Icon(Icons.search),label:'Buscar EPG')]):null));
+  ])),bottomNavigationBar:connected&&!api!.native?NavigationBar(selectedIndex:tab,onDestinationSelected:(v){setState(()=>tab=v);if(v==1)loadRecordings();},destinations:const [NavigationDestination(icon:Icon(Icons.tv),label:'Canales y EPG'),NavigationDestination(icon:Icon(Icons.video_library),label:'Grabaciones'),NavigationDestination(icon:Icon(Icons.search),label:'Buscar EPG')]):null));
  }
 }
 class GuidePage extends StatefulWidget{
