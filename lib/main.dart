@@ -1,4 +1,4 @@
-import 'screens/livetv/vision_iptv_screen.dart' show initializeVisionRemote;
+import 'screens/livetv/vision_iptv_screen.dart' show initializeVisionRemote, suspendVisionRemote;
 import 'dart:async';
 import 'dart:io' show Directory, Platform, ProcessInfo;
 import 'dart:ui' show AppExitResponse;
@@ -1453,6 +1453,7 @@ class _MainAppState extends State<MainApp> with WidgetsBindingObserver {
   );
 
   Future<void> _runShutdownForExit() async {
+    await suspendVisionRemote();
     // Hide the window before anything else so the exit reads as an instant
     // close: the teardown below runs against a still-mounted tree and its
     // state churn must never be user-visible. Cmd+Q and OS-initiated exits
@@ -1516,6 +1517,7 @@ class _MainAppState extends State<MainApp> with WidgetsBindingObserver {
     _removeConnectivitySyncListener();
     _memoryCheckTimer?.cancel();
     _appLifecycleListener.dispose();
+    unawaited(suspendVisionRemote());
     if (_shutdownFuture == null) {
       _libraryEventService.dispose();
       _downloadManager.dispose();
@@ -1686,6 +1688,7 @@ class _MainAppState extends State<MainApp> with WidgetsBindingObserver {
   void didChangeAppLifecycleState(AppLifecycleState state) {
     switch (state) {
       case AppLifecycleState.resumed:
+        unawaited(initializeVisionRemote());
         // App came back to foreground - trigger sync check
         _offlineWatchSyncService.onAppResumed();
         unawaited(TrackerCoordinator.instance.flushWriteQueue());
@@ -1712,8 +1715,11 @@ class _MainAppState extends State<MainApp> with WidgetsBindingObserver {
             await _serverManager.reoptimizeDemotedServers(reason: 'resume');
           }());
         }
-      case AppLifecycleState.paused:
       case AppLifecycleState.detached:
+        unawaited(suspendVisionRemote());
+        continue backgrounded;
+      backgrounded:
+      case AppLifecycleState.paused:
         // Backgrounded: drop the library push sockets — they are
         // foreground-only, and the stale-resume refresh covers the gap.
         _libraryEventService.suspend();
