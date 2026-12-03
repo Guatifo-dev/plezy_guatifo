@@ -364,7 +364,7 @@ class VisionRecordingService : Service() {
             val file=File(dir,"${System.currentTimeMillis()}_${UUID.randomUUID()}_${name}.ts.part")
             partial=file
             VisionRecordingStore.patch(this,key){it.put("partial",file.path)}
-            val connection=(URL(VisionStreamHub.urlFor(j.getString("url"))).openConnection() as HttpURLConnection).apply {
+            val connection=(URL(VisionStreamHub.urlFor(j.getString("url"), recording = true)).openConnection() as HttpURLConnection).apply {
                 connectTimeout=12000;readTimeout=20000;instanceFollowRedirects=true
             }
             capture.connection=connection
@@ -437,7 +437,7 @@ class VisionRecordingService : Service() {
                 val partial=VisionSmbChannel.recordingPath(dir,partName)
                 val finished=VisionSmbChannel.recordingPath(dir,finalName)
                 if(capture.stopped||capture.completed)throw IOException("Cancelled")
-                val connection=(URL(VisionStreamHub.urlFor(j.getString("url"))).openConnection() as HttpURLConnection).apply{
+                val connection=(URL(VisionStreamHub.urlFor(j.getString("url"), recording = true)).openConnection() as HttpURLConnection).apply{
                     connectTimeout=12000;readTimeout=20000;instanceFollowRedirects=true
                 }
                 capture.connection=connection
@@ -453,7 +453,7 @@ class VisionRecordingService : Service() {
                     if(capture.stopped||capture.completed)throw IOException("Cancelled")
                     VisionRecordingStore.patch(this,key){it.put("smbPartial",partName)}
                     disk.openFile(partial,EnumSet.of(AccessMask.GENERIC_WRITE),null,SMB2ShareAccess.ALL,SMB2CreateDisposition.FILE_CREATE,null).use{file->
-                        file.outputStream.use{output->
+                        file.outputStream.buffered(256*1024).use{output->
                             output.write(probe);output.flush();bytes=probe.size.toLong()
                             VisionRecordingStore.patch(this,key){it.put("writing",true);it.put("bytes",bytes)}
                             VisionRecordingStore.event(this,"SMB first MPEG-TS bytes written")
@@ -496,7 +496,7 @@ class VisionRecordingService : Service() {
             timeout.cancel(false);try{capture.connection?.disconnect()}catch(_:Exception){}
             try{
                 VisionRecordingStore.patch(this,key){
-                    it.put("writing",false);it.put("captureEnd",System.currentTimeMillis())
+                    it.put("writing",false);it.put("captureEnd",System.currentTimeMillis());it.put("bytes",bytes)
                     it.put("state",when{failure||bytes==0L->"failed";capture.stopped->"stopped";capture.completed||System.currentTimeMillis()>=end->"completed";else->"interrupted"})
                     if(reason.isNotEmpty())it.put("reason",reason)
                 }
