@@ -1,4 +1,5 @@
-name: Build PlezyVision Remote Android
+name: PlezyVision Remote Android
+run-name: 'Móvil · Remote 0.6.0 · ${{ github.event.head_commit.message || github.ref_name }} · ${{ github.sha }}'
 on:
   push:
     branches:
@@ -62,7 +63,7 @@ jobs:
           pkg=p.read_text().splitlines()[0]
           p.write_text(pkg+'''\n          import io.flutter.embedding.android.FlutterActivity\n          import io.flutter.embedding.engine.FlutterEngine\n          import io.flutter.plugin.common.MethodChannel\n          class MainActivity: FlutterActivity() {\n              override fun configureFlutterEngine(flutterEngine: FlutterEngine) {\n                  super.configureFlutterEngine(flutterEngine)\n                  MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "plezyvision.remote/task").setMethodCallHandler { call, result ->\n                      if (call.method == "background") { moveTaskToBack(true); result.success(null) } else { result.notImplemented() }\n                  }\n              }\n          }\n          ''')
           PY
-          flutter build apk --release --build-name=0.5.0 --build-number="${GITHUB_RUN_NUMBER}"
+          flutter build apk --release --build-name=0.6.0 --build-number="${GITHUB_RUN_NUMBER}"
           cp build/app/outputs/flutter-apk/app-release.apk "$GITHUB_WORKSPACE/PlezyVisionRemote.apk"
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         with:
