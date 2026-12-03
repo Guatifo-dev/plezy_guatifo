@@ -2,6 +2,16 @@
 
 ## 2.1.0 — 3 de diciembre de 2026
 
+### Failover inteligente y fuentes alternativas — novedad destacada
+
+- Asocia un mismo canal con varias fuentes, incluso de diferentes proveedores.
+- Define la fuente principal y el orden de prioridad de las alternativas.
+- Conmutación automática ante errores de reproducción, con tiempo de espera configurable y recorrido circular de las fuentes.
+- Nombre, logotipo y EPG comunes para todo el grupo asociado, sin perder la identidad al cambiar de fuente principal.
+- Conservación del contexto de navegación, posición y numeración del canal original.
+- Selección manual de fuentes alternativas y vista previa con información técnica durante su asociación.
+- Asociaciones persistentes al reiniciar la aplicación.
+
 ### Grabaciones y almacenamiento
 - Grabaciones MPEG-TS inmediatas y programadas desde ambas guías EPG, con márgenes configurables y servicio Android en segundo plano.
 - Grabaciones locales o en red SMB, catálogo compartido, reproducción, gestión de archivos y recuperación de grabaciones incompletas válidas.
@@ -17,7 +27,6 @@
 - Controles y paneles adaptados al mando de Fire TV.
 
 ### IPTV, listas y EPG
-- Asociación de fuentes alternativas, prioridad y failover automático configurable; identidad y EPG compartidas.
 - Búsqueda global, edición de favoritos, ordenación de listas, grupos y canales, ocultación y reglas de nombres.
 - Listas con información de cuenta Xtream, caducidad y conexiones cuando el servidor las proporciona.
 - Recordatorios EPG con antelación configurable y opción de cambio automático de canal.
