@@ -14,7 +14,17 @@ Cliente de Plex basado en [Plezy](https://github.com/edde746/plezy), adaptado y 
 
 ---
 
-## Nueva versión 2.0.0 — TV en vivo e IPTV
+## Nueva versión 2.1.0 — Grabaciones, Timeshift y mejoras IPTV
+
+- Grabaciones inmediatas y programadas, locales o en red SMB.
+- Grabaciones simultáneas con detección de límites por lista y gestión de conflictos.
+- Timeshift y Chase Play en canales y grabaciones compatibles.
+- Fuentes alternativas, failover, recordatorios EPG y opciones de organización.
+- Fila de grabaciones en Discover, temas personalizables y gestión de almacenamiento local/SMB.
+
+[Consultar el changelog completo](CHANGELOG.md)
+
+## TV en vivo e IPTV — incorporado en 2.0.0
 
 Se ha ampliado el módulo de TV en vivo de Plezy, originalmente destinado a los canales de Plex, para permitir la reproducción y gestión de nuestras propias listas IPTV, con una interfaz adaptada a Fire TV y a su mando a distancia.
 
