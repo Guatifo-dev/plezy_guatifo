@@ -1,0 +1,50 @@
+name: Build PlezyVision Remote Android
+on:
+  push:
+    branches:
+      - build/plezyvision-remote-alpha
+    paths:
+      - 'remote_client/**'
+      - '.github/workflows/build-vision-remote.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@03ad4de0992f5dab5e18fcb136590ce7c4a0ac95
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2
+        with:
+          channel: stable
+          flutter-version: '3.47.1'
+          cache: true
+      - name: Generate independent Android application
+        run: |
+          set -euo pipefail
+          flutter create --platforms=android --org com.guatifo --project-name plezyremote "$RUNNER_TEMP/plezyremote"
+          cd "$RUNNER_TEMP/plezyremote"
+          cp "$GITHUB_WORKSPACE/remote_client/lib/main.dart" lib/main.dart
+          flutter pub add http crypto shared_preferences
+          python - <<'PY'
+          from pathlib import Path
+          p=Path('android/app/src/main/AndroidManifest.xml')
+          s=p.read_text()
+          s=s.replace('<application','<uses-permission android:name="android.permission.INTERNET"/>\n    <application android:usesCleartextTraffic="true"',1)
+          s=s.replace('android:label="plezyremote"','android:label="PlezyVision Remote"')
+          p.write_text(s)
+          PY
+          flutter build apk --release --build-name=0.1.0 --build-number="${GITHUB_RUN_NUMBER}"
+          cp build/app/outputs/flutter-apk/app-release.apk "$GITHUB_WORKSPACE/PlezyVisionRemote.apk"
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: PlezyVisionRemote
+          path: PlezyVisionRemote.apk
+          if-no-files-found: error
+          retention-days: 14
