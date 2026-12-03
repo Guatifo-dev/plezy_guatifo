@@ -26,12 +26,17 @@ jobs:
           flutter-version: '3.47.1'
           cache: true
       - name: Generate independent Android application
+        env:
+          PLEZY_KEYSTORE_BASE64: ${{ secrets.PLEZY_KEYSTORE_BASE64 }}
+          PLEZY_KEYSTORE_PASSWORD: ${{ secrets.PLEZY_KEYSTORE_PASSWORD }}
         run: |
           set -euo pipefail
           flutter create --platforms=android --org com.guatifo --project-name plezyremote "$RUNNER_TEMP/plezyremote"
           cd "$RUNNER_TEMP/plezyremote"
           cp "$GITHUB_WORKSPACE/remote_client/lib/main.dart" lib/main.dart
           flutter pub add http crypto shared_preferences flutter_secure_storage mobile_scanner
+          test -n "$PLEZY_KEYSTORE_BASE64" && test -n "$PLEZY_KEYSTORE_PASSWORD"
+          printf '%s' "$PLEZY_KEYSTORE_BASE64" | base64 --decode > android/app/remote-release.jks
           python - <<'PY'
           from pathlib import Path
           p=Path('android/app/src/main/AndroidManifest.xml')
@@ -39,8 +44,17 @@ jobs:
           s=s.replace('<application','<uses-permission android:name="android.permission.CAMERA"/>\n    <uses-permission android:name="android.permission.INTERNET"/>\n    <application android:usesCleartextTraffic="true"',1)
           s=s.replace('android:label="plezyremote"','android:label="PlezyVision Remote"')
           p.write_text(s)
+          p=Path('android/app/build.gradle.kts')
+          s=p.read_text()
+          assert 'signingConfig = signingConfigs.getByName("debug")' in s
+          s=s.replace('    buildTypes {','    signingConfigs {\n        create("remoteRelease") {\n            storeFile = file("remote-release.jks")\n            storePassword = System.getenv("PLEZY_KEYSTORE_PASSWORD")\n            keyAlias = "plezy-guatifo"\n            keyPassword = System.getenv("PLEZY_KEYSTORE_PASSWORD")\n        }\n    }\n    buildTypes {',1)
+          s=s.replace('signingConfig = signingConfigs.getByName("debug")','signingConfig = signingConfigs.getByName("remoteRelease")')
+          p.write_text(s)
+          p=next(Path('android/app/src/main/kotlin').rglob('MainActivity.kt'))
+          pkg=p.read_text().splitlines()[0]
+          p.write_text(pkg+'''\n          import io.flutter.embedding.android.FlutterActivity\n          import io.flutter.embedding.engine.FlutterEngine\n          import io.flutter.plugin.common.MethodChannel\n          class MainActivity: FlutterActivity() {\n              override fun configureFlutterEngine(flutterEngine: FlutterEngine) {\n                  super.configureFlutterEngine(flutterEngine)\n                  MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "plezyvision.remote/task").setMethodCallHandler { call, result ->\n                      if (call.method == "background") { moveTaskToBack(true); result.success(null) } else { result.notImplemented() }\n                  }\n              }\n          }\n          ''')
           PY
-          flutter build apk --release --build-name=0.2.0 --build-number="${GITHUB_RUN_NUMBER}"
+          flutter build apk --release --build-name=0.3.0 --build-number="${GITHUB_RUN_NUMBER}"
           cp build/app/outputs/flutter-apk/app-release.apk "$GITHUB_WORKSPACE/PlezyVisionRemote.apk"
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         with:
