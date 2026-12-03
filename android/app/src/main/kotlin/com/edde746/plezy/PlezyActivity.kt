@@ -890,6 +890,8 @@ class PlezyActivity : FlutterActivity() {
         when (call.method) {
           "start" -> {
             val intent = Intent(this, VisionRemoteProbeService::class.java)
+            intent.putExtra("secret", call.argument<String>("secret"))
+            intent.putExtra("catalog", call.argument<String>("catalog"))
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) startForegroundService(intent) else startService(intent)
             result.success(true)
           }
