@@ -80,7 +80,9 @@ internal object VisionRecordingStore {
     fun total(c: Context) = prefs(c).getInt("total", 2)
     fun providerLimit(c: Context, job: JSONObject): Int {
         val limits = try { JSONObject(prefs(c).getString("providerLimits", "{}") ?: "{}") } catch (_: Exception) { JSONObject() }
-        return limits.optInt(provider(job), prefs(c).getInt("provider", 1)).coerceAtLeast(1)
+        val source = job.optString("sourceId")
+        val fallback = limits.optInt(provider(job), prefs(c).getInt("provider", 1))
+        return (if (source.isNotEmpty()) limits.optInt("list:$source", fallback) else fallback).coerceAtLeast(1)
     }
     fun provider(job: JSONObject) = Uri.parse(job.optString("url")).host?.lowercase() ?: ""
     @Synchronized fun limits(c: Context, total: Int, provider: Int, providerLimits: String? = null) {
