@@ -94,6 +94,7 @@ internal object VisionRecordingStore {
     @Synchronized fun schedule(c: Context, key: String, job: JSONObject) {
         val all = read(c)
         require(!all.has(key))
+        require(entries(all).none { (_,j) -> j.optString("programmeId")==job.optString("programmeId") && j.optString("state") in listOf("scheduled","recording","stopping") }) {"Grabación ya programada"}
         require(job.optLong("stop") > System.currentTimeMillis())
         if(job.optString("storage")=="smb"){
             job.put("smbTarget",JSONObject(VisionSmbChannel.recordingTarget(c)))

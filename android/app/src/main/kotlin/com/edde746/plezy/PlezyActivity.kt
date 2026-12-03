@@ -895,6 +895,7 @@ class PlezyActivity : FlutterActivity() {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) startForegroundService(intent) else startService(intent)
             result.success(true)
           }
+          "live" -> { VisionRemoteProbeService.updateLive(call.argument<String>("url").orEmpty(), call.argument<Boolean>("split") == true); result.success(null) }
           "stop" -> { stopService(Intent(this, VisionRemoteProbeService::class.java)); result.success(true) }
           else -> result.notImplemented()
         }

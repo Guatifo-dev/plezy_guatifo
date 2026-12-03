@@ -3056,17 +3056,18 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
   bool _remoteEqual(String a,String b){if(a.length!=b.length)return false;var diff=0;for(var i=0;i<a.length;i++){diff|=a.codeUnitAt(i)^b.codeUnitAt(i);}return diff==0;}
   Future<void> _remoteStop()async{final server=_remoteServer;_remoteServer=null;_remoteSecret='';_remoteNonces.clear();await server?.close(force:true);}
   Future<void> _remoteProbe()async{
-    final choice=await _consultationDialog<int>(builder:(_)=>const _VisionReminderMenu(title:'Prueba Remote nativa',subtitle:'Puerto 8766. Catálogo y EPG autenticados; todavía sin grabaciones. El catálogo se actualiza al iniciar la prueba.',rows:[(1,'Iniciar prueba','',Icons.play_arrow),(2,'Detener prueba','',Icons.stop),(0,'Volver','',Icons.arrow_back)]));
+    final choice=await _consultationDialog<int>(builder:(_)=>const _VisionReminderMenu(title:'Prueba Remote nativa',subtitle:'Puerto 8766. Catálogo, EPG y grabaciones autenticados. El catálogo se actualiza al iniciar la prueba.',rows:[(1,'Iniciar prueba','',Icons.play_arrow),(2,'Detener prueba','',Icons.stop),(0,'Volver','',Icons.arrow_back)]));
     if(choice!=1&&choice!=2)return;
     try{
       if(choice==1){
+        await _visionRecorder.initialize();
         final order=widget.favoriteOrder();
         final ranks={for(var i=0;i<order.length;i++)order[i]:i+1};
         final visible=widget.channels.where((c)=>!widget.isIndividuallyHidden(c)&&(!widget.isHidden(c)||ranks.containsKey(c.favoriteId)));
         final dir=await getApplicationSupportDirectory();
         final file=File('${dir.path}/vision_remote_channels.json');
         final temp=File('${file.path}.tmp');
-        await temp.writeAsString(jsonEncode([for(final c in visible){'id':_remoteChannelId(c),'name':_name(c),'group':c.group,'source':c.sourceName,'sourceId':c.source,'logo':_logo(c),'favorite':ranks.containsKey(c.favoriteId),'favoriteRank':ranks[c.favoriteId],'recordable':_visionRecorder.supported(c),'epgKey':widget.epgId(c)}]),flush:true);
+        await temp.writeAsString(jsonEncode([for(final c in visible){'id':_remoteChannelId(c),'name':_name(c),'group':c.group,'source':c.sourceName,'sourceId':c.source,'logo':_logo(c),'favorite':ranks.containsKey(c.favoriteId),'favoriteRank':ranks[c.favoriteId],'recordable':_visionRecorder.supported(c),'epgKey':widget.epgId(c),'recordUrl':c.url,'favoriteId':c.favoriteId}]),flush:true);
         await temp.rename(file.path);
         await const MethodChannel('com.plezy/vision_remote_probe').invokeMethod<bool>('start',{'secret':_remoteSecret,'catalog':file.path});
       }else{
@@ -5543,7 +5544,19 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
       return mounted;
     }finally{_recordConflictBusy=false;}
   }
+  String? _remoteNativeLiveLast;
+  void _syncRemoteNativeLive({bool clear=false}){
+    if(!Platform.isAndroid||widget.settingsOnly)return;
+    final active=!clear&&mounted&&_tuned&&_player!=null&&!_failed&&!_recordingPlayback&&!_liveReleasedForRecording;
+    final url=active?_playingSource.url:'';
+    final split=active&&_visionSplitEligible(_playingSource,widget.useExoPlayer,widget.forceHls);
+    final key=jsonEncode([url,split]);
+    if(key==_remoteNativeLiveLast)return;
+    _remoteNativeLiveLast=key;
+    unawaited(const MethodChannel('com.plezy/vision_remote_probe').invokeMethod<void>('live',{'url':url,'split':split}).catchError((Object _){_remoteNativeLiveLast=null;}));
+  }
   Future<void> _checkScheduledLiveConflicts()async{
+    _syncRemoteNativeLive();
     if(!mounted||!_tuned||_player==null||_failed||_recordingPlayback||_liveReleasedForRecording||_recordConflictBusy||_closing!=null||_switching||_associationTesting||_settingsOpen||ModalRoute.of(context)?.isCurrent!=true)return;
     final liveUrl=_playingSource.url;
     final liveProvider=_visionRecorder.provider(liveUrl);
@@ -7069,6 +7082,7 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
 
   @override
   void dispose() {
+    _syncRemoteNativeLive(clear:true);
     unawaited(_remoteStop());
     if (!widget.settingsOnly) {
       FocusManager.instance.removeEarlyKeyEventHandler(_iptvEarlyKey);

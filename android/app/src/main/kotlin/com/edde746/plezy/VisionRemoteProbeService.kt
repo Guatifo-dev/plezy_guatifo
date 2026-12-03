@@ -30,9 +30,15 @@ import javax.crypto.spec.SecretKeySpec
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.Locale
+import java.util.UUID
 
 /** Temporary connectivity probe only. No recording or catalogue access. */
 class VisionRemoteProbeService : Service() {
+    companion object {
+        @Volatile private var live = Pair("",false)
+        fun updateLive(url: String, split: Boolean) { live = Pair(url,split) }
+    }
+    private val recordingWrites = Any()
     private val running = AtomicBoolean(false)
     @Volatile private var listener: ServerSocket? = null
     private var worker: Thread? = null
@@ -54,7 +60,7 @@ class VisionRemoteProbeService : Service() {
         }
         return cachedCatalog!!
     }
-    private fun publicChannel(c: JSONObject): JSONObject = JSONObject(c.toString()).apply { remove("epgKey") }
+    private fun publicChannel(c: JSONObject): JSONObject = JSONObject(c.toString()).apply { remove("epgKey"); remove("recordUrl"); remove("favoriteId") }
     private fun queryParam(target: String, key: String): String =
         target.substringAfter('?', "").split('&').firstOrNull { it.substringBefore('=') == key }
             ?.substringAfter('=', "")?.let { URLDecoder.decode(it, "UTF-8") } ?: ""
@@ -148,6 +154,101 @@ class VisionRemoteProbeService : Service() {
         return JSONObject().put("items",items)
     }
 
+
+    private class RemoteError(val status:Int, message:String):Exception(message)
+    private fun fail(status:Int,message:String):Nothing = throw RemoteError(status,message)
+    private fun records():JSONObject {
+        val items=JSONArray()
+        for((id,j) in VisionRecordingStore.entries(VisionRecordingStore.reconcile(this))) {
+            val item=JSONObject().put("id",id)
+            for(key in listOf("title","name","state","start","stop","bytes","storage","programmeStart","programmeStop","sourceLabel","poster","coloredTitle","description","year","subtitle")) item.put(key,j.opt(key)?:JSONObject.NULL)
+            try {
+                val favorite=JSONArray(j.getString("programmeId")).getString(0)
+                val hash=MessageDigest.getInstance("SHA-256").digest(favorite.toByteArray(Charsets.UTF_8)).joinToString(""){"%02x".format(it.toInt() and 255)}
+                item.put("channel",hash)
+            } catch(_:Exception){item.put("channel",JSONObject.NULL)}
+            items.put(item)
+        }
+        return JSONObject().put("items",items)
+    }
+    private fun scheduleRemote(data:JSONObject):JSONObject {
+        val id=data.optString("channel")
+        val start=data.optLong("start",-1)
+        val stop=data.optLong("stop",-1)
+        val all=catalog()
+        val c=(0 until all.length()).asSequence().map{all.getJSONObject(it)}.firstOrNull{it.optString("id")==id}
+            ?: fail(404,"Canal no encontrado")
+        if(!c.optBoolean("recordable")||c.optString("recordUrl").isEmpty()||c.optString("favoriteId").isEmpty())fail(400,"Canal no compatible")
+        if(stop<=System.currentTimeMillis()||start>=stop)fail(400,"Programa no disponible")
+        val key=epgKey(c)?:fail(404,"Programa no disponible")
+        val file=File(cacheDir,"vision_epg_"+key.first+".sqlite")
+        if(!file.isFile)fail(404,"EPG no disponible")
+        val p=SQLiteDatabase.openDatabase(file.path,null,SQLiteDatabase.OPEN_READONLY).use{db->
+            val columns=mutableSetOf<String>()
+            db.rawQuery("PRAGMA table_info(programmes)",null).use{rows->while(rows.moveToNext())columns.add(rows.getString(1))}
+            val subtitle=if("subtitle" in columns)"subtitle" else "''"
+            val year=if("year" in columns)"year" else "NULL"
+            db.rawQuery("SELECT channel,start,stop,title,description,poster,$subtitle,$year FROM programmes WHERE channel=? AND start=? AND stop=? LIMIT 1",arrayOf(key.second,start.toString(),stop.toString())).use{row->
+                if(!row.moveToFirst())fail(404,"Programa no disponible")
+                programme(row,c)
+            }
+        }
+        // Flutter SharedPreferences legacy plugin uses this file and prefix.
+        val prefs=getSharedPreferences("FlutterSharedPreferences",MODE_PRIVATE)
+        val before=prefs.getLong("flutter.vision_rec_before",0L).coerceIn(0,1440)
+        val after=prefs.getLong("flutter.vision_rec_after",0L).coerceIn(0,1440)
+        val base=JSONArray().put(c.getString("favoriteId")).put(start).toString()
+        val job=JSONObject().put("programmeId",base).put("programmeStart",start).put("programmeStop",stop)
+            .put("start",start-before*60000).put("stop",stop+after*60000).put("state","scheduled")
+            .put("url",c.getString("recordUrl")).put("sourceId",c.optString("sourceId"))
+            .put("name",c.optString("name")).put("logo",c.optString("logo")).put("displayLogo",c.optString("logo"))
+            .put("sourceLabel","Fuente: "+c.optString("source")+" / "+c.optString("group"))
+            .put("storage",if(prefs.getBoolean("flutter.vision_rec_use_smb",false))"smb" else "local")
+        for(field in listOf("title","coloredTitle","poster","subtitle","year"))job.put(field,p.opt(field)?:JSONObject.NULL)
+        job.put("description",p.optString("coloredDescription"))
+        val jobs=VisionRecordingStore.entries(VisionRecordingStore.reconcile(this))
+        if(jobs.any{(_,j)->j.optString("programmeId")==base&&j.optString("state") in listOf("scheduled","recording","stopping")})return JSONObject().put("ok",true).put("already",true)
+        if(job.optLong("start")<=System.currentTimeMillis()){
+            val (liveUrl,split)=live
+            if(liveUrl.isNotEmpty()){
+                val liveProvider=android.net.Uri.parse(liveUrl).host?.lowercase(Locale.ROOT)
+                if(liveProvider==VisionRecordingStore.provider(job)){
+                    val used=jobs.map{it.second}.filter{it.optString("state") in listOf("recording","stopping")&&VisionRecordingStore.provider(it)==liveProvider}.map{it.optString("url")}.toMutableSet()
+                    used.add(liveUrl);used.add(job.optString("url"))
+                    if(used.size>VisionRecordingStore.providerLimit(this,job)||(!split&&liveUrl==job.optString("url")&&VisionRecordingStore.providerLimit(this,job)==1))fail(409,"Conflicto con la TV en directo; programa desde el Fire TV")
+                }
+            }
+        }
+        val recordId=JSONArray().put(base).put(System.currentTimeMillis()*1000L).put(UUID.randomUUID().toString()).toString()
+        try{VisionRecordingStore.schedule(this,recordId,job)}catch(e:Exception){fail(409,e.message?:"Conflicto de grabaciones")}
+        if(job.optLong("start")<=System.currentTimeMillis())VisionRecordingStore.start(this)
+        return JSONObject().put("ok",true)
+    }
+    private fun changeRecording(path:String,data:JSONObject):JSONObject {
+        synchronized(recordingWrites){
+            if(path=="/v1/schedule")return scheduleRemote(data)
+            val id=data.optString("id")
+            val job=VisionRecordingStore.reconcile(this).optJSONObject(id)?:fail(404,"Grabación no encontrada")
+            val state=job.optString("state")
+            if(path=="/v1/cancel"){
+                if(state !in listOf("scheduled","recording","stopping"))fail(409,"Grabación no activa")
+                VisionRecordingStore.cancel(this,id)
+            } else {
+                if(state in listOf("scheduled","recording","stopping"))fail(409,"Solo se pueden eliminar grabaciones no activas")
+                if(job.optString("storage")=="smb"){
+                    val name=job.optString("smbFile").ifEmpty{job.optString("smbPartial")}
+                    if(name.isNotEmpty()){
+                        val target=job.optJSONObject("smbTarget")?:fail(409,"Destino SMB no disponible")
+                        VisionSmbChannel.deleteRecording(this,target.keys().asSequence().associateWith{target.getString(it)},name)
+                    }
+                }
+                VisionRecordingStore.delete(this,id)
+                if(VisionRecordingStore.read(this).has(id))fail(409,"No se confirmó la eliminación")
+            }
+            return JSONObject().put("ok",true)
+        }
+    }
+
     private val nonces = mutableMapOf<String, Long>()
     private fun mac(message: String): String {
         val hmac = Mac.getInstance("HmacSHA256")
@@ -235,14 +336,24 @@ class VisionRemoteProbeService : Service() {
         }
         if (headerBytes >= 16384) return
         val parts = line.toString().split(' ')
-        if (parts.size != 3 || parts[0] != "GET" || headers.containsKey("transfer-encoding") ||
-            (headers["content-length"] ?: "0") != "0") return
+        if (parts.size != 3 || parts[0] !in listOf("GET","POST") || headers.containsKey("transfer-encoding")) return
+        val method = parts[0]
+        val length = (headers["content-length"] ?: "0").toIntOrNull() ?: return
+        if(length !in 0..8192 || (method=="GET"&&length!=0))return
+        val requestBytes=ByteArray(length)
+        var received=0
+        while(received<length){
+            val n=input.read(requestBytes,received,length-received)
+            if(n<0)return
+            received+=n
+        }
+        val raw=String(requestBytes,Charsets.UTF_8)
         val target = parts[1]
         var statusCode = 404
         var body = """{"error":"Ruta no disponible"}"""
         var signed = false
         val nonce = headers["x-vision-nonce"] ?: ""
-        if (target == "/health") {
+        if (method=="GET" && target == "/health") {
             statusCode = 200
             body = """{"ok":true,"service":"native-probe"}"""
         } else {
@@ -253,7 +364,7 @@ class VisionRemoteProbeService : Service() {
                 nonces.entries.removeAll { now - it.value > 120000 }
                 val valid = secret.isNotEmpty() && nonce.matches(Regex("[a-f0-9]{32}")) &&
                     stamp in (now - 60000)..(now + 60000) && !nonces.containsKey(nonce) &&
-                    MessageDigest.isEqual(provided.toByteArray(), mac("GET\n$target\n$stamp\n$nonce\n").toByteArray())
+                    MessageDigest.isEqual(provided.toByteArray(), mac("$method\n$target\n$stamp\n$nonce\n$raw").toByteArray())
                 if (!valid) 401 else if (nonces.size >= 4096) 429 else { nonces[nonce] = now; 200 }
             }
             if (auth == 401) {
@@ -266,7 +377,7 @@ class VisionRemoteProbeService : Service() {
                 signed = true
                 try {
                     val path = target.substringBefore('?')
-                    if (path == "/v1/status" || path == "/v1/channels") {
+                    if (method=="GET" && (path == "/v1/status" || path == "/v1/channels")) {
                         val catalog = catalog()
                         statusCode = 200
                         body = if (path == "/v1/status") {
@@ -279,7 +390,7 @@ class VisionRemoteProbeService : Service() {
                             JSONObject().put("total", catalog.length()).put("items", items).toString()
                         }
                     }
-                    else if (path == "/v1/guide" || path == "/v1/search") {
+                    else if (method=="GET" && (path == "/v1/guide" || path == "/v1/search")) {
                         val q = queryParam(target,"q").trim()
                         if (path == "/v1/search" && (q.length < 2 || q.length > 160)) {
                             statusCode = 400
@@ -303,6 +414,14 @@ class VisionRemoteProbeService : Service() {
                             }
                         }
                     }
+                    else if(method=="GET"&&path=="/v1/recordings"){body=records().toString();statusCode=200}
+                    else if(method=="POST"&&path in listOf("/v1/schedule","/v1/cancel","/v1/delete")){
+                        val data=try{JSONObject(raw)}catch(_:Exception){fail(400,"Petición no válida")}
+                        body=changeRecording(path,data).toString();statusCode=200
+                    }
+                } catch(e:RemoteError){
+                    statusCode=e.status
+                    body=JSONObject().put("error",e.message).toString()
                 } catch (e: Exception) {
                     statusCode = 500
                     body = """{"error":"Catálogo no disponible"}"""
@@ -311,7 +430,7 @@ class VisionRemoteProbeService : Service() {
             }
         }
         val bytes = body.toByteArray(Charsets.UTF_8)
-        val status = when (statusCode) { 200 -> "200 OK"; 400 -> "400 Bad Request"; 401 -> "401 Unauthorized"; 429 -> "429 Too Many Requests"; 500 -> "500 Internal Server Error"; else -> "404 Not Found" }
+        val status = when (statusCode) { 200 -> "200 OK"; 400 -> "400 Bad Request"; 409 -> "409 Conflict"; 401 -> "401 Unauthorized"; 429 -> "429 Too Many Requests"; 500 -> "500 Internal Server Error"; else -> "404 Not Found" }
         val signature = if (signed) "X-Vision-Mac: " + mac("$nonce\n$statusCode\n$body") + "\r\n" else ""
         val output = socket.getOutputStream()
         output.write(("HTTP/1.1 $status\r\nContent-Type: application/json\r\nCache-Control: no-store\r\n${signature}Connection: close\r\nContent-Length: ${bytes.size}\r\n\r\n").toByteArray(Charsets.US_ASCII))
