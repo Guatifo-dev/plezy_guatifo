@@ -329,7 +329,7 @@ object VisionSmbChannel {
     fun close(){try{file.close()}finally{try{disk.close()}finally{try{connection.close()}finally{client.close()}}}}
   }
   private fun openReader(context:Context,target:Map<String,String>,name:String,growing:Boolean=false):Map<String,Any>{
-    require(name.endsWith(".ts")||(growing&&name.endsWith(".ts.part")))
+    require(name.endsWith(".ts")||(!growing&&name.endsWith(".mkv"))||(growing&&name.endsWith(".ts.part")))
     val prefs=context.getSharedPreferences("vision_smb",Context.MODE_PRIVATE)
     val host=prefs.getString("host","").orEmpty()
     val user=prefs.getString("user","").orEmpty()
@@ -337,7 +337,11 @@ object VisionSmbChannel {
     require(host.isNotBlank()&&host==target["host"]&&user==target["user"]&&domain==target["domain"])
     val share=target["share"].orEmpty()
     require(share.isNotBlank()&&share.none{it in "/\\"})
-    val remote=recordingPath(path(target["dir"].orEmpty()),name)
+    val dir=path(target["dir"].orEmpty())
+    val remote=if(!growing&&name.endsWith(".mkv")){
+      require(name.matches(Regex("[A-Za-z0-9 _-]{1,200}\\.mkv")))
+      join(dir,name)
+    }else recordingPath(dir,name)
     val password=decrypt(prefs.getString("password","").orEmpty()).toCharArray()
     val config=SmbConfig.builder().withAuthenticators(NtlmAuthenticator.Factory()).withTimeout(15,TimeUnit.SECONDS).withSoTimeout(0,TimeUnit.SECONDS).withSigningRequired(true).build()
     val client=SMBClient(config)
