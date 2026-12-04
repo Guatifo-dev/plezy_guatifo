@@ -5722,18 +5722,8 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
     await _visionRecorder.initialize();
     if(!mounted)return;
     _recordingsOpen=true;
-    try{
-      while(mounted){
-        await _visionRecorder.refreshNetworkCatalog();if(!mounted)return;
-        final category=await _consultationDialog<int>(builder:(_)=>_VisionReminderMenu(title:'Grabaciones',submenuIds:const {0,1,2},rows:[
-          (0,'Realizadas','${_visionRecorder.completedEntries.length}',Icons.video_library),
-          (1,'En curso','${_visionRecorder.jobs.values.where((j)=>j['state']=='recording'||j['state']=='stopping').length}',Icons.fiber_manual_record),
-          (2,'Programadas','${_visionRecorder.jobs.values.where((j)=>j['state']=='scheduled').length}',Icons.schedule),
-          (-1,'Volver','',Icons.arrow_back)]));
-        if(!mounted||category==null||category<0)return;
-        await _recordingCategory(category);
-      }
-    }finally{_recordingsOpen=false;_lastInteraction=DateTime.now();}
+    try{await _recordingCategory(3);}
+    finally{_recordingsOpen=false;_lastInteraction=DateTime.now();}
   }
   String _recordingSize(dynamic raw){
     final bytes=raw is num?raw.toDouble():0.0;
@@ -5762,10 +5752,30 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
         final data=remote?Map<String,dynamic>.from(jsonDecode(await smb.invokeMethod<String>('recordingStorage')??'{}') as Map):await _visionRecorder.storage();if(!mounted)return;
         final files=(data['files'] as List? ?? const []).map((e)=>Map<String,dynamic>.from(e as Map)).toList();
         final summary='Total: ${_recordingSize(data['total'])} · Libre: ${_recordingSize(data['free'])}\nGrabaciones: ${_recordingSize(data['recordings'])}${remote?'':' · Servicio: ${data['service']==true?'Activo':'Inactivo'}'}';
-        final choice=await _consultationDialog<int>(builder:(_)=>_VisionReminderMenu(title:remote?'Almacenamiento SMB':'Almacenamiento local',subtitle:summary,submenuIds:{for(var i=0;i<files.length;i++)i},rows:[
+        final removable=files.where((f)=>f['active']!=true&&(f['name'] as String).endsWith('.ts')).toList();
+        final choice=await _consultationDialog<int>(builder:(_)=>_VisionReminderMenu(title:remote?'Almacenamiento SMB':'Almacenamiento local',subtitle:summary,submenuIds:{for(var i=0;i<files.length;i++)i},destructiveIds:const {-2},rows:[
+          if(removable.isNotEmpty)(-2,'Borrar todo','${removable.length} archivos finalizados',Icons.delete_outline),
           for(var i=0;i<files.length;i++)(i,files[i]['title'] as String,'${_recordingSize(files[i]['bytes'])} · ${files[i]['active']==true?'En curso':files[i]['orphan']==true?'Huérfano':(files[i]['name'] as String).endsWith('.part')?'Temporal':'Archivo de grabación'}',Icons.video_library),
           (-1,'Volver','',Icons.arrow_back)]));
-        if(!mounted||choice==null||choice<0)return;
+        if(!mounted||choice==null||choice==-1)return;
+        if(choice==-2){
+          final confirm=await _consultationDialog<int>(builder:(_)=>_VisionReminderMenu(title:'Confirmar eliminación de todas las grabaciones',subtitle:'${remote?'SMB':'Local'} · ${removable.length} archivos finalizados. No se eliminarán grabaciones activas, programadas ni temporales.',rows:const [(1,'OK','',Icons.check)]));
+          if(confirm==1){
+            int failures=0;
+            for(final f in removable){
+              final name=f['name'] as String;
+              try{
+                await _visionRecorder.refreshConnections();
+                if(_visionRecorder.jobs.values.any((j)=>_visionRecorder.active(j)&&[j['smbFile'],j['smbPartial'],j['path'],j['partial']].any((p)=>p is String&&p.split('/').last==name)))continue;
+                if(remote){if(await smb.invokeMethod<bool>('recordingManageStorage',{'name':name,'recover':false})!=true)failures++;}else{await _visionRecorder.manageFile(name,recover:false);}
+              }catch(_){failures++;}
+            }
+            await _visionRecorder.refreshConnections();await _visionRecorder.refreshNetworkCatalog();visionDiscoverIptvChanged.value++;
+            if(failures>0&&mounted)await _consultationDialog<int>(builder:(_)=>_VisionReminderMenu(title:'Eliminación parcial',subtitle:'No se pudieron eliminar $failures archivos.',rows:const [(1,'OK','',Icons.check)]));
+          }
+          continue;
+        }
+        if(choice<0||choice>=files.length)return;
         final f=files[choice],name=f['name'] as String;
         final action=await _consultationDialog<int>(builder:(_)=>_VisionReminderMenu(title:f['title'] as String,subtitle:'$name\n${_recordingSize(f['bytes'])}',rows:[
           if(f['active']!=true&&(f['orphan']==true||name.endsWith('.part'))&&(f['bytes'] as num)>376)(1,'Recuperar archivo','',Icons.restore),
@@ -5790,37 +5800,36 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
     String? selectedKey;
     const labels={'scheduled':'Programada','recording':'Grabando','stopping':'Deteniendo','completed':'Finalizada','stopped':'Grabación parcial','failed':'Error','missed':'No realizada','interrupted':'Interrumpida'};
     while(mounted){
-      if(category==0)await _visionRecorder.refreshNetworkCatalog();
+      await _visionRecorder.refreshNetworkCatalog();
       if(!mounted)return;
-      final entries=(category==0?_visionRecorder.completedEntries:_visionRecorder.jobs.entries.where((e)=>category==1?['recording','stopping'].contains(e.value['state']):e.value['state']=='scheduled')).toList();
+      final entries=[..._visionRecorder.jobs.entries.where((e)=>_visionRecorder.active(e.value)),..._visionRecorder.completedEntries];
       entries.sort((a,b)=>((b.value['start'] as num?)??0).compareTo((a.value['start'] as num?)??0));
       final sizes=<String,int>{};
       for(final entry in entries){sizes[entry.key]=await _visionRecorder.fileSize(entry.value);}
       if(!mounted)return;
       String details(Map j,int bytes){
-        final date=DateTime.fromMillisecondsSinceEpoch((j['captureStart']??j['start']) as int);
-        final length=bytes>0?' · ${(bytes/1048576).toStringAsFixed(1)} MB':category==0?' · Sin archivo':'';
+        final date=DateTime.fromMillisecondsSinceEpoch(((j['captureStart']??j['start']) as num?)?.toInt()??0);
+        final length=bytes>0?' · ${_recordingSize(bytes)}':'';
         final destination=j['storage']=='smb'?' · SMB':' · Local';
-        final duration=j['captureStart'] is int&&j['captureEnd'] is int?' · ${Duration(milliseconds:(j['captureEnd'] as int)-(j['captureStart'] as int)).inSeconds} s':'';
-        return '${labels[j['state']]??''} · ${j['name']} · ${_dateLabel(date)} ${_clock(date)}$destination$length$duration${j['reason'] is String?' · ${j['reason']}':''}';
+        final duration=j['captureStart'] is int&&j['captureEnd'] is int?' · ${Duration(milliseconds:(j['captureEnd'] as int)-(j['captureStart'] as int)).inMinutes} min':'';
+        return '${labels[j['state']]??''} · ${j['name']} · ${_dateLabel(date)} ${_clock(date)}$destination$length$duration';
       }
-      final choice=await _consultationDialog<int>(builder:(_)=>_VisionReminderMenu(title:['Realizadas','En curso','Programadas'][category],subtitle:category==0&&_visionRecorder.catalogUnavailable?'Red SMB no disponible':'',submenuIds:{for(var i=0;i<entries.length;i++)i},initialIndex:entries.indexWhere((e)=>e.key==selectedKey),rows:[
-        for(var i=0;i<entries.length;i++)(i,entries[i].value['title'] as String,details(entries[i].value,sizes[entries[i].key]??0),Icons.video_library),
-        (-1,'Volver','',Icons.arrow_back)]));
-      if(!mounted||choice==null||choice<0)return;
-      final entry=entries[choice],j=entry.value;
-      selectedKey=entry.key;
-      final bytes=await _visionRecorder.fileSize(j);
-      if(!mounted)return;
-      final result=await _consultationDialog<int>(builder:(_)=>_VisionReminderMenu(title:j['title'] as String,subtitle:details(j,bytes)+(j['storage']=='smb'?'\n${j['smbFile']??j['smbPartial']??''}':'') ,programmeAlert:true,recordingInfo:true,logo:_recordingLogo(j),poster:j['poster'] as String? ??'',description:j['description'] as String? ??'',rows:[
-        if(j['storage']=='smb'?(!_visionRecorder.active(j)?j['smbFile'] is String&&bytes>0:widget.useExoPlayer&&j['smbPartial'] is String&&bytes>0&&['recording','stopping'].contains(j['state'])):bytes>0&&(!_visionRecorder.active(j)||(widget.useExoPlayer&&['recording','stopping'].contains(j['state']))))(2,_visionRecorder.active(j)?'Reproducir desde el principio':'Reproducir','',Icons.play_arrow),
-        if(!_visionRecorder.active(j))(3,'Eliminar','',Icons.delete_outline),
-        if(j['state']=='scheduled'||j['state']=='recording')(1,j['state']=='scheduled'?'Cancelar grabación':'Detener grabación','',Icons.stop),
-        (0,'Volver','',Icons.arrow_back)]));
-      if(!mounted)return;
+      List<(int,String,IconData)> actions(Map j,int bytes)=>[
+        if(j['storage']=='smb'?(!_visionRecorder.active(j)?j['smbFile'] is String&&bytes>0:widget.useExoPlayer&&j['smbPartial'] is String&&bytes>0&&['recording','stopping'].contains(j['state'])):bytes>0&&(!_visionRecorder.active(j)||(widget.useExoPlayer&&['recording','stopping'].contains(j['state']))))(2,_visionRecorder.active(j)?'Reproducir desde el principio':'Reproducir',Icons.play_arrow),
+        if(!_visionRecorder.active(j))(3,'Eliminar',Icons.delete_outline),
+        if(j['state']=='scheduled'||j['state']=='recording')(1,j['state']=='scheduled'?'Cancelar grabación':'Detener grabación',Icons.stop),
+      ];
+      final choice=await _consultationDialog<(String,int)>(builder:(_)=>_VisionRecordingList(
+        entries:entries,initialKey:selectedKey,sizes:sizes,details:details,logo:_recordingLogo,actions:actions,networkUnavailable:_visionRecorder.catalogUnavailable));
+      if(!mounted||choice==null)return;
+      selectedKey=choice.$1;
+      final entry=entries.where((e)=>e.key==selectedKey).firstOrNull;
+      if(entry==null)continue;
+      final j=_visionRecorder.jobs[entry.key]??entry.value;
+      final result=choice.$2;
       if(result==1)await _visionRecorder.cancel(entry.key);
-      if(result==2)await _playRecording(_visionRecorder.jobs[entry.key]??j,key:entry.key);
-      if(result==3){
+      if(result==2)await _playRecording(j,key:entry.key);
+      if(result==3&&!_visionRecorder.active(j)){
         final confirm=await _consultationDialog<int>(builder:(_)=>_VisionReminderMenu(title:'Confirmar eliminación',subtitle:j['title'] as String,rows:const [(1,'OK','',Icons.check)]));
         if(confirm==1){
           try{await _visionRecorder.delete(entry.key);}catch(_){if(mounted)await _consultationDialog<int>(builder:(_)=>_VisionReminderMenu(title:'No se pudo eliminar el archivo',rows:const [(0,'Volver','',Icons.arrow_back)]));}
@@ -6550,10 +6559,11 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
     final activeId=_playingSource.favoriteId;
     final same=_tuned&&sources.any((c)=>c.favoriteId==activeId);
     final initial=sources.indexWhere((c)=>c.favoriteId==(same?activeId:channel.favoriteId));
+    final recordingIds={for(var i=0;i<sources.length;i++)if(_visionRecorder.jobs.values.any((j)=>j['url']==sources[i].url&&['recording','stopping'].contains(j['state'])))i};
     final chosen=await _consultationDialog<int>(builder:(_)=>_VisionReminderMenu(
       title:'Seleccionar fuente · ${_name(channel)}',
       subtitle:_failoverEnabled?'Failover automático activado':'Failover automático desactivado',
-      initialIndex:initial<0?0:initial,
+      initialIndex:initial<0?0:initial,recordingIds:recordingIds,
       rows:[for(var i=0;i<sources.length;i++)(i,'${i+1}. ${_name(sources[i])}', '${sources[i].sourceName} / ${sources[i].group}${i==0?' · Principal':''}${same&&sources[i].favoriteId==_playingSource.favoriteId?' · Actual':''}',same&&sources[i].favoriteId==_playingSource.favoriteId?Icons.check_circle:Icons.play_arrow),(-1,'Cancelar','',Icons.arrow_back)]));
     if(!mounted||chosen==null||chosen<0||chosen>=sources.length)return;
     final source=sources[chosen];
@@ -9201,12 +9211,99 @@ class _VisionRecordingPlaybackState extends State<_VisionRecordingPlayback> {
   }
 }
 
+class _VisionRecordingList extends StatefulWidget {
+  const _VisionRecordingList({required this.entries,required this.initialKey,required this.sizes,required this.details,required this.logo,required this.actions,required this.networkUnavailable});
+  final List<MapEntry<String,Map<String,dynamic>>> entries;
+  final String? initialKey;
+  final Map<String,int> sizes;
+  final String Function(Map,int) details;
+  final String Function(Map) logo;
+  final List<(int,String,IconData)> Function(Map,int) actions;
+  final bool networkUnavailable;
+  @override State<_VisionRecordingList> createState()=>_VisionRecordingListState();
+}
+class _VisionRecordingListState extends State<_VisionRecordingList>{
+  final _scroll=ScrollController();
+  late int _index=widget.entries.indexWhere((e)=>e.key==widget.initialKey).clamp(0,widget.entries.isEmpty?0:widget.entries.length-1).toInt();
+  int _action=-1;
+  bool _ok=false;
+  void _move(int delta){
+    if(widget.entries.isEmpty)return;
+    setState(()=>_index=(_index+delta).clamp(0,widget.entries.length-1).toInt());
+    _reveal();
+  }
+  void _reveal(){WidgetsBinding.instance.addPostFrameCallback((_){if(mounted&&_scroll.hasClients){final p=_scroll.position;final top=_index*64.0;final offset=p.pixels;if(top<offset)_scroll.jumpTo(top.clamp(0.0,p.maxScrollExtent).toDouble());else if(top+64>offset+p.viewportDimension)_scroll.jumpTo((top+64-p.viewportDimension).clamp(0.0,p.maxScrollExtent).toDouble());}});}
+  @override void initState(){super.initState();_reveal();}
+  @override void dispose(){_scroll.dispose();super.dispose();}
+  @override Widget build(BuildContext context){
+    final entries=widget.entries;
+    final entry=entries.isEmpty?null:entries[_index];
+    final j=entry?.value;
+    final actions=j==null?<(int,String,IconData)>[]:widget.actions(j,widget.sizes[entry!.key]??0);
+    final actionIndex=_action>=actions.length?actions.length-1:_action;
+    final poster=j?['poster']?.toString()??'';
+    final logo=j==null?'':widget.logo(j);
+    void activate(int i){if(entry!=null&&i>=0&&i<actions.length)Navigator.pop(context,(entry.key,actions[i].$1));}
+    return Dialog(backgroundColor:_iptvColors.panel,insetPadding:const EdgeInsets.symmetric(horizontal:32,vertical:24),child:SizedBox(width:1000,height:500,child:Padding(padding:const EdgeInsets.all(18),child:Focus(autofocus:true,onKeyEvent:(_,event){
+      final k=event.logicalKey;
+      final back=k==LogicalKeyboardKey.goBack||k==LogicalKeyboardKey.escape||k==LogicalKeyboardKey.browserBack;
+      if(back){if(event is KeyUpEvent){if(_action>=0)setState(()=>_action=-1);else Navigator.pop(context);}return KeyEventResult.handled;}
+      if(k==LogicalKeyboardKey.select||k==LogicalKeyboardKey.enter||k==LogicalKeyboardKey.numpadEnter){
+        if(event is KeyDownEvent)_ok=true;
+        if(event is KeyUpEvent&&_ok){_ok=false;if(actionIndex>=0)activate(actionIndex);else if(actions.isNotEmpty)setState(()=>_action=0);}
+        return KeyEventResult.handled;
+      }
+      if(event is KeyDownEvent||event is KeyRepeatEvent){
+        if(k==LogicalKeyboardKey.arrowRight){if(actions.isNotEmpty)setState(()=>_action=(actionIndex+1).clamp(0,actions.length-1).toInt());}
+        else if(k==LogicalKeyboardKey.arrowLeft){if(_action>=0)setState(()=>_action=actionIndex-1);}
+        else if(k==LogicalKeyboardKey.arrowUp||k==LogicalKeyboardKey.arrowDown){if(_action<0)_move(k==LogicalKeyboardKey.arrowUp?-1:1);}
+      }
+      return KeyEventResult.handled;
+    },child:Column(crossAxisAlignment:CrossAxisAlignment.stretch,children:[
+      Text('Grabaciones',style:TextStyle(color:_iptvColors.text,fontSize:24,fontWeight:FontWeight.bold)),
+      Text('${entries.length} grabaciones · ${entries.where((e)=>['recording','stopping'].contains(e.value['state'])).length} en curso${widget.networkUnavailable?' · SMB no disponible':''}',style:TextStyle(color:_iptvColors.secondary,fontSize:13)),
+      const SizedBox(height:12),
+      Expanded(child:Row(crossAxisAlignment:CrossAxisAlignment.start,children:[
+        Expanded(flex:5,child:entries.isEmpty?Center(child:Text('No hay grabaciones',style:TextStyle(color:_iptvColors.secondary))):ListView.builder(controller:_scroll,itemExtent:64,itemCount:entries.length,itemBuilder:(_,i){
+          final e=entries[i],v=e.value,selected=i==_index,focused=selected&&_action<0,live=['recording','stopping'].contains(v['state']),scheduled=v['state']=='scheduled';
+          final fg=focused?_iptvColors.focusedText:_iptvColors.text;
+          return GestureDetector(onTap:(){setState((){_index=i;_action=-1;});},child:Container(margin:const EdgeInsets.only(bottom:5),padding:const EdgeInsets.symmetric(horizontal:10),decoration:BoxDecoration(color:focused?_iptvColors.focus:_iptvColors.button,borderRadius:BorderRadius.circular(7),border:selected&&!focused?Border.all(color:_iptvColors.focus):null),child:Row(children:[
+            Icon(live?Icons.fiber_manual_record:scheduled?Icons.schedule:Icons.video_library,color:live?Colors.redAccent:fg,size:20),const SizedBox(width:9),
+            Expanded(child:Column(mainAxisAlignment:MainAxisAlignment.center,crossAxisAlignment:CrossAxisAlignment.start,children:[
+              Text(v['title']?.toString()??'',maxLines:1,overflow:TextOverflow.ellipsis,style:TextStyle(color:fg,fontSize:15,fontWeight:FontWeight.w600)),
+              Text(widget.details(v,widget.sizes[e.key]??0),maxLines:1,overflow:TextOverflow.ellipsis,style:TextStyle(color:focused?fg:_iptvColors.secondary,fontSize:12)),
+            ])),if(live)const Text('REC',style:TextStyle(color:Colors.redAccent,fontWeight:FontWeight.bold,fontSize:12)),if(selected)Icon(Icons.chevron_right,color:fg),
+          ])));
+        })),
+        const SizedBox(width:20),
+        Expanded(flex:6,child:j==null?const SizedBox.shrink():Column(crossAxisAlignment:CrossAxisAlignment.stretch,children:[
+          Row(crossAxisAlignment:CrossAxisAlignment.start,children:[
+            if(poster.startsWith('http'))... [SizedBox(width:110,height:158,child:ClipRRect(borderRadius:BorderRadius.circular(8),child:Image.network(poster,fit:BoxFit.cover,cacheHeight:360,errorBuilder:(_,__,___)=>const Icon(Icons.image_not_supported_outlined)))),const SizedBox(width:14)],
+            Expanded(child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
+              if(logo.startsWith('http'))SizedBox(width:110,height:56,child:Image.network(logo,fit:BoxFit.contain,errorBuilder:(_,__,___)=>const Icon(Icons.tv))),
+              EpgColorText(j['coloredTitle']?.toString()??j['title']?.toString()??'',maxLines:2,overflow:TextOverflow.ellipsis,style:TextStyle(color:_iptvColors.text,fontSize:21,fontWeight:FontWeight.bold)),
+              const SizedBox(height:6),Text(widget.details(j,widget.sizes[entry!.key]??0),style:TextStyle(color:_iptvColors.secondary,fontSize:13)),
+            ])),
+          ]),
+          const SizedBox(height:10),
+          Expanded(child:SingleChildScrollView(child:EpgColorText(j['description']?.toString()??'',style:TextStyle(color:_iptvColors.text,fontSize:15,height:1.25)))),
+          if(actionIndex>=0)...[
+            Row(mainAxisAlignment:MainAxisAlignment.center,children:[for(var i=0;i<actions.length;i++)GestureDetector(onTap:()=>activate(i),child:Container(margin:const EdgeInsets.symmetric(horizontal:6),width:54,height:54,decoration:BoxDecoration(color:i==actionIndex?_iptvColors.focus:Colors.transparent,borderRadius:BorderRadius.circular(8)),child:Icon(actions[i].$3,size:30,color:i==actionIndex?_iptvColors.focusedText:actions[i].$1==2?_iptvColors.text:Colors.redAccent)))]),
+            const SizedBox(height:5),Text(actions[actionIndex].$2,textAlign:TextAlign.center,style:TextStyle(color:_iptvColors.secondary,fontSize:12)),
+          ],
+        ])),
+      ])),
+      const SizedBox(height:10),Text('↑↓ Grabaciones · → Opciones · ← Lista · Atrás: volver',style:TextStyle(color:_iptvColors.secondary,fontSize:12)),
+    ])))));
+  }
+}
+
 class _VisionReminderMenu extends StatefulWidget {
-  const _VisionReminderMenu({required this.title,required this.rows,this.subtitle='',this.programmeAlert=false,this.poster='',this.logo='',this.description='',this.automatic=false,this.initialIndex=0,this.submenuIds=const <int>{},this.recordingInfo=false});
+  const _VisionReminderMenu({required this.title,required this.rows,this.subtitle='',this.programmeAlert=false,this.poster='',this.logo='',this.description='',this.automatic=false,this.initialIndex=0,this.submenuIds=const <int>{},this.recordingInfo=false,this.recordingIds=const <int>{},this.destructiveIds=const <int>{}});
   final String title,subtitle,poster,logo,description;
   final bool programmeAlert,automatic,recordingInfo;
   final int initialIndex;
-  final Set<int> submenuIds;
+  final Set<int> submenuIds,recordingIds,destructiveIds;
   final List<(int,String,String,IconData)> rows;
   @override State<_VisionReminderMenu> createState()=>_VisionReminderMenuState();
 }
@@ -9270,7 +9367,7 @@ class _VisionReminderMenuState extends State<_VisionReminderMenu>{
       Flexible(child:ListView.builder(shrinkWrap:true,controller:_scroll,itemExtent:58,itemCount:_rows.length,itemBuilder:(_,i){
         final row=_rows[i],focused=i==_index,fg=focused? _iptvColors.focusedText :_iptvColors.text;
         return GestureDetector(onTap:()=>Navigator.pop(context,row.$1),child:Container(margin:const EdgeInsets.only(bottom:4),padding:const EdgeInsets.symmetric(horizontal:12),decoration:BoxDecoration(color:focused?_iptvColors.focus:_iptvColors.button,borderRadius:BorderRadius.circular(7)),child:Row(children:[
-          Icon(row.$4,color:fg,size:19),SizedBox(width:10),Expanded(child:Column(mainAxisAlignment:MainAxisAlignment.center,crossAxisAlignment:CrossAxisAlignment.start,children:[Text(row.$2,maxLines:1,overflow:TextOverflow.ellipsis,style:TextStyle(color:fg,fontSize:14)),if(row.$3.isNotEmpty)Text(row.$3,maxLines:1,overflow:TextOverflow.ellipsis,style:TextStyle(color:focused? _iptvLegacy(Colors.black87,_iptvColors.focusedText) :_iptvColors.secondary,fontSize:12))])),if(widget.submenuIds.contains(row.$1))Icon(Icons.chevron_right,color:fg,size:18) else SizedBox(width:18),
+          Icon(row.$4,color:widget.destructiveIds.contains(row.$1)?Colors.redAccent:fg,size:19),SizedBox(width:10),Expanded(child:Column(mainAxisAlignment:MainAxisAlignment.center,crossAxisAlignment:CrossAxisAlignment.start,children:[Text(row.$2,maxLines:1,overflow:TextOverflow.ellipsis,style:TextStyle(color:fg,fontSize:14)),if(row.$3.isNotEmpty)Text(row.$3,maxLines:1,overflow:TextOverflow.ellipsis,style:TextStyle(color:focused? _iptvLegacy(Colors.black87,_iptvColors.focusedText) :_iptvColors.secondary,fontSize:12))])),if(widget.recordingIds.contains(row.$1))... [Icon(Icons.fiber_manual_record,color:Colors.redAccent,size:15),Text(' REC',style:TextStyle(color:Colors.redAccent,fontSize:12,fontWeight:FontWeight.bold)),const SizedBox(width:8)],if(widget.submenuIds.contains(row.$1))Icon(Icons.chevron_right,color:fg,size:18) else SizedBox(width:18),
         ])));
       })),
       SizedBox(height:6),Text('↑↓ Mover · OK: seleccionar · Atrás: volver',style:TextStyle(color:_iptvColors.secondary,fontSize:12)),
