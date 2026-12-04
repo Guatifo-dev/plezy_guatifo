@@ -864,14 +864,15 @@ class _VisionRecorder {
     if(writing.contains(key))return 'rec';
     return jobs[key]?['state']=='scheduled'?'scheduled':'';
   }
-  Future<void> schedule(_Channel c,_Programme p,String name,{required String displayLogo}) async {
+  Future<void> schedule(_Channel c,_Programme p,String name,{required String displayLogo,_Channel? captureSource}) async {
     await initialize();
-    if(!supported(c)||!p.stop.isAfter(DateTime.now()))return;
-    if(activeId(c,p)!=null||conflicts(c,p).isNotEmpty)return;
+    final source=captureSource??c;
+    if(!supported(source)||!p.stop.isAfter(DateTime.now()))return;
+    if(activeId(c,p)!=null||conflicts(source,p).isNotEmpty)return;
     final base=id(c,p),key=jsonEncode([base,DateTime.now().microsecondsSinceEpoch]);
     final start=p.start.subtract(Duration(minutes:before)).millisecondsSinceEpoch;
     final stop=p.stop.add(Duration(minutes:after)).millisecondsSinceEpoch;
-    final job=<String,dynamic>{'programmeId':base,'year':p.year??_visionYearFromDescription(p.displayDescription),'poster':p.poster,'logo':displayLogo,'displayLogo':displayLogo,'coloredTitle':p.title,'subtitle':p.subtitle,'sourceLabel':'Fuente: ${c.sourceName} / ${c.group}','programmeStart':p.start.millisecondsSinceEpoch,'programmeStop':p.stop.millisecondsSinceEpoch,'description':p.displayDescription,'title':epgPlainText(p.title),'name':name,'url':c.url,'sourceId':c.source,'start':start,'stop':stop,'state':'scheduled','storage':useSmb?'smb':'local'};
+    final job=<String,dynamic>{'programmeId':base,'year':p.year??_visionYearFromDescription(p.displayDescription),'poster':p.poster,'logo':displayLogo,'displayLogo':displayLogo,'coloredTitle':p.title,'subtitle':p.subtitle,'sourceLabel':'Fuente: ${source.sourceName} / ${source.group}','programmeStart':p.start.millisecondsSinceEpoch,'programmeStop':p.stop.millisecondsSinceEpoch,'description':p.displayDescription,'title':epgPlainText(p.title),'name':name,'url':source.url,'sourceId':source.source,'start':start,'stop':stop,'state':'scheduled','storage':useSmb?'smb':'local'};
     if(Platform.isAndroid){final raw=await _native.invokeMethod<String>('schedule',{'key':key,'job':jsonEncode(job)});if(raw!=null)_applyNative(raw);return;}
     jobs[key]=job;await _save();unawaited(_tick());
   }
@@ -3268,15 +3269,17 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
         try{
           final data=jsonDecode(raw) as Map;
           final c=_remoteChannel(data['channel']?.toString());
-          if(c==null||!_visionRecorder.supported(c)){reply(400,{'error':'Canal no compatible'});return;}
+          if(c==null){reply(400,{'error':'Canal no compatible'});return;}
           final p=(await widget.onRemoteGuideRead(c)).where((p)=>p.start.millisecondsSinceEpoch==data['start']&&p.stop.millisecondsSinceEpoch==data['stop']).firstOrNull;
           if(p==null||!p.stop.isAfter(DateTime.now())){reply(404,{'error':'Programa no disponible'});return;}
           await _visionRecorder.initialize();await _visionRecorder.refreshProviderLimits();await _visionRecorder.refreshConnections();
           if(_visionRecorder.activeId(c,p)!=null){reply(200,{'ok':true,'already':true});return;}
-          if(_visionRecorder.conflicts(c,p).isNotEmpty){reply(409,{'error':'Conflicto con otras grabaciones'});return;}
+          final source=_recordingSource(c,p);
+          if(!_visionRecorder.supported(source)){reply(400,{'error':'Fuente no compatible'});return;}
+          if(_visionRecorder.conflicts(source,p).isNotEmpty){reply(409,{'error':'Conflicto con otras grabaciones'});return;}
           final immediate=!p.start.subtract(Duration(minutes:_visionRecorder.before)).isAfter(DateTime.now());
-          if(immediate&&(_liveRecordingConflict(c.url)||(_tuned&&_player!=null&&_playingSource.url==c.url&&!_visionSplitEligible(c,widget.useExoPlayer,widget.forceHls)&&_visionRecorder.channelLimit(c)==1))){reply(409,{'error':'Conflicto con la TV en directo; programa desde el Fire TV'});return;}
-          await _visionRecorder.schedule(c,p,_name(c),displayLogo:_logo(c));
+          if(immediate&&(_liveRecordingConflict(source.url)||(_tuned&&_player!=null&&_playingSource.url==source.url&&!_visionSplitEligible(source,widget.useExoPlayer,widget.forceHls)&&_visionRecorder.channelLimit(source)==1))){reply(409,{'error':'Conflicto con la TV en directo; programa desde el Fire TV'});return;}
+          await _visionRecorder.schedule(c,p,_name(c),displayLogo:_logo(c),captureSource:source);
           if(_visionRecorder.activeId(c,p)==null){reply(409,{'error':'No se confirmó la grabación'});return;}
           reply(200,{'ok':true});return;
         }finally{_remoteWriteBusy=false;}
@@ -5911,6 +5914,11 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
       }finally{await _releaseAssociationPlayer();status.dispose();}
     }finally{await chase?.close();await smb?.close();if(mounted)setState(()=>_recordingPlayback=false);await _finishAssociationPreview();if(mounted&&!_associationWasTuned)unawaited(_wakelock.setEnabled(false));}
   }
+  _Channel _recordingSource(_Channel c,_Programme p){
+    final immediate=!p.start.subtract(Duration(minutes:_visionRecorder.before)).isAfter(DateTime.now());
+    if(immediate&&_tuned&&_player!=null&&!_failed&&!_recordingPlayback&&!_liveReleasedForRecording&&_associatedIds(c.favoriteId).contains(_playingSource.favoriteId))return _playingSource;
+    return _availableSources(c).firstOrNull??c;
+  }
   Future<void> _programmeRecordAction(_Channel c,_Programme p) async {
     await _visionRecorder.initialize();if(!mounted)return;
     try{await _visionRecorder.refreshProviderLimits();await _visionRecorder.refreshConnections();}catch(e){debugPrint('[VisionREC] limit refresh: ${e.runtimeType}');}
@@ -5918,10 +5926,12 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
     final activeRecording=_visionRecorder.activeId(c,p);
     if(mounted){
       if(activeRecording!=null){await _visionRecorder.cancel(activeRecording);}else{
-        final conflicts=_visionRecorder.conflicts(c,p);
+        final source=_recordingSource(c,p);
+        if(!_visionRecorder.supported(source)){await _consultationDialog<int>(builder:(_)=>const _VisionReminderMenu(title:'Fuente no compatible con grabaciones',subtitle:'Selecciona otra fuente antes de grabar.',rows:[(0,'Volver','',Icons.arrow_back)]));return;}
+        final conflicts=_visionRecorder.conflicts(source,p);
         if(conflicts.isNotEmpty){
           final names=conflicts.map((e)=>e.value['title']).join(' · ');
-          final choice=await _consultationDialog<int>(builder:(_)=>_VisionReminderMenu(title:'Conflicto de grabaciones',subtitle:'Coincide con: $names\nMáximo global: ${_visionRecorder.maxTotal} · Conexiones de la lista: ${_visionRecorder.channelLimit(c)}',rows:[
+          final choice=await _consultationDialog<int>(builder:(_)=>_VisionReminderMenu(title:'Conflicto de grabaciones',subtitle:'Coincide con: $names\nMáximo global: ${_visionRecorder.maxTotal} · Conexiones de la lista: ${_visionRecorder.channelLimit(source)}',rows:[
             (0,'Mantener grabaciones existentes','',Icons.check),
             (1,'Sustituir por la nueva grabación',epgPlainText(p.title),Icons.swap_horiz),
             (-1,'Cancelar','',Icons.arrow_back)]));
@@ -5930,15 +5940,15 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
         }
         try{
           // Independent providers and the currently playing URL keep the original capture path.
-          final sameProviderConflict=_tuned&&_player!=null&&c.url!=_playingSource.url&&_visionRecorder.provider(c.url)==_visionRecorder.provider(_playingSource.url);
-          if(sameProviderConflict&&!p.start.subtract(Duration(minutes:_visionRecorder.before)).isAfter(DateTime.now())&&_liveRecordingConflict(c.url)){
-            if(!await _resolveLiveRecordingConflict(c.url,epgPlainText(p.title)))return;
+          final sameProviderConflict=_tuned&&_player!=null&&source.url!=_playingSource.url&&_visionRecorder.provider(source.url)==_visionRecorder.provider(_playingSource.url);
+          if(sameProviderConflict&&!p.start.subtract(Duration(minutes:_visionRecorder.before)).isAfter(DateTime.now())&&_liveRecordingConflict(source.url)){
+            if(!await _resolveLiveRecordingConflict(source.url,epgPlainText(p.title)))return;
           }
-          final handoff=!_visionSplitEligible(c,widget.useExoPlayer,widget.forceHls)&&widget.useExoPlayer&&!widget.forceHls&&_visionRecorder.channelLimit(c)==1&&_tuned&&_player!=null&&_tsBuffer==null&&_playingSource.url==c.url&&!p.start.subtract(Duration(minutes:_visionRecorder.before)).isAfter(DateTime.now());
+          final handoff=!_visionSplitEligible(source,widget.useExoPlayer,widget.forceHls)&&widget.useExoPlayer&&!widget.forceHls&&_visionRecorder.channelLimit(source)==1&&_tuned&&_player!=null&&_tsBuffer==null&&_playingSource.url==source.url&&!p.start.subtract(Duration(minutes:_visionRecorder.before)).isAfter(DateTime.now());
           if(handoff){_sharedTransition=true;_sharedWaiting=true;_sourceDeadline?.cancel();_sourceRetry?.cancel();_sourceFailurePending=false;}
           try{
             if(handoff){final clock=Stopwatch()..start();await _player!.stop();debugPrint('[VisionChase] upstream player stopped in ${clock.elapsedMilliseconds}ms before capture');await Future<void>.delayed(const Duration(milliseconds:250));}
-            await _visionRecorder.schedule(c,p,_name(c),displayLogo:_logo(c));
+            await _visionRecorder.schedule(c,p,_name(c),displayLogo:_logo(c),captureSource:source);
           }finally{if(handoff)_sharedTransition=false;}
           if(handoff)unawaited(_checkSharedRecording());
         }catch(e){if(mounted)await _consultationDialog<int>(builder:(_)=>_VisionReminderMenu(title:'No se pudo programar la grabación',subtitle:'Comprueba los límites y los permisos del sistema.',rows:const [(0,'Volver','',Icons.arrow_back)]));}
@@ -5964,7 +5974,7 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
       content:Column(mainAxisSize:MainAxisSize.min,crossAxisAlignment:CrossAxisAlignment.stretch,children:[
         Text('${_name(c)} · ${_clock(p.start)} – ${_clock(p.stop)}',style:TextStyle(color:_iptvColors.secondary,fontSize:13)),
         SizedBox(height:12),TextButton.icon(autofocus:true,style:_iptvDialogButtonStyle,icon:Icon(Icons.info_outline),label:Text('Información'),onPressed:()=>Navigator.pop(ctx,'info')),
-        if(p.stop.isAfter(DateTime.now())&&_visionRecorder.supported(c))TextButton.icon(style:_iptvDialogButtonStyle,icon:Icon(Icons.fiber_manual_record),label:Text(activeRecording==null?'Grabar programa':_visionRecorder.jobs[activeRecording]?['state']=='scheduled'?'Cancelar grabación':'Detener grabación'),onPressed:()=>Navigator.pop(ctx,'record')),
+        if(p.stop.isAfter(DateTime.now())&&(activeRecording!=null||_visionRecorder.supported(_recordingSource(c,p))))TextButton.icon(style:_iptvDialogButtonStyle,icon:Icon(Icons.fiber_manual_record),label:Text(activeRecording==null?'Grabar programa':_visionRecorder.jobs[activeRecording]?['state']=='scheduled'?'Cancelar grabación':'Detener grabación'),onPressed:()=>Navigator.pop(ctx,'record')),
         if(p.start.isAfter(DateTime.now()))TextButton.icon(style:_iptvDialogButtonStyle,icon:Icon(Icons.notifications),label:Text(_reminders.containsKey(_reminderId(c,p))?'Cancelar recordatorio':'Recordar programa'),onPressed:()=>Navigator.pop(ctx,'reminder')),
         if(!vertical)Focus(onKeyEvent:(_,event){if(event.logicalKey!=LogicalKeyboardKey.arrowRight)return KeyEventResult.ignored;if(event is KeyUpEvent)Navigator.pop(ctx,'channel');return KeyEventResult.handled;},child:TextButton(style:_iptvDialogButtonStyle,onPressed:()=>Navigator.pop(ctx,'channel'),child:Row(children:[Icon(Icons.settings),SizedBox(width:8),Expanded(child:Text('Opciones del canal')),Icon(Icons.chevron_right)]))),
       ]),
@@ -5976,7 +5986,7 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
     await Future<void>.delayed(const Duration(milliseconds:200));
     if(!mounted)return;
     var last=initial;
-    await _consultationDialog<void>(barrierColor:Colors.black54,builder:(_)=>_ProgrammeInfoDialog(entries:entries,initial:initial,channelName:_name(c),channelLogo:_logo(c),channelNumber:vertical?_verticalRows.indexOf(_verticalSelected)+1:_channelNumber(_highlightIndex),onSelected:(i)=>last=i,canRecord:(p)=>_visionRecorder.supported(c)&&p.stop.isAfter(DateTime.now()),isRecorded:(p)=>_visionRecorder.activeId(c,p)!=null,isReminded:(p)=>_reminders.containsKey(_reminderId(c,p)),onRecord:(p)=>_programmeRecordAction(c,p),onReminder:(p)=>_editReminder(c,p)));
+    await _consultationDialog<void>(barrierColor:Colors.black54,builder:(_)=>_ProgrammeInfoDialog(entries:entries,initial:initial,channelName:_name(c),channelLogo:_logo(c),channelNumber:vertical?_verticalRows.indexOf(_verticalSelected)+1:_channelNumber(_highlightIndex),onSelected:(i)=>last=i,canRecord:(p)=>(_visionRecorder.activeId(c,p)!=null||_visionRecorder.supported(_recordingSource(c,p)))&&p.stop.isAfter(DateTime.now()),isRecorded:(p)=>_visionRecorder.activeId(c,p)!=null,isReminded:(p)=>_reminders.containsKey(_reminderId(c,p)),onRecord:(p)=>_programmeRecordAction(c,p),onReminder:(p)=>_editReminder(c,p)));
     if(!mounted)return;
     final target=entries[last];
     final index=_channelIndices[c.favoriteId];
