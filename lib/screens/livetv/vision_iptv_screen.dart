@@ -5803,7 +5803,7 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
       await _visionRecorder.refreshNetworkCatalog();
       if(!mounted)return;
       final entries=[..._visionRecorder.jobs.entries.where((e)=>_visionRecorder.active(e.value)),..._visionRecorder.completedEntries];
-      entries.sort((a,b)=>((b.value['start'] as num?)??0).compareTo((a.value['start'] as num?)??0));
+      entries.sort(_visionRecordingOrder);
       final sizes=<String,int>{};
       for(final entry in entries){sizes[entry.key]=await _visionRecorder.fileSize(entry.value);}
       if(!mounted)return;
@@ -5823,9 +5823,11 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
         entries:entries,initialKey:selectedKey,sizes:sizes,details:details,logo:_recordingLogo,actions:actions,networkUnavailable:_visionRecorder.catalogUnavailable));
       if(!mounted||choice==null)return;
       selectedKey=choice.$1;
-      final entry=entries.where((e)=>e.key==selectedKey).firstOrNull;
-      if(entry==null)continue;
-      final j=_visionRecorder.jobs[entry.key]??entry.value;
+      final key=choice.$1;
+      final current=_visionRecorder.jobs[key]??_visionRecorder.networkCatalog[key];
+      if(current==null)continue;
+      final entry=MapEntry(key,current);
+      final j=entry.value;
       final result=choice.$2;
       if(result==1)await _visionRecorder.cancel(entry.key);
       if(result==2)await _playRecording(j,key:entry.key);
@@ -9211,6 +9213,11 @@ class _VisionRecordingPlaybackState extends State<_VisionRecordingPlayback> {
   }
 }
 
+int _visionRecordingOrder(MapEntry<String,Map<String,dynamic>> a,MapEntry<String,Map<String,dynamic>> b){
+  num date(Map j)=>(j['captureStart'] as num?)??(j['start'] as num?)??0;
+  final order=date(b.value).compareTo(date(a.value));
+  return order==0?a.key.compareTo(b.key):order;
+}
 class _VisionRecordingList extends StatefulWidget {
   const _VisionRecordingList({required this.entries,required this.initialKey,required this.sizes,required this.details,required this.logo,required this.actions,required this.networkUnavailable});
   final List<MapEntry<String,Map<String,dynamic>>> entries;
@@ -9224,22 +9231,49 @@ class _VisionRecordingList extends StatefulWidget {
 }
 class _VisionRecordingListState extends State<_VisionRecordingList>{
   final _scroll=ScrollController();
-  late int _index=widget.entries.indexWhere((e)=>e.key==widget.initialKey).clamp(0,widget.entries.isEmpty?0:widget.entries.length-1).toInt();
+  late List<MapEntry<String,Map<String,dynamic>>> _entries=List.of(widget.entries);
+  late Map<String,int> _sizes=Map.of(widget.sizes);
+  late int _index=_entries.indexWhere((e)=>e.key==widget.initialKey).clamp(0,_entries.isEmpty?0:_entries.length-1).toInt();
+  bool _refreshing=false,_refreshAgain=false;
+  Future<void> _refresh() async {
+    if(!mounted)return;
+    if(_refreshing){_refreshAgain=true;return;}
+    _refreshing=true;
+    try{
+      do{
+        _refreshAgain=false;
+        final next=[..._visionRecorder.jobs.entries.where((e)=>_visionRecorder.active(e.value)),..._visionRecorder.completedEntries]..sort(_visionRecordingOrder);
+        final sizes=<String,int>{};
+        for(final e in next){sizes[e.key]=await _visionRecorder.fileSize(e.value);}
+        if(!mounted)return;
+        final key=_entries.isEmpty?null:_entries[_index].key;
+        final oldActions=_entries.isEmpty?<(int,String,IconData)>[]:widget.actions(_entries[_index].value,_sizes[key]??0);
+        final actionId=_action>=0&&_action<oldActions.length?oldActions[_action].$1:null;
+        final found=next.indexWhere((e)=>e.key==key);
+        final nextIndex=found>=0?found:_index.clamp(0,next.isEmpty?0:next.length-1).toInt();
+        final nextActions=next.isEmpty?<(int,String,IconData)>[]:widget.actions(next[nextIndex].value,sizes[next[nextIndex].key]??0);
+        final nextAction=found>=0&&actionId!=null?nextActions.indexWhere((a)=>a.$1==actionId):-1;
+        final moved=nextIndex!=_index;
+        setState((){_entries=next;_sizes=sizes;_index=nextIndex;_action=nextAction;if(nextAction<0&&actionId!=null)_ok=false;});
+        if(moved)_reveal();
+      }while(_refreshAgain&&mounted);
+    }finally{_refreshing=false;}
+  }
   int _action=-1;
   bool _ok=false;
   void _move(int delta){
-    if(widget.entries.isEmpty)return;
-    setState(()=>_index=(_index+delta).clamp(0,widget.entries.length-1).toInt());
+    if(_entries.isEmpty)return;
+    setState(()=>_index=(_index+delta).clamp(0,_entries.length-1).toInt());
     _reveal();
   }
   void _reveal(){WidgetsBinding.instance.addPostFrameCallback((_){if(mounted&&_scroll.hasClients){final p=_scroll.position;final top=_index*64.0;final offset=p.pixels;if(top<offset)_scroll.jumpTo(top.clamp(0.0,p.maxScrollExtent).toDouble());else if(top+64>offset+p.viewportDimension)_scroll.jumpTo((top+64-p.viewportDimension).clamp(0.0,p.maxScrollExtent).toDouble());}});}
-  @override void initState(){super.initState();_reveal();}
-  @override void dispose(){_scroll.dispose();super.dispose();}
+  @override void initState(){super.initState();_visionRecorder.changes.addListener(_refresh);_reveal();unawaited(_refresh());}
+  @override void dispose(){_visionRecorder.changes.removeListener(_refresh);_scroll.dispose();super.dispose();}
   @override Widget build(BuildContext context){
-    final entries=widget.entries;
+    final entries=_entries;
     final entry=entries.isEmpty?null:entries[_index];
     final j=entry?.value;
-    final actions=j==null?<(int,String,IconData)>[]:widget.actions(j,widget.sizes[entry!.key]??0);
+    final actions=j==null?<(int,String,IconData)>[]:widget.actions(j,_sizes[entry!.key]??0);
     final actionIndex=_action>=actions.length?actions.length-1:_action;
     final poster=j?['poster']?.toString()??'';
     final logo=j==null?'':widget.logo(j);
@@ -9260,21 +9294,23 @@ class _VisionRecordingListState extends State<_VisionRecordingList>{
       }
       return KeyEventResult.handled;
     },child:Column(crossAxisAlignment:CrossAxisAlignment.stretch,children:[
-      Text('Grabaciones',style:TextStyle(color:_iptvColors.text,fontSize:24,fontWeight:FontWeight.bold)),
-      Text('${entries.length} grabaciones · ${entries.where((e)=>['recording','stopping'].contains(e.value['state'])).length} en curso${widget.networkUnavailable?' · SMB no disponible':''}',style:TextStyle(color:_iptvColors.secondary,fontSize:13)),
-      const SizedBox(height:12),
       Expanded(child:Row(crossAxisAlignment:CrossAxisAlignment.start,children:[
-        Expanded(flex:5,child:entries.isEmpty?Center(child:Text('No hay grabaciones',style:TextStyle(color:_iptvColors.secondary))):ListView.builder(controller:_scroll,itemExtent:64,itemCount:entries.length,itemBuilder:(_,i){
+        Expanded(flex:5,child:Column(crossAxisAlignment:CrossAxisAlignment.stretch,children:[
+          Text('Grabaciones',style:TextStyle(color:_iptvColors.text,fontSize:24,fontWeight:FontWeight.bold)),
+          Text('${entries.length} grabaciones · ${entries.where((e)=>['recording','stopping'].contains(e.value['state'])).length} en curso${widget.networkUnavailable?' · SMB no disponible':''}',style:TextStyle(color:_iptvColors.secondary,fontSize:13)),
+          const SizedBox(height:12),
+          Expanded(child:entries.isEmpty?Center(child:Text('No hay grabaciones',style:TextStyle(color:_iptvColors.secondary))):ListView.builder(controller:_scroll,itemExtent:64,itemCount:entries.length,itemBuilder:(_,i){
           final e=entries[i],v=e.value,selected=i==_index,focused=selected&&_action<0,live=['recording','stopping'].contains(v['state']),scheduled=v['state']=='scheduled';
           final fg=focused?_iptvColors.focusedText:_iptvColors.text;
           return GestureDetector(onTap:(){setState((){_index=i;_action=-1;});},child:Container(margin:const EdgeInsets.only(bottom:5),padding:const EdgeInsets.symmetric(horizontal:10),decoration:BoxDecoration(color:focused?_iptvColors.focus:_iptvColors.button,borderRadius:BorderRadius.circular(7),border:selected&&!focused?Border.all(color:_iptvColors.focus):null),child:Row(children:[
             Icon(live?Icons.fiber_manual_record:scheduled?Icons.schedule:Icons.video_library,color:live?Colors.redAccent:fg,size:20),const SizedBox(width:9),
             Expanded(child:Column(mainAxisAlignment:MainAxisAlignment.center,crossAxisAlignment:CrossAxisAlignment.start,children:[
               Text(v['title']?.toString()??'',maxLines:1,overflow:TextOverflow.ellipsis,style:TextStyle(color:fg,fontSize:15,fontWeight:FontWeight.w600)),
-              Text(widget.details(v,widget.sizes[e.key]??0),maxLines:1,overflow:TextOverflow.ellipsis,style:TextStyle(color:focused?fg:_iptvColors.secondary,fontSize:12)),
+              Text(widget.details(v,_sizes[e.key]??0),maxLines:1,overflow:TextOverflow.ellipsis,style:TextStyle(color:focused?fg:_iptvColors.secondary,fontSize:12)),
             ])),if(live)const Text('REC',style:TextStyle(color:Colors.redAccent,fontWeight:FontWeight.bold,fontSize:12)),if(selected)Icon(Icons.chevron_right,color:fg),
           ])));
         })),
+        ])),
         const SizedBox(width:20),
         Expanded(flex:6,child:j==null?const SizedBox.shrink():Column(crossAxisAlignment:CrossAxisAlignment.stretch,children:[
           Row(crossAxisAlignment:CrossAxisAlignment.start,children:[
@@ -9282,7 +9318,7 @@ class _VisionRecordingListState extends State<_VisionRecordingList>{
             Expanded(child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
               if(logo.startsWith('http'))SizedBox(width:110,height:56,child:Image.network(logo,fit:BoxFit.contain,errorBuilder:(_,__,___)=>const Icon(Icons.tv))),
               EpgColorText(j['coloredTitle']?.toString()??j['title']?.toString()??'',maxLines:2,overflow:TextOverflow.ellipsis,style:TextStyle(color:_iptvColors.text,fontSize:21,fontWeight:FontWeight.bold)),
-              const SizedBox(height:6),Text(widget.details(j,widget.sizes[entry!.key]??0),style:TextStyle(color:_iptvColors.secondary,fontSize:13)),
+              const SizedBox(height:6),Text(widget.details(j,_sizes[entry!.key]??0),style:TextStyle(color:_iptvColors.secondary,fontSize:13)),
             ])),
           ]),
           const SizedBox(height:10),
