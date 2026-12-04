@@ -307,13 +307,14 @@ class VisionRemoteProbeService : Service() {
             if(!item.optBoolean("protected"))return true
             val drm=item.optString("drm").lowercase(Locale.ROOT)
             val license=android.net.Uri.parse(item.optString("licenseUrl"))
+            if(drm in listOf("clearkey","org.w3.clearkey")&&item.optString("localLicense").isNotEmpty())return true
             return drm in listOf("clearkey","org.w3.clearkey","widevine","com.widevine.alpha")&&license.scheme in listOf("http","https")&&!license.host.isNullOrEmpty()
         }
         val compatible=candidates.filter{it.optString("id") !in skip&&drmSupported(it)}
         val chosen=compatible.firstOrNull{
             val uri=android.net.Uri.parse(it.optString("url"))
             uri.scheme in listOf("http","https")&&!uri.host.isNullOrEmpty()&&playbackAllowed(it.optString("url"),it.optString("sourceId"))
-        }?:fail(409,if(compatible.isEmpty())"No quedan fuentes compatibles o con licencia de servidor disponible" else "No hay conexiones libres para el móvil")
+        }?:fail(409,if(compatible.isEmpty())"No quedan fuentes compatibles o con licencia disponible" else "No hay conexiones libres para el móvil")
         val url=chosen.getString("url")
         val source=chosen.optString("sourceId")
         val lease=UUID.randomUUID().toString()
@@ -322,7 +323,7 @@ class VisionRemoteProbeService : Service() {
         val iv=ByteArray(12).also{java.security.SecureRandom().nextBytes(it)}
         cipher.init(javax.crypto.Cipher.ENCRYPT_MODE,javax.crypto.spec.SecretKeySpec(key,"AES"),javax.crypto.spec.GCMParameterSpec(128,iv))
         cipher.updateAAD(lease.toByteArray(Charsets.UTF_8))
-        val payload=JSONObject().put("url",url).put("manifest",chosen.optString("manifest")).put("drm",chosen.optString("drm")).put("licenseUrl",chosen.optString("licenseUrl")).toString()
+        val payload=JSONObject().put("url",url).put("manifest",chosen.optString("manifest")).put("drm",chosen.optString("drm")).put("licenseUrl",chosen.optString("licenseUrl")).put("localLicense",chosen.optString("localLicense")).toString()
         val encrypted=cipher.doFinal(payload.toByteArray(Charsets.UTF_8))
         playbackLease=PlaybackLease(lease,url,source,now+20000)
         JSONObject().put("lease",lease).put("iv",android.util.Base64.encodeToString(iv,android.util.Base64.NO_WRAP))

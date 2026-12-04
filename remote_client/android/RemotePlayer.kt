@@ -13,6 +13,10 @@ import androidx.media3.common.MimeTypes
 import androidx.media3.common.Player
 import androidx.media3.common.PlaybackException
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.drm.DefaultDrmSessionManager
+import androidx.media3.exoplayer.drm.FrameworkMediaDrm
+import androidx.media3.exoplayer.drm.LocalMediaDrmCallback
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.ui.PlayerView
 import io.flutter.plugin.platform.PlatformView
 import io.flutter.plugin.platform.PlatformViewFactory
@@ -61,16 +65,28 @@ private class RemotePlayer(context:Context,args:Map<*,*>,private val ui:MethodCh
             }
             val drm=data.optString("drm").lowercase(java.util.Locale.ROOT)
             val license=data.optString("licenseUrl")
+            val localLicense=data.optString("localLicense")
+            val localClearKey=drm in listOf("clearkey","org.w3.clearkey")&&localLicense.isNotEmpty()
             if(drm.isNotEmpty()){
                 val uuid=when(drm){
                     "clearkey","org.w3.clearkey"->C.CLEARKEY_UUID
                     "widevine","com.widevine.alpha"->C.WIDEVINE_UUID
                     else->throw IllegalArgumentException("Unsupported DRM")
                 }
-                require(license.isNotEmpty())
-                item.setDrmConfiguration(MediaItem.DrmConfiguration.Builder(uuid).setLicenseUri(license).build())
+                require(localClearKey||license.isNotEmpty())
+                val configuration=MediaItem.DrmConfiguration.Builder(uuid)
+                if(!localClearKey)configuration.setLicenseUri(license)
+                item.setDrmConfiguration(configuration.build())
+                if(drm in listOf("clearkey","org.w3.clearkey"))item.setMimeType(MimeTypes.APPLICATION_MPD)
             }
-            val exo=ExoPlayer.Builder(context).build()
+            val builder=ExoPlayer.Builder(context)
+            if(localClearKey){
+                val manager=DefaultDrmSessionManager.Builder()
+                    .setUuidAndExoMediaDrmProvider(C.CLEARKEY_UUID,FrameworkMediaDrm.DEFAULT_PROVIDER)
+                    .build(LocalMediaDrmCallback(localLicense.toByteArray(Charsets.UTF_8)))
+                builder.setMediaSourceFactory(DefaultMediaSourceFactory(context).setDrmSessionManagerProvider{manager})
+            }
+            val exo=builder.build()
             player=exo
             view.player=exo
             view.useController=true

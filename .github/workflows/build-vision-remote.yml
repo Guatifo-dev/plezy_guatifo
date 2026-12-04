@@ -1,5 +1,5 @@
 name: PlezyVision Remote Android
-run-name: 'Remote 0.8.0 · ${{ github.event.head_commit.message || github.sha }}'
+run-name: 'Remote 0.8.1 · ${{ github.event.head_commit.message || github.sha }}'
 on:
   push:
     branches:
@@ -89,7 +89,7 @@ jobs:
           source=Path(os.environ['GITHUB_WORKSPACE'])/'remote_client/android/RemotePlayer.kt'
           (p.parent/'RemotePlayer.kt').write_text(source.read_text())
           PY
-          flutter build apk --release --build-name=0.8.0 --build-number="${GITHUB_RUN_NUMBER}"
+          flutter build apk --release --build-name=0.8.1 --build-number="${GITHUB_RUN_NUMBER}"
           cp build/app/outputs/flutter-apk/app-release.apk "$GITHUB_WORKSPACE/PlezyVisionRemote.apk"
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         with:
