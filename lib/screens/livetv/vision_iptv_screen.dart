@@ -6114,16 +6114,28 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
     final programme=(_guide[widget.epgId(selected)]??const <_Programme>[]).where((p)=>!now.isBefore(p.start)&&now.isBefore(p.stop)).firstOrNull;
     final recording=programme!=null&&_visionRecorder.activeId(selected,programme)!=null;
     final logo=_logo(selected);
+    final originalFavorite=widget.isFavorite(selected);
+    var favorite=originalFavorite;
+    final epgId=widget.rawEpgId(selected);
+    final epgNames=widget.epgNames(selected);
+    final hasEpg=epgId.trim().isNotEmpty&&(epgNames.containsKey(epgId)||(_guide[widget.epgId(selected)]?.isNotEmpty??false));
     final items=<(String,IconData,bool,Color?)>[
-      ('favorite',widget.isFavorite(selected)?Icons.star:Icons.star_border,true,null),
+      ('favorite',Icons.star_border,true,null),
       if(_availableSources(selected).length>1)('source',Icons.layers_outlined,true,null),
       ('pip',Icons.picture_in_picture_alt,false,null),
       if(programme!=null&&(recording||_visionRecorder.supported(_playingSource)))('record',recording?Icons.stop_circle_outlined:Icons.fiber_manual_record,true,Colors.redAccent),
+      if(!hasEpg)('epg',Icons.calendar_today,true,null),
     ];
     _timer?.cancel();
     if(mounted)setState(()=>_showName=false);
     int index=0;
     bool selectDown=false;
+    String label(String action)=>switch(action){'favorite'=>favorite?'Quitar de favoritos':'Añadir a favoritos','source'=>'Elegir fuente alternativa','record'=>recording?'Detener grabación':'Grabar programa','epg'=>'Asignar EPG',_=>'PiP'};
+    void activate(BuildContext ctx,StateSetter update,int n){
+      if(!items[n].$3)return;
+      if(items[n].$1=='favorite'){update(()=>favorite=!favorite);return;}
+      Navigator.pop(ctx,items[n].$1);
+    }
     final action=await _consultationDialog<String>(barrierColor:Colors.transparent,builder:(ctx)=>StatefulBuilder(builder:(ctx,update)=>Material(
       type:MaterialType.transparency,
       child:SafeArea(child:Align(alignment:Alignment.bottomCenter,child:Padding(padding:const EdgeInsets.only(bottom:32),child:Focus(
@@ -6139,7 +6151,7 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
           }
           if(k==LogicalKeyboardKey.select||k==LogicalKeyboardKey.enter||k==LogicalKeyboardKey.numpadEnter){
             if(event is KeyDownEvent)selectDown=true;
-            if(event is KeyUpEvent&&selectDown){selectDown=false;Navigator.pop(ctx,items[index].$1);}
+            if(event is KeyUpEvent&&selectDown){selectDown=false;activate(ctx,update,index);}
             return KeyEventResult.handled;
           }
           if(k==LogicalKeyboardKey.goBack||k==LogicalKeyboardKey.escape||k==LogicalKeyboardKey.browserBack||k==LogicalKeyboardKey.contextMenu){
@@ -6148,19 +6160,31 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
           }
           return KeyEventResult.handled;
         },
-        child:Row(mainAxisSize:MainAxisSize.min,children:[
-          SizedBox(width:64,height:48,child:logo.isEmpty?Icon(Icons.tv,color:_iptvColors.text,size:36):Image.network(logo,fit:BoxFit.contain,errorBuilder:(_,_,_)=>Icon(Icons.tv,color:_iptvColors.text,size:36))),
-          const SizedBox(width:16),
-          for(var n=0;n<items.length;n++) Padding(padding:const EdgeInsets.symmetric(horizontal:5),child:GestureDetector(
-            onTap:items[n].$3?()=>Navigator.pop(ctx,items[n].$1):null,
-            child:Container(width:52,height:52,decoration:BoxDecoration(color:n==index?_iptvColors.focus:Colors.transparent,borderRadius:BorderRadius.circular(9)),
-              child:Icon(items[n].$2,size:32,color:!items[n].$3?_iptvColors.secondary.withValues(alpha:.45):n==index?_iptvColors.focusedText:items[n].$4??_iptvColors.text)),
-          )),
+        child:Column(mainAxisSize:MainAxisSize.min,children:[
+          Container(padding:const EdgeInsets.symmetric(horizontal:14,vertical:10),decoration:BoxDecoration(
+            color:_iptvColors.background.withAlpha((_bannerOpacity*255/100).round()),borderRadius:BorderRadius.circular(14)),
+            child:Row(mainAxisSize:MainAxisSize.min,children:[
+              SizedBox(width:112,height:76,child:logo.isEmpty?Icon(Icons.tv,color:_iptvColors.text,size:58):Image.network(logo,fit:BoxFit.contain,errorBuilder:(_,_,_)=>Icon(Icons.tv,color:_iptvColors.text,size:58))),
+              const SizedBox(width:16),
+              for(var n=0;n<items.length;n++) Padding(padding:const EdgeInsets.symmetric(horizontal:5),child:GestureDetector(
+                onTap:items[n].$3?()=>activate(ctx,update,n):null,
+                child:Container(width:52,height:52,decoration:BoxDecoration(color:n==index?_iptvColors.focus:Colors.transparent,borderRadius:BorderRadius.circular(9)),
+                  child:Icon(items[n].$1=='favorite'?(favorite?Icons.star:Icons.star_border):items[n].$2,size:32,
+                    color:items[n].$1=='favorite'?(favorite?Colors.amber:Colors.white):!items[n].$3?_iptvColors.secondary.withValues(alpha:.45):n==index?_iptvColors.focusedText:items[n].$4??_iptvColors.text)),
+              )),
+            ])),
+          const SizedBox(height:4),
+          SizedBox(width:156.0+62.0*items.length,height:24,child:Stack(clipBehavior:Clip.none,children:[
+            Positioned(left:142.0+62.0*index+31.0-100.0,width:200,child:Text(label(items[index].$1),textAlign:TextAlign.center,maxLines:1,
+              style:const TextStyle(color:Colors.white,fontSize:12,shadows:[Shadow(color:Colors.black,blurRadius:4,offset:Offset(0,1))]))),
+          ])),
         ]),
       )))),
     )));
     if(!mounted)return;
-    if(action=='favorite'){await widget.onFavorite(selected);if(mounted)setState((){});}
+    if(favorite!=originalFavorite&&widget.isFavorite(selected)!=favorite){await widget.onFavorite(selected);if(mounted)setState((){});}
+    if(!mounted)return;
+    if(action=='epg')await _assignEpg(selected);
     if(action=='source')await _choosePlaybackSource(selected);
     if(action=='record'&&programme!=null)await _programmeRecordAction(selected,programme);
     if(mounted)_playerFocus.requestFocus();
