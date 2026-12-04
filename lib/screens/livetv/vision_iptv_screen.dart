@@ -8819,7 +8819,7 @@ class _VisionRecordingPlaybackState extends State<_VisionRecordingPlayback> {
     if(!mounted||_returning||_recovering||_seeking)return;
     if(manual){_retries=0;_retryFailed=false;}
     _recovering=true;_seekTimer?.cancel();_seekTarget=null;
-    _scrubKey=null;
+    _scrubKey=null;_holdSeekTimer?.cancel();
     try{
       while(mounted&&!_returning&&_retries<3){
         _retries++;widget.status.value='Recuperando grabación… ($_retries/3)';
@@ -8832,7 +8832,11 @@ class _VisionRecordingPlaybackState extends State<_VisionRecordingPlayback> {
   }
   Future<void> _direction(int direction)=>_seek(direction*_visionSeekSeconds);
   bool _initialHidePending=true, _seeking=false, _progress=false, _recovering=false, _paused=false;
-  Timer? _seekTimer,_progressTimer;
+  Timer? _seekTimer,_progressTimer,_holdSeekTimer;
+  StreamSubscription<dynamic>? _seekRestart;
+  StreamSubscription<bool>? _seekBuffering;
+  int _seekRestartCount=0,_seekBufferEndCount=0;
+  bool _seekSawBuffering=false;
   int? _seekTarget;
   int _seekDelta=0,_lastRecoveryEdge=0;
   bool _wasPlaying=false;
@@ -8894,6 +8898,8 @@ class _VisionRecordingPlaybackState extends State<_VisionRecordingPlayback> {
   @override void initState(){
     super.initState();
     _completed=widget.player.streams.completed.listen((done){if(done)_checkEnd();});
+    _seekRestart=widget.player.streams.playbackRestart.listen((_){_seekRestartCount++;});
+    _seekBuffering=widget.player.streams.buffering.listen((busy){if(busy){_seekSawBuffering=true;}else if(_seekSawBuffering){_seekSawBuffering=false;_seekBufferEndCount++;}});
     WidgetsBinding.instance.addPostFrameCallback((_) {if(mounted){_focus.requestFocus();_show();_checkEnd();}});
     _timer=Timer.periodic(const Duration(milliseconds:500),(_){
       if(!mounted||_returning)return;
@@ -8906,7 +8912,7 @@ class _VisionRecordingPlaybackState extends State<_VisionRecordingPlayback> {
       if(!_returning){if(_controls||_progress)setState((){});unawaited(_readTechnical());}
     });
   }
-  @override void dispose(){_completed?.cancel();_timer?.cancel();_hide?.cancel();_seekTimer?.cancel();_progressTimer?.cancel();_focus.dispose();super.dispose();}
+  @override void dispose(){_completed?.cancel();_timer?.cancel();_hide?.cancel();_seekTimer?.cancel();_progressTimer?.cancel();_holdSeekTimer?.cancel();_seekRestart?.cancel();_seekBuffering?.cancel();_focus.dispose();super.dispose();}
   String clock(Duration d)=>d.toString().split('.').first;
   int get _seekLimit {
     final native=widget.player.state.duration.inMilliseconds;
@@ -8928,31 +8934,54 @@ class _VisionRecordingPlaybackState extends State<_VisionRecordingPlayback> {
       _progressTimer=Timer(const Duration(seconds:3),(){if(mounted)setState(()=>_progress=false);});
     }else if(mounted){_show();}
     _seekTimer?.cancel();
-    if(!preview)_seekTimer=Timer(const Duration(milliseconds:300),()=>unawaited(_drainSeek()));
+    if(!_seeking)_seekTimer=Timer(const Duration(milliseconds:180),()=>unawaited(_drainSeek()));
+  }
+  void _beginHeldSeek(LogicalKeyboardKey key,int direction){
+    if(_returning||_recovering||_scrubKey==key)return;
+    _holdSeekTimer?.cancel();_scrubKey=key;
+    unawaited(_seek(direction*_visionSeekSeconds));
+    _holdSeekTimer=Timer.periodic(const Duration(milliseconds:650),(_){
+      if(!mounted||_returning||_recovering||_scrubKey!=key){_holdSeekTimer?.cancel();return;}
+      unawaited(_seek(direction*_visionSeekSeconds));
+    });
+  }
+  void _endHeldSeek(){
+    _holdSeekTimer?.cancel();_scrubKey=null;
+    if(!_seeking&&_seekTarget!=null){_seekTimer?.cancel();unawaited(_drainSeek());}
   }
   Future<void> _drainSeek()async{
     if(_seeking||_returning||_recovering)return;
     _seeking=true;
     try{
-      while(mounted&&!_returning&&_scrubKey==null&&_seekTarget!=null){
+      while(mounted&&!_returning&&_seekTarget!=null){
         final target=_seekTarget!;
         final p=widget.player;
         final requested=target.clamp(0,_seekLimit).toInt();
+        final restart=_seekRestartCount,bufferEnd=_seekBufferEndCount;
+        _seekSawBuffering=p.state.buffering;
         await p.seek(Duration(milliseconds:requested));
         if(!mounted||_returning)return;
         if(!_paused&&widget.chase!=null&&!p.state.playing)await p.play();
-        // Native seek acknowledgement can precede decoder/SMB repositioning.
-        // Coalesce subsequent key presses until the current seek has settled.
         final settle=Stopwatch()..start();
-        do {
+        bool settled=false;
+        while(mounted&&!_returning&&settle.elapsedMilliseconds<12000){
           await Future<void>.delayed(const Duration(milliseconds:150));
           if(!mounted||_returning)return;
-        } while(settle.elapsedMilliseconds<5000 &&
-          ((p.state.position.inMilliseconds-requested).abs()>2500 || (!_paused&&!p.state.playing)));
-        if(_scrubKey==null&&_seekTarget==target)_seekTarget=null;
+          final signalled=_seekRestartCount!=restart||_seekBufferEndCount!=bufferEnd;
+          if(settle.elapsedMilliseconds>=900&&!p.state.buffering&&
+             (signalled||(_paused&&settle.elapsedMilliseconds>=1800))){settled=true;break;}
+        }
+        if(!mounted||_returning)return;
+        if(!settled){
+          _seekTarget=null;_holdSeekTimer?.cancel();_scrubKey=null;
+          debugPrint('[VisionREC] seek did not settle; recovering playback');
+          widget.status.value='No se pudo reproducir el archivo';
+          break;
+        }
+        if(_seekTarget==target)_seekTarget=null;
       }
-    }catch(e){_seekTarget=null;debugPrint('[VisionChase] seek: $e');}
-    finally{_seeking=false;if(mounted&&!_returning){setState((){});if(_seekTarget!=null&&_scrubKey==null&&!_recovering){_seekTimer?.cancel();_seekTimer=Timer(const Duration(milliseconds:300),()=>unawaited(_drainSeek()));}}}
+    }catch(e){_seekTarget=null;_holdSeekTimer?.cancel();_scrubKey=null;debugPrint('[VisionREC] seek: $e');if(mounted&&!_returning)widget.status.value='No se pudo reproducir el archivo';}
+    finally{_seeking=false;if(mounted&&!_returning)setState((){});}
   }
   Future<void> _action(int index) async {
     if(_returning)return;
@@ -8996,6 +9025,9 @@ class _VisionRecordingPlaybackState extends State<_VisionRecordingPlayback> {
         return KeyEventResult.handled;
       }
       if(k==LogicalKeyboardKey.select||k==LogicalKeyboardKey.enter||k==LogicalKeyboardKey.numpadEnter){
+        if(event is KeyDownEvent&&_controls&&(_selected==0||_selected==2)){_beginHeldSeek(k,_selected==0?-1:1);return KeyEventResult.handled;}
+        if(event is KeyRepeatEvent&&_scrubKey==k)return KeyEventResult.handled;
+        if(event is KeyUpEvent&&_scrubKey==k){_endHeldSeek();return KeyEventResult.handled;}
         if(event is KeyDownEvent){_selectDown=true;_openingControls=!_controls;if(_openingControls){if(!_paused)_show();}else _hide?.cancel();}
         if(event is KeyUpEvent&&_selectDown){_selectDown=false;if(_openingControls){_openingControls=false;if(_paused){unawaited(_action(1));}else{_show();}}else{unawaited(_action(_selected));}}
         return KeyEventResult.handled;
@@ -9003,12 +9035,9 @@ class _VisionRecordingPlaybackState extends State<_VisionRecordingPlayback> {
       final scrub=k==LogicalKeyboardKey.mediaRewind||k==LogicalKeyboardKey.mediaFastForward||(!_controls&&(k==LogicalKeyboardKey.arrowLeft||k==LogicalKeyboardKey.arrowRight));
       if(scrub||_scrubKey==k){
         if(event is KeyDownEvent||event is KeyRepeatEvent){
-          if(_returning||_recovering)return KeyEventResult.handled;
-          _scrubKey=k;
-          unawaited(_seek((k==LogicalKeyboardKey.mediaRewind||k==LogicalKeyboardKey.arrowLeft?-1:1)*_visionSeekSeconds,preview:true));
+          _beginHeldSeek(k,k==LogicalKeyboardKey.mediaRewind||k==LogicalKeyboardKey.arrowLeft?-1:1);
         }else if(event is KeyUpEvent&&_scrubKey==k){
-          _scrubKey=null;
-          _seekTimer?.cancel();_seekTimer=Timer(const Duration(milliseconds:300),()=>unawaited(_drainSeek()));
+          _endHeldSeek();
         }
         return KeyEventResult.handled;
       }
