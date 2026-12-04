@@ -149,7 +149,7 @@ class _VisionSmbPlayback {
   int _size=0;
   bool _closed=false;
   final String _token=DateTime.now().microsecondsSinceEpoch.toRadixString(36);
-  bool get _mkv=job['smbFile'].toString().toLowerCase().endsWith('.mkv');
+  bool get _mkv=>job['smbFile'].toString().toLowerCase().endsWith('.mkv');
   String get _fileRoute=>'/$_token.${_mkv?'mkv':'ts'}';
   String get url=>'http://127.0.0.1:${_server!.port}$_fileRoute';
   Future<void> start()async{
