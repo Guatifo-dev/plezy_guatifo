@@ -1758,6 +1758,7 @@ class _DiscoverRecordingRoute extends StatefulWidget {
   @override State<_DiscoverRecordingRoute> createState()=>_DiscoverRecordingRouteState();
 }
 class _DiscoverRecordingRouteState extends State<_DiscoverRecordingRoute>{
+  final _recordingWakelock=WakelockController();
   Player? _player;
   _DiscoverRecordingSource? _source;
   StreamSubscription<dynamic>? _errors,_frames;
@@ -1767,7 +1768,7 @@ class _DiscoverRecordingRouteState extends State<_DiscoverRecordingRoute>{
   bool _poster=true,_technical=true;
   late Future<void> _opening;
   final _video=GlobalKey();
-  @override void initState(){super.initState();_opening=_start();}
+  @override void initState(){super.initState();unawaited(_recordingWakelock.setEnabled(true));_opening=_start();}
   void _resize(){WidgetsBinding.instance.addPostFrameCallback((_){if(!mounted||_closed||_player==null)return;final b=_video.currentContext?.findRenderObject();if(b is! RenderBox||!b.hasSize)return;final pos=b.localToGlobal(Offset.zero),dpr=MediaQuery.devicePixelRatioOf(context);unawaited(MethodChannel(_player is PlayerAndroid?'com.plezy/exo_player':'com.plezy/mpv_player').invokeMethod<void>('setIptvBounds',{'left':(pos.dx*dpr).round(),'top':(pos.dy*dpr).round(),'width':(b.size.width*dpr).round(),'height':(b.size.height*dpr).round()}).catchError((Object _){}));});}
   Future<void> _start()async{
     try{
@@ -1797,6 +1798,7 @@ class _DiscoverRecordingRouteState extends State<_DiscoverRecordingRoute>{
   }
   @override void dispose(){
     _closed=true;
+    unawaited(_recordingWakelock.setEnabled(false));
     final p=_player,r=widget.recording;
     final pos=p?.state.position.inMilliseconds??0,duration=p?.state.duration.inMilliseconds??0;
     unawaited(()async{
@@ -3417,7 +3419,7 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
   }
 
   void _checkConsultationIdle() {
-    if(_tsConfirming||_tsBuffer!=null||_editingChannelOrder||_editingGroupOrder||_checkingReminders||_reminderAlertId!=null||_recordingsOpen)return;
+    if(_tsConfirming||_tsBuffer!=null||_editingChannelOrder||_editingGroupOrder||_checkingReminders||_reminderAlertId!=null||_recordingsOpen||_recordingPlayback)return;
     if (!mounted || _exiting || _idleClosing) return;
     final route = _consultationRoute;
     if (_settingsOpen || _applyingLists || (_dialogBusy && route == null)) {
@@ -5832,6 +5834,7 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
     final chase=growing?_VisionChasePlayback(key,path,remote:remote):null;
     var smb=remote&&!growing?_VisionSmbPlayback(j):null;
     setState(()=>_recordingPlayback=true);
+    unawaited(_wakelock.setEnabled(true));
     _sourceGeneration++;_sourceDeadline?.cancel();_sourceRetry?.cancel();_sourceFailurePending=false;_statsRetry?.cancel();_afrGeneration++;
     try{
       await _errors?.cancel();await _frames?.cancel();await _sourceBuffering?.cancel();
@@ -5877,7 +5880,7 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
           return _VisionRecordingPlayback(chase:chase,player:p,reopen:reopenRecording,passthrough:widget.passthrough,title:resolvedTitle,status:status,poster:resolvedPoster,logo:resolvedLogo,description:resolvedDescription,channel:resolvedName,date:'${_dateLabel(start)} · ${_clock(start)} – ${_clock(stop)}',subtitle:resolvedSubtitle,source:resolvedSource,seconds:_bannerSeconds,opacity:_bannerOpacity,showPoster:_showBannerPoster,showTechnical:_showBannerTechnical);
         });
       }finally{await _releaseAssociationPlayer();status.dispose();}
-    }finally{await chase?.close();await smb?.close();if(mounted)setState(()=>_recordingPlayback=false);await _finishAssociationPreview();}
+    }finally{await chase?.close();await smb?.close();if(mounted)setState(()=>_recordingPlayback=false);await _finishAssociationPreview();if(mounted&&!_associationWasTuned)unawaited(_wakelock.setEnabled(false));}
   }
   Future<void> _programmeRecordAction(_Channel c,_Programme p) async {
     await _visionRecorder.initialize();if(!mounted)return;
@@ -6445,11 +6448,13 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
   Future<void> _choosePlaybackSource(_Channel channel) async {
     final sources=_availableSources(channel);
     if(sources.length<2)return;
-    final same=_tuned&&channel.favoriteId==_channel.favoriteId;
+    final activeId=_playingSource.favoriteId;
+    final same=_tuned&&sources.any((c)=>c.favoriteId==activeId);
+    final initial=sources.indexWhere((c)=>c.favoriteId==(same?activeId:channel.favoriteId));
     final chosen=await _consultationDialog<int>(builder:(_)=>_VisionReminderMenu(
       title:'Seleccionar fuente · ${_name(channel)}',
       subtitle:_failoverEnabled?'Failover automático activado':'Failover automático desactivado',
-      initialIndex:same?sources.indexWhere((c)=>c.favoriteId==_playingSource.favoriteId).clamp(0,sources.length-1).toInt():0,
+      initialIndex:initial<0?0:initial,
       rows:[for(var i=0;i<sources.length;i++)(i,'${i+1}. ${_name(sources[i])}', '${sources[i].sourceName} / ${sources[i].group}${i==0?' · Principal':''}${same&&sources[i].favoriteId==_playingSource.favoriteId?' · Actual':''}',same&&sources[i].favoriteId==_playingSource.favoriteId?Icons.check_circle:Icons.play_arrow),(-1,'Cancelar','',Icons.arrow_back)]));
     if(!mounted||chosen==null||chosen<0||chosen>=sources.length)return;
     final source=sources[chosen];
@@ -8811,7 +8816,7 @@ class _VisionRecordingPlaybackState extends State<_VisionRecordingPlayback> {
   int _lastGood=0,_retries=0;
   bool _retryFailed=false;
   Future<void> _retryRecording({bool manual=false})async{
-    if(!mounted||_returning||_recovering)return;
+    if(!mounted||_returning||_recovering||_seeking)return;
     if(manual){_retries=0;_retryFailed=false;}
     _recovering=true;_seekTimer?.cancel();_seekTarget=null;
     _scrubKey=null;
@@ -8848,7 +8853,7 @@ class _VisionRecordingPlaybackState extends State<_VisionRecordingPlayback> {
   void _checkEnd(){
     if(!mounted||_returning)return;
     final p=widget.player, c=widget.chase;
-    if(_recovering||widget.status.value.isNotEmpty||!p.state.completed)return;
+    if(_recovering||_seeking||_seekTarget!=null||widget.status.value.isNotEmpty||!p.state.completed)return;
     if(c==null){_exit();return;}
     if(_paused||_seeking||_recovering)return;
     final edge=(c.seconds*1000).round(), pos=p.state.position.inMilliseconds;
@@ -8892,7 +8897,7 @@ class _VisionRecordingPlaybackState extends State<_VisionRecordingPlayback> {
     WidgetsBinding.instance.addPostFrameCallback((_) {if(mounted){_focus.requestFocus();_show();_checkEnd();}});
     _timer=Timer.periodic(const Duration(milliseconds:500),(_){
       if(!mounted||_returning)return;
-      if(widget.status.value.startsWith('No se pudo reproducir')&&!_retryFailed&&!_recovering){unawaited(_retryRecording());return;}
+      if(widget.status.value.startsWith('No se pudo reproducir')&&!_retryFailed&&!_recovering&&!_seeking){unawaited(_retryRecording());return;}
       if(widget.status.value.isEmpty&&!_recovering&&widget.player.state.playing&&widget.player.state.hasRenderedFrame){final pos=widget.player.state.position.inMilliseconds;if(pos>0){if((pos-_lastGood).abs()>10000)_retries=0;_lastGood=pos;}}
       _checkEnd();
       if(_initialHidePending&&widget.player.state.playing){_initialHidePending=false;if(_controls)_show();}
@@ -8932,13 +8937,22 @@ class _VisionRecordingPlaybackState extends State<_VisionRecordingPlayback> {
       while(mounted&&!_returning&&_scrubKey==null&&_seekTarget!=null){
         final target=_seekTarget!;
         final p=widget.player;
-        await p.seek(Duration(milliseconds:target.clamp(0,_seekLimit).toInt()));
+        final requested=target.clamp(0,_seekLimit).toInt();
+        await p.seek(Duration(milliseconds:requested));
+        if(!mounted||_returning)return;
         if(!_paused&&widget.chase!=null&&!p.state.playing)await p.play();
-        await Future<void>.delayed(const Duration(milliseconds:350));
+        // Native seek acknowledgement can precede decoder/SMB repositioning.
+        // Coalesce subsequent key presses until the current seek has settled.
+        final settle=Stopwatch()..start();
+        do {
+          await Future<void>.delayed(const Duration(milliseconds:150));
+          if(!mounted||_returning)return;
+        } while(settle.elapsedMilliseconds<5000 &&
+          ((p.state.position.inMilliseconds-requested).abs()>2500 || (!_paused&&!p.state.playing)));
         if(_scrubKey==null&&_seekTarget==target)_seekTarget=null;
       }
     }catch(e){_seekTarget=null;debugPrint('[VisionChase] seek: $e');}
-    finally{_seeking=false;if(mounted)setState((){});}
+    finally{_seeking=false;if(mounted&&!_returning){setState((){});if(_seekTarget!=null&&_scrubKey==null&&!_recovering){_seekTimer?.cancel();_seekTimer=Timer(const Duration(milliseconds:300),()=>unawaited(_drainSeek()));}}}
   }
   Future<void> _action(int index) async {
     if(_returning)return;
