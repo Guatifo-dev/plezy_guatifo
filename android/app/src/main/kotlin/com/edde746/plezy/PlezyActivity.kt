@@ -893,6 +893,7 @@ class PlezyActivity : FlutterActivity() {
           }
           "live" -> { VisionRemoteProbeService.updateLive(call.argument<String>("url").orEmpty(), call.argument<Boolean>("split") == true); result.success(null) }
           "enabled" -> result.success(VisionRemoteProbeService.enabled(this))
+          "status" -> result.success(VisionRemoteProbeService.status(this))
           "stop" -> { VisionRemoteProbeService.disable(this); result.success(true) }
           else -> result.notImplemented()
         }

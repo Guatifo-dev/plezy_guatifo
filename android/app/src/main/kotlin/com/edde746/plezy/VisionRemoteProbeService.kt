@@ -37,6 +37,8 @@ import java.util.UUID
 /** Temporary connectivity probe only. No recording or catalogue access. */
 class VisionRemoteProbeService : Service() {
     companion object {
+        @Volatile private var listening = false
+        fun status(context:Context):String = if(!enabled(context)) "disabled" else if(listening) "running" else "enabled"
         @Volatile private var live = Pair("",false)
         fun updateLive(url: String, split: Boolean) { live = Pair(url,split) }
         private fun prefs(context:Context)=context.getSharedPreferences("vision_remote_native",Context.MODE_PRIVATE)
@@ -383,7 +385,7 @@ class VisionRemoteProbeService : Service() {
         if (running.compareAndSet(false, true)) {
             worker = Thread({ serve() }, "VisionRemoteProbe").also { it.start() }
         }
-        return START_NOT_STICKY
+        return START_STICKY
     }
 
     private fun serve() {
@@ -393,6 +395,7 @@ class VisionRemoteProbeService : Service() {
             server.reuseAddress = true
             server.bind(InetSocketAddress(InetAddress.getByName("0.0.0.0"), 8766))
             server.soTimeout = 1000
+            listening = true
             Log.i("VisionRemoteProbe", "Listening on 8766")
             while (running.get()) {
                 try {
@@ -410,6 +413,7 @@ class VisionRemoteProbeService : Service() {
         } finally {
             try { listener?.close() } catch (_: Exception) {}
             listener = null
+            listening = false
             running.set(false)
             stopSelf()
         }
@@ -554,6 +558,7 @@ class VisionRemoteProbeService : Service() {
     }
 
     override fun onDestroy() {
+        listening = false
         running.set(false)
         try { listener?.close() } catch (_: Exception) {}
         worker?.interrupt()
