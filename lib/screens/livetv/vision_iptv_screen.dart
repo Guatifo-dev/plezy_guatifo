@@ -149,7 +149,9 @@ class _VisionSmbPlayback {
   int _size=0;
   bool _closed=false;
   final String _token=DateTime.now().microsecondsSinceEpoch.toRadixString(36);
-  String get url=>'http://127.0.0.1:${_server!.port}/$_token.ts';
+  bool get _mkv=job['smbFile'].toString().toLowerCase().endsWith('.mkv');
+  String get _fileRoute=>'/$_token.${_mkv?'mkv':'ts'}';
+  String get url=>'http://127.0.0.1:${_server!.port}$_fileRoute';
   Future<void> start()async{
     try{
       final info=await _channel.invokeMapMethod<String,dynamic>('recordingOpen',{'name':job['smbFile'],'target':jsonEncode(job['smbTarget'])});
@@ -162,7 +164,7 @@ class _VisionSmbPlayback {
   Future<void> _serve(HttpRequest request)async{
     final res=request.response;
     try{
-      if(_closed||request.uri.path!='/$_token.ts'||!['GET','HEAD'].contains(request.method)){res.statusCode=404;return;}
+      if(_closed||request.uri.path!=_fileRoute||!['GET','HEAD'].contains(request.method)){res.statusCode=404;return;}
       var start=0,end=_size-1;
       final range=request.headers.value(HttpHeaders.rangeHeader);
       if(range!=null){
@@ -181,7 +183,7 @@ class _VisionSmbPlayback {
       }
       res.headers.set('Accept-Ranges','bytes');
       res.headers.set('Cache-Control','no-store');
-      res.headers.contentType=ContentType('video','mp2t');
+      res.headers.contentType=_mkv?ContentType('video','x-matroska'):ContentType('video','mp2t');
       res.contentLength=end-start+1;
       if(request.method=='HEAD')return;
       for(var offset=start;offset<=end&&!_closed;){
@@ -1725,15 +1727,36 @@ Future<List<VisionDiscoverRecording>> loadVisionDiscoverRecordings({bool refresh
   }
   return result;
 }
+// A temporary playback-only override: never mutate recording metadata or files.
+Future<String?> _chooseRecordingPath(BuildContext context,Map job,String original)async{
+  if(!original.toLowerCase().endsWith('.ts'))return original;
+  final candidate=original.substring(0,original.length-3)+'.mkv';
+  bool exists=false;
+  if(job['storage']=='smb'){
+    final channel=MethodChannel('plezy/vision_smb');
+    String? id;
+    try{
+      final info=await channel.invokeMapMethod<String,dynamic>('recordingOpen',{'name':candidate,'target':jsonEncode(job['smbTarget'])});
+      id=info?['id'] as String?;
+      exists=id!=null&&((info?['size'] as num?)??0)>0;
+    }catch(_){}finally{if(id!=null){try{await channel.invokeMethod<void>('recordingClose',{'id':id});}catch(_){}}}
+  }else{try{exists=await File(candidate).length()>0;}catch(_){}}
+  if(!context.mounted)return null;
+  if(!exists)return original;
+  final result=await showDialog<int>(context:context,builder:(_)=>_VisionReminderMenu(title:'Formato de reproducción',subtitle:'Comparar la grabación original con el archivo MKV',rows:const [(0,'Reproducir TS','Original',Icons.play_arrow),(1,'Reproducir MKV','Archivo alternativo',Icons.play_circle_outline),(-1,'Cancelar','',Icons.close)]));
+  return result==0?original:result==1?candidate:null;
+}
 class _DiscoverRecordingSource {
-  _DiscoverRecordingSource(this.recording);
+  _DiscoverRecordingSource(this.recording,{this.playbackPath});
   final VisionDiscoverRecording recording;
+  final String? playbackPath;
+  Map get playbackJob=>playbackPath!=null&&recording.job['storage']=='smb'?{...recording.job,'smbFile':playbackPath}:recording.job;
   _VisionChasePlayback? chase;
   _VisionSmbPlayback? smb;
   String? url;
   Future<void> start()async{
-    final j=recording.job,remote=j['storage']=='smb';
-    final path=(remote?(recording.growing?j['smbPartial']:j['smbFile']):(recording.growing?j['partial']:j['path'])) as String;
+    final j=playbackJob,remote=j['storage']=='smb';
+    final path=playbackPath??((remote?(recording.growing?j['smbPartial']:j['smbFile']):(recording.growing?j['partial']:j['path'])) as String);
     if(recording.growing){chase=_VisionChasePlayback(recording.id,path,remote:remote);await chase!.start();url=chase!.url;}
     else if(remote){smb=_VisionSmbPlayback(j);await smb!.start();url=smb!.url;}
     else{url=Uri.file(path).toString();}
@@ -1750,11 +1773,14 @@ Future<void> manageVisionDiscoverRecording(BuildContext context,VisionDiscoverRe
 Future<void> openVisionDiscoverRecording(BuildContext context,VisionDiscoverRecording r)async{
   await PlexTrailerPreview.stop();
   if(!context.mounted)return;
-  await Navigator.of(context).push(MaterialPageRoute<void>(builder:(_)=>_DiscoverRecordingRoute(recording:r)));
+  String? selected;
+  if(!r.growing){final original=(r.job['storage']=='smb'?r.job['smbFile']:r.job['path']) as String?;if(original==null)return;selected=await _chooseRecordingPath(context,r.job,original);if(selected==null||!context.mounted)return;}
+  await Navigator.of(context).push(MaterialPageRoute<void>(builder:(_)=>_DiscoverRecordingRoute(recording:r,playbackPath:selected)));
 }
 class _DiscoverRecordingRoute extends StatefulWidget {
-  const _DiscoverRecordingRoute({required this.recording});
+  const _DiscoverRecordingRoute({required this.recording,this.playbackPath});
   final VisionDiscoverRecording recording;
+  final String? playbackPath;
   @override State<_DiscoverRecordingRoute> createState()=>_DiscoverRecordingRouteState();
 }
 class _DiscoverRecordingRouteState extends State<_DiscoverRecordingRoute>{
@@ -1777,7 +1803,7 @@ class _DiscoverRecordingRouteState extends State<_DiscoverRecordingRoute>{
       final seek=prefs.getInt('vision_iptv_seek_seconds')??30;_visionSeekSeconds=_visionSeekChoices.contains(seek)?seek:30;
       await PlaybackCoordinator.instance.claimVideo();if(_closed)return;
       final p=Player(useExoPlayer:prefs.getBool('vision_iptv_exo')??true,hardwareDecoding:true);_player=p;
-      _source=_DiscoverRecordingSource(widget.recording);
+      _source=_DiscoverRecordingSource(widget.recording,playbackPath:widget.playbackPath);
       _errors=p.streams.error.listen((_){if(!_closed)_status.value='No se pudo reproducir el archivo';});
       _frames=p.streams.playbackRestart.listen((_){if(!_closed){_status.value='';_resize();}});
       if(mounted)setState((){});
@@ -1792,7 +1818,7 @@ class _DiscoverRecordingRouteState extends State<_DiscoverRecordingRoute>{
   }
   Future<void> _reopen(int position)async{
     await _opening;final p=_player;if(_closed||p==null)throw StateError('Reproductor cerrado');
-    await p.stop();final source=_source!;if(source.smb!=null){await source.smb!.close();source.smb=_VisionSmbPlayback(widget.recording.job);await source.smb!.start();source.url=source.smb!.url;}
+    await p.stop();final source=_source!;if(source.smb!=null){await source.smb!.close();source.smb=_VisionSmbPlayback(source.playbackJob);await source.smb!.start();source.url=source.smb!.url;}
     await p.open(Media(source.url!),isLive:source.chase!=null,play:false).timeout(const Duration(seconds:20));
     if(position>0)await p.seek(Duration(milliseconds:position));await p.play();_resize();
   }
@@ -5803,9 +5829,12 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
     if(_switching||_sourceOpening||_sharedTransition||_closing!=null||!mounted)return;
     final growing=['recording','stopping'].contains(j['state']);
     final remote=j['storage']=='smb';
-    final path=(remote?(growing?j['smbPartial']:j['smbFile']):(growing?j['partial']:j['path'])) as String?;
-    if(path==null||(!remote&&await _visionRecorder.fileSize(j)==0)||!mounted)return;
+    final original=(remote?(growing?j['smbPartial']:j['smbFile']):(growing?j['partial']:j['path'])) as String?;
+    if(original==null||(!remote&&await _visionRecorder.fileSize(j)==0)||!mounted)return;
     if(growing&&!widget.useExoPlayer)return;
+    final path=growing?original:await _chooseRecordingPath(context,j,original);
+    if(path==null||!mounted)return;
+    final playbackJob=remote&&!growing?{...j,'smbFile':path}:j;
     if(!await _tsEndForOtherPlayback())return;
     // Resolve the original channel and programme for recordings made before rich metadata was stored.
     _Channel? recordedChannel;
@@ -5832,7 +5861,7 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
     final suspendedShared=_sharedRecording;
     _associationTesting=true;_associationWasTuned=_tuned&&_player!=null;
     final chase=growing?_VisionChasePlayback(key,path,remote:remote):null;
-    var smb=remote&&!growing?_VisionSmbPlayback(j):null;
+    var smb=remote&&!growing?_VisionSmbPlayback(playbackJob):null;
     setState(()=>_recordingPlayback=true);
     unawaited(_wakelock.setEnabled(true));
     _sourceGeneration++;_sourceDeadline?.cancel();_sourceRetry?.cancel();_sourceFailurePending=false;_statsRetry?.cancel();_afrGeneration++;
@@ -5857,7 +5886,7 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
       Future<void> reopenRecording(int position)async{
         if(!mounted||_associationPlayer!=p)throw StateError('Reproductor cerrado');
         await p.stop();
-        if(remote&&!growing){await smb?.close();smb=_VisionSmbPlayback(j);await smb!.start();}
+        if(remote&&!growing){await smb?.close();smb=_VisionSmbPlayback(playbackJob);await smb!.start();}
         if(chase!=null&&!chase.available){throw StateError('Grabación todavía no disponible');}
         await p.open(Media(smb?.url??chase?.url??Uri.file(path).toString()),isLive:chase!=null,play:false).timeout(const Duration(seconds:20));
         if(position>0)await p.seek(Duration(milliseconds:position)).timeout(const Duration(seconds:10));
