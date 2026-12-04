@@ -8812,31 +8812,29 @@ class _VisionRecordingPlaybackState extends State<_VisionRecordingPlayback> {
   StreamSubscription<bool>? _completed;
   bool _controls=true,_backDown=false,_returning=false,_selectDown=false,_openingControls=false,_statsReading=false;
   int _selected=1,_statsAttempts=0;
-  LogicalKeyboardKey? _scrubKey;
+  bool _scrubbing=false,_menuActive=false,_muteFast=true,_rateBusy=false;
+  int _scrubOrigin=0;
+  double _rate=1.0;
+  double? _savedVolume;
   int _lastGood=0,_retries=0;
   bool _retryFailed=false;
   Future<void> _retryRecording({bool manual=false})async{
     if(!mounted||_returning||_recovering||_seeking)return;
     if(manual){_retries=0;_retryFailed=false;}
-    _recovering=true;_seekTimer?.cancel();_seekTarget=null;
-    _scrubKey=null;_holdSeekTimer?.cancel();
+    _recovering=true;_seekTarget=null;_scrubbing=false;
     try{
       while(mounted&&!_returning&&_retries<3){
         _retries++;widget.status.value='Recuperando grabación… ($_retries/3)';
         await Future<void>.delayed(Duration(milliseconds:500*_retries));
         if(!mounted||_returning)return;
-        try{await widget.reopen(_lastGood);if(!mounted||_returning)return;widget.status.value='';_paused=false;return;}catch(_){}
+        try{await widget.reopen(_lastGood);if(!mounted||_returning)return;widget.status.value='';_paused=false;await _applyRate(_rate);return;}catch(_){}
       }
       if(mounted&&!_returning){_retryFailed=true;widget.status.value='No se pudo reproducir el archivo. OK: reintentar · Atrás: salir';}
     }finally{_recovering=false;}
   }
   Future<void> _direction(int direction)=>_seek(direction*_visionSeekSeconds);
   bool _initialHidePending=true, _seeking=false, _progress=false, _recovering=false, _paused=false;
-  Timer? _seekTimer,_progressTimer,_holdSeekTimer;
-  StreamSubscription<dynamic>? _seekRestart;
-  StreamSubscription<bool>? _seekBuffering;
-  int _seekRestartCount=0,_seekBufferEndCount=0;
-  bool _seekSawBuffering=false;
+  Timer? _progressTimer;
   int? _seekTarget;
   int _seekDelta=0,_lastRecoveryEdge=0;
   bool _wasPlaying=false;
@@ -8845,7 +8843,7 @@ class _VisionRecordingPlaybackState extends State<_VisionRecordingPlayback> {
     if(!mounted||_returning)return;
     setState(()=>_controls=true);
     _hide?.cancel();
-    if(widget.seconds>0&&!_paused)_hide=Timer(Duration(seconds:widget.seconds),(){if(mounted&&!_paused)setState(()=>_controls=false);});
+    if(widget.seconds>0&&!_paused&&!_scrubbing&&!_menuActive)_hide=Timer(Duration(seconds:widget.seconds),(){if(mounted&&!_paused&&!_scrubbing&&!_menuActive)setState(()=>_controls=false);});
   }
   void _exit(){
     if(!mounted||_returning)return;
@@ -8857,7 +8855,7 @@ class _VisionRecordingPlaybackState extends State<_VisionRecordingPlayback> {
   void _checkEnd(){
     if(!mounted||_returning)return;
     final p=widget.player, c=widget.chase;
-    if(_recovering||_seeking||_seekTarget!=null||widget.status.value.isNotEmpty||!p.state.completed)return;
+    if(_recovering||_seeking||_scrubbing||_menuActive||_seekTarget!=null||widget.status.value.isNotEmpty||!p.state.completed)return;
     if(c==null){_exit();return;}
     if(_paused||_seeking||_recovering)return;
     final edge=(c.seconds*1000).round(), pos=p.state.position.inMilliseconds;
@@ -8898,8 +8896,7 @@ class _VisionRecordingPlaybackState extends State<_VisionRecordingPlayback> {
   @override void initState(){
     super.initState();
     _completed=widget.player.streams.completed.listen((done){if(done)_checkEnd();});
-    _seekRestart=widget.player.streams.playbackRestart.listen((_){_seekRestartCount++;});
-    _seekBuffering=widget.player.streams.buffering.listen((busy){if(busy){_seekSawBuffering=true;}else if(_seekSawBuffering){_seekSawBuffering=false;_seekBufferEndCount++;}});
+    unawaited(SharedPreferences.getInstance().then((prefs){if(mounted)setState(()=>_muteFast=prefs.getBool('vision_recording_mute_fast')??true);}));
     WidgetsBinding.instance.addPostFrameCallback((_) {if(mounted){_focus.requestFocus();_show();_checkEnd();}});
     _timer=Timer.periodic(const Duration(milliseconds:500),(_){
       if(!mounted||_returning)return;
@@ -8912,7 +8909,7 @@ class _VisionRecordingPlaybackState extends State<_VisionRecordingPlayback> {
       if(!_returning){if(_controls||_progress)setState((){});unawaited(_readTechnical());}
     });
   }
-  @override void dispose(){_completed?.cancel();_timer?.cancel();_hide?.cancel();_seekTimer?.cancel();_progressTimer?.cancel();_holdSeekTimer?.cancel();_seekRestart?.cancel();_seekBuffering?.cancel();_focus.dispose();super.dispose();}
+  @override void dispose(){_completed?.cancel();_timer?.cancel();_hide?.cancel();_progressTimer?.cancel();_focus.dispose();super.dispose();}
   String clock(Duration d)=>d.toString().split('.').first;
   int get _seekLimit {
     final native=widget.player.state.duration.inMilliseconds;
@@ -8922,66 +8919,73 @@ class _VisionRecordingPlaybackState extends State<_VisionRecordingPlayback> {
     final known=native>0&&native<indexed?native:indexed;
     return (known-1000).clamp(0,known).toInt();
   }
-  Future<void> _seek(int seconds,{bool preview=false})async{
-    if(_returning||_recovering)return;
-    final p=widget.player,limit=_seekLimit;
-    if(limit<=0)return;
-    _seekTarget=((_seekTarget??p.state.position.inMilliseconds)+seconds*1000).clamp(0,limit).toInt();
-    _seekDelta=seconds;
-    if(!_controls){
-      _progressTimer?.cancel();
-      if(mounted)setState(()=>_progress=true);
-      _progressTimer=Timer(const Duration(seconds:3),(){if(mounted)setState(()=>_progress=false);});
-    }else if(mounted){_show();}
-    _seekTimer?.cancel();
-    if(!_seeking)_seekTimer=Timer(const Duration(milliseconds:180),()=>unawaited(_drainSeek()));
+  Future<void> _seek(int seconds) async {
+    if(_seeking||_recovering||_returning||_rateBusy||widget.player.state.buffering)return;
+    await _seekOnce(widget.player.state.position.inMilliseconds+seconds*1000);
   }
-  void _beginHeldSeek(LogicalKeyboardKey key,int direction){
-    if(_returning||_recovering||_scrubKey==key)return;
-    _holdSeekTimer?.cancel();_scrubKey=key;
-    unawaited(_seek(direction*_visionSeekSeconds));
-    _holdSeekTimer=Timer.periodic(const Duration(milliseconds:650),(_){
-      if(!mounted||_returning||_recovering||_scrubKey!=key){_holdSeekTimer?.cancel();return;}
-      unawaited(_seek(direction*_visionSeekSeconds));
-    });
-  }
-  void _endHeldSeek(){
-    _holdSeekTimer?.cancel();_scrubKey=null;
-    if(!_seeking&&_seekTarget!=null){_seekTimer?.cancel();unawaited(_drainSeek());}
-  }
-  Future<void> _drainSeek()async{
-    if(_seeking||_returning||_recovering)return;
-    _seeking=true;
+  Future<void> _seekOnce(int target) async {
+    if(!mounted||_returning||_recovering||_seeking||_seekLimit<=0)return;
+    final p=widget.player;
+    final requested=target.clamp(0,_seekLimit).toInt();
+    setState((){_seeking=true;_scrubbing=false;_seekTarget=requested;});
     try{
-      while(mounted&&!_returning&&_seekTarget!=null){
-        final target=_seekTarget!;
-        final p=widget.player;
-        final requested=target.clamp(0,_seekLimit).toInt();
-        final restart=_seekRestartCount,bufferEnd=_seekBufferEndCount;
-        _seekSawBuffering=p.state.buffering;
-        await p.seek(Duration(milliseconds:requested));
-        if(!mounted||_returning)return;
-        if(!_paused&&widget.chase!=null&&!p.state.playing)await p.play();
-        final settle=Stopwatch()..start();
-        bool settled=false;
-        while(mounted&&!_returning&&settle.elapsedMilliseconds<12000){
-          await Future<void>.delayed(const Duration(milliseconds:150));
-          if(!mounted||_returning)return;
-          final signalled=_seekRestartCount!=restart||_seekBufferEndCount!=bufferEnd;
-          if(settle.elapsedMilliseconds>=900&&!p.state.buffering&&
-             (signalled||(_paused&&settle.elapsedMilliseconds>=1800))){settled=true;break;}
-        }
-        if(!mounted||_returning)return;
-        if(!settled){
-          _seekTarget=null;_holdSeekTimer?.cancel();_scrubKey=null;
-          debugPrint('[VisionREC] seek did not settle; recovering playback');
-          widget.status.value='No se pudo reproducir el archivo';
-          break;
-        }
-        if(_seekTarget==target)_seekTarget=null;
-      }
-    }catch(e){_seekTarget=null;_holdSeekTimer?.cancel();_scrubKey=null;debugPrint('[VisionREC] seek: $e');if(mounted&&!_returning)widget.status.value='No se pudo reproducir el archivo';}
-    finally{_seeking=false;if(mounted&&!_returning)setState((){});}
+      await p.seek(Duration(milliseconds:requested));
+      if(!mounted||_returning)return;
+      if(!_paused&&widget.chase!=null&&!p.state.playing)await p.play();
+    }catch(e){debugPrint('[VisionREC] seek: ${e.runtimeType}');}
+    finally{if(mounted&&!_returning){setState((){_seeking=false;_seekTarget=null;});_show();}}
+  }
+  void _startScrub(){
+    if(_seeking||_recovering||_returning||_seekLimit<=0)return;
+    _hide?.cancel();
+    setState((){_scrubbing=true;_controls=true;_scrubOrigin=widget.player.state.position.inMilliseconds;_seekTarget=_scrubOrigin.clamp(0,_seekLimit).toInt();});
+  }
+  void _moveScrub(int seconds){
+    if(!_scrubbing)return;
+    setState(()=>_seekTarget=((_seekTarget??_scrubOrigin)+seconds*1000).clamp(0,_seekLimit).toInt());
+  }
+  void _cancelScrub(){setState((){_scrubbing=false;_seekTarget=null;});_show();}
+  Future<void> _applyRate(double rate)async{
+    final p=widget.player;
+    if(rate!=1&&_muteFast){_savedVolume??=p.state.volume;await p.setVolume(0);}
+    else if(_savedVolume!=null){await p.setVolume(_savedVolume!);_savedVolume=null;}
+    await p.setRate(rate);
+    if(rate==1)await p.setAudioPassthrough(widget.passthrough);
+    if(mounted)setState(()=>_rate=rate);
+  }
+  Future<void> _speedMenu()async{
+    if(_rateBusy||_seeking||_recovering)return;
+    _hide?.cancel();_menuActive=true;
+    try{
+      final choice=await showDialog<int>(context:context,builder:(_)=>_VisionReminderMenu(title:'Velocidad de reproducción',rows:[for(final n in [1,2,3,4,5,8])(n,'×$n',_rate==n?'Actual':'',Icons.speed),(0,'Audio en avance rápido',_muteFast?'Desactivado':'Activado',Icons.volume_up),(-1,'Cancelar','',Icons.close)]));
+      if(!mounted||choice==null||choice<0)return;
+      _rateBusy=true;
+      if(choice==0){_muteFast=!_muteFast;final prefs=await SharedPreferences.getInstance();await prefs.setBool('vision_recording_mute_fast',_muteFast);await _applyRate(_rate);}
+      else{await _applyRate(choice.toDouble());}
+    }catch(e){debugPrint('[VisionREC] rate: ${e.runtimeType}');}
+    finally{_rateBusy=false;_menuActive=false;if(mounted){_focus.requestFocus();_show();}}
+  }
+  Future<void> _goToTime()async{
+    if(_seeking||_recovering||_returning)return;
+    _hide?.cancel();_menuActive=true;
+    final current=widget.player.state.position.inSeconds;
+    var values=[current~/3600,(current~/60)%60,current%60];
+    var field=0;
+    try{
+      final target=await showDialog<int>(context:context,builder:(ctx)=>StatefulBuilder(builder:(ctx,update){
+        return Dialog(backgroundColor:_iptvColors.panel,child:Focus(autofocus:true,onKeyEvent:(_,ev){
+          final k=ev.logicalKey;
+          if(ev is KeyDownEvent||ev is KeyRepeatEvent){
+            if(k==LogicalKeyboardKey.arrowLeft||k==LogicalKeyboardKey.arrowRight){update(()=>field=(field+(k==LogicalKeyboardKey.arrowLeft?2:1))%3);return KeyEventResult.handled;}
+            if(k==LogicalKeyboardKey.arrowUp||k==LogicalKeyboardKey.arrowDown){update(()=>values[field]=(values[field]+(k==LogicalKeyboardKey.arrowUp?1:-1)).clamp(0,field==0?(_seekLimit~/3600000):59).toInt());return KeyEventResult.handled;}
+          }
+          if(ev is KeyUpEvent&&(k==LogicalKeyboardKey.select||k==LogicalKeyboardKey.enter||k==LogicalKeyboardKey.numpadEnter)){Navigator.pop(ctx,(values[0]*3600+values[1]*60+values[2])*1000);return KeyEventResult.handled;}
+          if(ev is KeyUpEvent&&(k==LogicalKeyboardKey.goBack||k==LogicalKeyboardKey.escape||k==LogicalKeyboardKey.browserBack)){Navigator.pop(ctx);return KeyEventResult.handled;}
+          return KeyEventResult.ignored;
+        },child:Padding(padding:const EdgeInsets.all(24),child:Column(mainAxisSize:MainAxisSize.min,children:[Text('Ir a tiempo',style:TextStyle(color:_iptvColors.text,fontSize:22)),const SizedBox(height:20),Row(mainAxisSize:MainAxisSize.min,children:[for(var n=0;n<3;n++)Container(margin:const EdgeInsets.all(6),padding:const EdgeInsets.all(12),color:field==n?_iptvColors.focus:_iptvColors.button,child:Text(values[n].toString().padLeft(2,'0'),style:TextStyle(fontSize:28,color:field==n?_iptvColors.focusedText:_iptvColors.text)))]),Text('← → Campo · ↑ ↓ Valor · OK Confirmar',style:TextStyle(color:_iptvColors.secondary))]))));
+      }));
+      if(mounted&&target!=null)await _seekOnce(target);
+    }finally{_menuActive=false;if(mounted){_focus.requestFocus();_show();}}
   }
   Future<void> _action(int index) async {
     if(_returning)return;
@@ -8990,6 +8994,9 @@ class _VisionRecordingPlaybackState extends State<_VisionRecordingPlayback> {
       if(index==0){await _direction(-1);return;}
       if(index==2){await _direction(1);return;}
       if(index==3){_exit();return;}
+      if(index==4){_startScrub();return;}
+      if(index==5){await _speedMenu();return;}
+      if(index==6){await _goToTime();return;}
       if(_seeking||_recovering)return;
       _paused=p.state.playing;
       if(_paused){await p.pause();if(mounted)_show();}
@@ -9001,7 +9008,7 @@ class _VisionRecordingPlaybackState extends State<_VisionRecordingPlayback> {
     return Semantics(button:true,label:label,child:GestureDetector(onTap:(){setState(()=>_selected=i);unawaited(_action(i));},child:Container(
       width:52,height:32,margin:const EdgeInsets.symmetric(horizontal:4),
       decoration:BoxDecoration(color:focused?_iptvColors.focus:_iptvColors.button,borderRadius:BorderRadius.circular(8)),
-      child:Center(child:Icon(icon,size:22,color:focused? _iptvColors.focusedText :_iptvColors.text)),
+      child:Center(child:i==5?Text('×${_rate.toStringAsFixed(0)}',style:TextStyle(color:focused?_iptvColors.focusedText:_iptvColors.text,fontSize:17,fontWeight:FontWeight.bold)):Icon(icon,size:22,color:focused? _iptvColors.focusedText :_iptvColors.text)),
     )));
   }
   Widget _seekProgress(Duration position,Duration duration){
@@ -9018,6 +9025,11 @@ class _VisionRecordingPlaybackState extends State<_VisionRecordingPlayback> {
     final duration=widget.chase!=null?Duration(milliseconds:(widget.chase!.seconds*1000).round()):p.state.duration,position=Duration(milliseconds:_seekTarget??p.state.position.inMilliseconds);
     return Material(type:MaterialType.transparency,child:Focus(focusNode:_focus,autofocus:true,onKeyEvent:(_,event){
       final k=event.logicalKey;
+      if(_scrubbing){
+        if(event is KeyDownEvent||event is KeyRepeatEvent){if(k==LogicalKeyboardKey.arrowLeft||k==LogicalKeyboardKey.arrowRight){_moveScrub((k==LogicalKeyboardKey.arrowLeft?-1:1)*_visionSeekSeconds);}}
+        if(event is KeyUpEvent){if(k==LogicalKeyboardKey.select||k==LogicalKeyboardKey.enter||k==LogicalKeyboardKey.numpadEnter){unawaited(_seekOnce(_seekTarget??_scrubOrigin));}else if(k==LogicalKeyboardKey.goBack||k==LogicalKeyboardKey.escape||k==LogicalKeyboardKey.browserBack){_cancelScrub();}}
+        return KeyEventResult.handled;
+      }
       if(_retryFailed){if(event is KeyUpEvent){if(k==LogicalKeyboardKey.select||k==LogicalKeyboardKey.enter)unawaited(_retryRecording(manual:true));else if(k==LogicalKeyboardKey.goBack||k==LogicalKeyboardKey.escape||k==LogicalKeyboardKey.browserBack||k==LogicalKeyboardKey.mediaStop)_exit();}return KeyEventResult.handled;}
       if(k==LogicalKeyboardKey.goBack||k==LogicalKeyboardKey.escape||k==LogicalKeyboardKey.browserBack){
         if(event is KeyDownEvent)_backDown=true;
@@ -9025,28 +9037,16 @@ class _VisionRecordingPlaybackState extends State<_VisionRecordingPlayback> {
         return KeyEventResult.handled;
       }
       if(k==LogicalKeyboardKey.select||k==LogicalKeyboardKey.enter||k==LogicalKeyboardKey.numpadEnter){
-        if(event is KeyDownEvent&&_controls&&(_selected==0||_selected==2)){_beginHeldSeek(k,_selected==0?-1:1);return KeyEventResult.handled;}
-        if(event is KeyRepeatEvent&&_scrubKey==k)return KeyEventResult.handled;
-        if(event is KeyUpEvent&&_scrubKey==k){_endHeldSeek();return KeyEventResult.handled;}
         if(event is KeyDownEvent){_selectDown=true;_openingControls=!_controls;if(_openingControls){if(!_paused)_show();}else _hide?.cancel();}
         if(event is KeyUpEvent&&_selectDown){_selectDown=false;if(_openingControls){_openingControls=false;if(_paused){unawaited(_action(1));}else{_show();}}else{unawaited(_action(_selected));}}
         return KeyEventResult.handled;
       }
-      final scrub=k==LogicalKeyboardKey.mediaRewind||k==LogicalKeyboardKey.mediaFastForward||(!_controls&&(k==LogicalKeyboardKey.arrowLeft||k==LogicalKeyboardKey.arrowRight));
-      if(scrub||_scrubKey==k){
-        if(event is KeyDownEvent||event is KeyRepeatEvent){
-          _beginHeldSeek(k,k==LogicalKeyboardKey.mediaRewind||k==LogicalKeyboardKey.arrowLeft?-1:1);
-        }else if(event is KeyUpEvent&&_scrubKey==k){
-          _endHeldSeek();
-        }
-        return KeyEventResult.handled;
-      }
       if(event is! KeyUpEvent)return KeyEventResult.handled;
       if(k==LogicalKeyboardKey.arrowLeft||k==LogicalKeyboardKey.arrowRight){
-        if(_controls){setState(()=>_selected=(_selected+(k==LogicalKeyboardKey.arrowLeft?3:1))%4);_show();}else if(!_paused){unawaited(_direction(k==LogicalKeyboardKey.arrowLeft?-1:1));}return KeyEventResult.handled;
+        if(_controls){setState(()=>_selected=((){const order=[0,1,2,4,5,6,3];return order[(order.indexOf(_selected)+(k==LogicalKeyboardKey.arrowLeft?6:1))%7];})());_show();}else if(!_paused){unawaited(_direction(k==LogicalKeyboardKey.arrowLeft?-1:1));}return KeyEventResult.handled;
       }
       if(k==LogicalKeyboardKey.arrowUp||k==LogicalKeyboardKey.arrowDown){
-        if(_controls){_hide?.cancel();setState(()=>_controls=false);}else{_show();}
+        if(_controls&&k==LogicalKeyboardKey.arrowUp){_startScrub();}else if(_controls){_hide?.cancel();setState(()=>_controls=false);}else{_show();}
         return KeyEventResult.handled;
       }
       if(event is KeyUpEvent){
@@ -9078,13 +9078,14 @@ class _VisionRecordingPlaybackState extends State<_VisionRecordingPlayback> {
           SizedBox(width:96,height:64,child:widget.logo.isEmpty?Icon(Icons.tv,color:_iptvColors.text,size:36):Image.network(widget.logo,cacheWidth:240,fit:BoxFit.contain,errorBuilder:(_,__,___)=>Icon(Icons.tv,color:_iptvColors.text,size:36))),
           SizedBox(width:16),
           Expanded(child:Column(mainAxisSize:MainAxisSize.min,children:[
-            Row(children:[Text(clock(position),style:TextStyle(color:_iptvColors.secondary,fontSize:14)),Expanded(child:Row(mainAxisAlignment:MainAxisAlignment.center,children:[Flexible(child:Text(widget.channel,maxLines:1,overflow:TextOverflow.ellipsis,style:TextStyle(color:_iptvColors.text,fontSize:21,fontWeight:FontWeight.bold))),if(widget.showTechnical&&_technical.isNotEmpty)...[SizedBox(width:12),Flexible(child:Text(_technical,maxLines:1,overflow:TextOverflow.ellipsis,style:TextStyle(color:_iptvColors.secondary,fontSize:13)))]])),Text(clock(duration),style:TextStyle(color:_iptvColors.secondary,fontSize:14))]),
+            Row(children:[Text(clock(position),style:TextStyle(color:_scrubbing?_iptvColors.focus:_iptvColors.secondary,fontSize:14)),Expanded(child:Row(mainAxisAlignment:MainAxisAlignment.center,children:[Flexible(child:Text(widget.channel,maxLines:1,overflow:TextOverflow.ellipsis,style:TextStyle(color:_iptvColors.text,fontSize:21,fontWeight:FontWeight.bold))),if(widget.showTechnical&&_technical.isNotEmpty)...[SizedBox(width:12),Flexible(child:Text(_technical,maxLines:1,overflow:TextOverflow.ellipsis,style:TextStyle(color:_iptvColors.secondary,fontSize:13)))]])),Text(clock(duration),style:TextStyle(color:_iptvColors.secondary,fontSize:14))]),
+            if(_scrubbing)Text('${position.inMilliseconds>=_scrubOrigin?'+':'−'}${clock(Duration(milliseconds:(position.inMilliseconds-_scrubOrigin).abs()))} · ← → Desplazar · OK Confirmar · Atrás Cancelar',style:TextStyle(color:_iptvColors.focus,fontSize:14)),
             SizedBox(height:8),
             ClipRRect(borderRadius:BorderRadius.circular(4),child:LinearProgressIndicator(value:duration.inMilliseconds>0?(position.inMilliseconds/duration.inMilliseconds).clamp(0.0,1.0).toDouble():0.0,minHeight:6,color:_iptvColors.accent,backgroundColor:Colors.white24)),
           ])),
         ]),
         SizedBox(height:12),
-        Row(mainAxisAlignment:MainAxisAlignment.center,children:[_control(0,Icons.fast_rewind,'−$_visionSeekSeconds s'),_control(1,p.state.playing?Icons.pause:Icons.play_arrow,p.state.playing?'Pausa':'Reproducir'),_control(2,Icons.fast_forward,'+$_visionSeekSeconds s'),_control(3,Icons.stop,'Salir')]),
+        Row(mainAxisAlignment:MainAxisAlignment.center,children:[_control(0,Icons.fast_rewind,'−$_visionSeekSeconds s'),_control(1,p.state.playing?Icons.pause:Icons.play_arrow,p.state.playing?'Pausa':'Reproducir'),_control(2,Icons.fast_forward,'+$_visionSeekSeconds s'),_control(4,Icons.linear_scale,'Desplazar barra'),_control(5,Icons.speed,'Velocidad ×${_rate.toStringAsFixed(0)}'),_control(6,Icons.access_time,'Ir a tiempo'),_control(3,Icons.stop,'Salir')]),
       ]))),
     ])));
   }
