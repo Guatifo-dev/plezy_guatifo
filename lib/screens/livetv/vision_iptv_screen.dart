@@ -6109,25 +6109,61 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
   }
 
   Future<void> _options() async {
-    final selected = _preview || _showChannels ? widget.channels[_highlightIndex] : _channel;
-    final action = await _consultationDialog<String>(builder: (ctx) => AlertDialog(
-      title: Text(_name(selected)), actions: [
-        TextButton(autofocus: true, onPressed: () => Navigator.pop(ctx, 'favorite'), child: Text(widget.isFavorite(selected) ? 'Quitar de favoritos' : 'Añadir a favoritos')),
-        TextButton(onPressed:()=>Navigator.pop(ctx,'sources'),child:Text('Gestionar fuentes alternativas')),
-        TextButton(onPressed:()=>Navigator.pop(ctx,'failover'),child:Text('Failover automático: ${_failoverEnabled?'Sí':'No'}')),
-        if(_canAddToSourceGroup(selected))TextButton(onPressed:()=>Navigator.pop(ctx,'addSourceGroup'),child:Text('Añadir a grupo de fuentes alternativas')),
-        if(_availableSources(selected).length>1)TextButton(onPressed:()=>Navigator.pop(ctx,'source'),child:Text('Seleccionar fuente')),
-        TextButton(onPressed: () => Navigator.pop(ctx, 'exit'), child: Text('Salir de IPTV')),
-        TextButton(onPressed: () => Navigator.pop(ctx), child: Text('Cerrar')),
-      ]));
-    if (!mounted) return;
-    if(action=='sources')await _manageSources(selected);
-    if(action=='failover')await _toggleFailover();
-    if(action=='addSourceGroup')await _addToSourceGroup(selected);
+    final selected=_channel;
+    final now=DateTime.now();
+    final programme=(_guide[widget.epgId(selected)]??const <_Programme>[]).where((p)=>!now.isBefore(p.start)&&now.isBefore(p.stop)).firstOrNull;
+    final recording=programme!=null&&_visionRecorder.activeId(selected,programme)!=null;
+    final logo=_logo(selected);
+    final items=<(String,IconData,bool,Color?)>[
+      ('favorite',widget.isFavorite(selected)?Icons.star:Icons.star_border,true,null),
+      if(_availableSources(selected).length>1)('source',Icons.layers_outlined,true,null),
+      ('pip',Icons.picture_in_picture_alt,false,null),
+      if(programme!=null&&(recording||_visionRecorder.supported(_playingSource)))('record',recording?Icons.stop_circle_outlined:Icons.fiber_manual_record,true,Colors.redAccent),
+    ];
+    _timer?.cancel();
+    if(mounted)setState(()=>_showName=false);
+    int index=0;
+    bool selectDown=false;
+    final action=await _consultationDialog<String>(barrierColor:Colors.transparent,builder:(ctx)=>StatefulBuilder(builder:(ctx,update)=>Material(
+      type:MaterialType.transparency,
+      child:SafeArea(child:Align(alignment:Alignment.bottomCenter,child:Padding(padding:const EdgeInsets.only(bottom:32),child:Focus(
+        autofocus:true,
+        onKeyEvent:(_,event){
+          final k=event.logicalKey;
+          if(k==LogicalKeyboardKey.arrowLeft||k==LogicalKeyboardKey.arrowRight){
+            if(event is KeyDownEvent||event is KeyRepeatEvent){
+              final delta=k==LogicalKeyboardKey.arrowRight?1:-1;
+              update((){int next=index;do{next=(next+delta+items.length)%items.length;}while(!items[next].$3);index=next;});
+            }
+            return KeyEventResult.handled;
+          }
+          if(k==LogicalKeyboardKey.select||k==LogicalKeyboardKey.enter||k==LogicalKeyboardKey.numpadEnter){
+            if(event is KeyDownEvent)selectDown=true;
+            if(event is KeyUpEvent&&selectDown){selectDown=false;Navigator.pop(ctx,items[index].$1);}
+            return KeyEventResult.handled;
+          }
+          if(k==LogicalKeyboardKey.goBack||k==LogicalKeyboardKey.escape||k==LogicalKeyboardKey.browserBack||k==LogicalKeyboardKey.contextMenu){
+            if(event is KeyUpEvent)Navigator.pop(ctx);
+            return KeyEventResult.handled;
+          }
+          return KeyEventResult.handled;
+        },
+        child:Row(mainAxisSize:MainAxisSize.min,children:[
+          SizedBox(width:64,height:48,child:logo.isEmpty?Icon(Icons.tv,color:_iptvColors.text,size:36):Image.network(logo,fit:BoxFit.contain,errorBuilder:(_,_,_)=>Icon(Icons.tv,color:_iptvColors.text,size:36))),
+          const SizedBox(width:16),
+          for(var n=0;n<items.length;n++) Padding(padding:const EdgeInsets.symmetric(horizontal:5),child:GestureDetector(
+            onTap:items[n].$3?()=>Navigator.pop(ctx,items[n].$1):null,
+            child:Container(width:52,height:52,decoration:BoxDecoration(color:n==index?_iptvColors.focus:Colors.transparent,borderRadius:BorderRadius.circular(9)),
+              child:Icon(items[n].$2,size:32,color:!items[n].$3?_iptvColors.secondary.withValues(alpha:.45):n==index?_iptvColors.focusedText:items[n].$4??_iptvColors.text)),
+          )),
+        ]),
+      )))),
+    )));
+    if(!mounted)return;
+    if(action=='favorite'){await widget.onFavorite(selected);if(mounted)setState((){});}
     if(action=='source')await _choosePlaybackSource(selected);
-    if (action == 'exit') { await _exitIptv(); return; }
-    if (action == 'favorite') { await widget.onFavorite(selected); if (mounted) setState(() {}); }
-    if (mounted) _playerFocus.requestFocus();
+    if(action=='record'&&programme!=null)await _programmeRecordAction(selected,programme);
+    if(mounted)_playerFocus.requestFocus();
   }
   final _channelScroll = ScrollController();
   _Channel get _channel => widget.channels[_channelIndex];
@@ -6960,13 +6996,24 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
       return false;
     }catch(_){return false;}finally{_connectionPrompt=false;}
   }
+  _Channel? _activeRecordingSource(_Channel channel){
+    final sources=_availableSources(channel);
+    for(final source in sources){
+      if(_visionRecorder.jobs.values.any((j)=>j['url']==source.url&&j['state']=='recording'))return source;
+    }
+    return null;
+  }
   Future<void> _switchChannel(int index,{_Channel? manualSource}) async {
     final player = _player;
     if (!mounted || _closing != null || _switching || _sharedTransition || widget.channels.isEmpty) return;
     final recreate=_failed||player==null;
     final next = (index % widget.channels.length + widget.channels.length) % widget.channels.length;
     if (next == _channelIndex && _tuned && manualSource==null && !_failed&&!_liveReleasedForRecording) return;
-    if(!await _allowLiveConnection(manualSource??widget.channels[next])||!mounted||_closing!=null||_switching)return;
+    await _visionRecorder.refreshConnections();
+    if(!mounted||_closing!=null||_switching)return;
+    final selectedSource=manualSource??_activeRecordingSource(widget.channels[next]);
+    final target=selectedSource??(_failoverEnabled?_availableSources(widget.channels[next]).firstOrNull:null)??widget.channels[next];
+    if(!await _allowLiveConnection(target)||!mounted||_closing!=null||_switching)return;
     _liveReleasedForRecording=false;
     if(_tsBuffer!=null){if(!await _tsConfirmEnd())return;if(!mounted||_closing!=null)return;try{await player?.stop();}catch(_){}await _tsClear();if(!mounted||_closing!=null)return;}
     _timer?.cancel();
@@ -6991,7 +7038,7 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
     });
     await _clearSharedRecording();
     _resetSourceSession();
-    if(manualSource!=null){_sourceOverride=manualSource;_attemptedSources.clear();_attemptedSources.add(manualSource.favoriteId);}
+    if(selectedSource!=null){_sourceOverride=selectedSource;_attemptedSources.clear();_attemptedSources.add(selectedSource.favoriteId);}
     _scheduleGuidePage();
     _afrGeneration++;
     _startup..reset()..start();
