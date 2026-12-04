@@ -9,6 +9,8 @@ import android.database.Cursor
 import java.net.URLDecoder
 import java.text.Normalizer
 import android.content.Intent
+import android.content.Context
+import android.content.BroadcastReceiver
 import android.os.Build
 import android.os.IBinder
 import android.util.Log
@@ -37,6 +39,27 @@ class VisionRemoteProbeService : Service() {
     companion object {
         @Volatile private var live = Pair("",false)
         fun updateLive(url: String, split: Boolean) { live = Pair(url,split) }
+        private fun prefs(context:Context)=context.getSharedPreferences("vision_remote_native",Context.MODE_PRIVATE)
+        fun enabled(context:Context)=prefs(context).getBoolean("enabled",false)
+        fun enable(context:Context,secret:String,catalog:String):Boolean {
+            if(secret.isBlank()||!File(catalog).isFile)return false
+            if(!prefs(context).edit().putString("secret",secret).putString("catalog",catalog).putBoolean("enabled",true).commit())return false
+            return resume(context)
+        }
+        fun disable(context:Context) {
+            prefs(context).edit().clear().commit()
+            context.stopService(Intent(context,VisionRemoteProbeService::class.java))
+        }
+        fun resume(context:Context):Boolean {
+            if(!enabled(context))return false
+            val p=prefs(context)
+            if(p.getString("secret","").isNullOrBlank()||!File(p.getString("catalog","").orEmpty()).isFile)return false
+            return try {
+                val intent=Intent(context,VisionRemoteProbeService::class.java)
+                if(Build.VERSION.SDK_INT>=26)context.startForegroundService(intent) else context.startService(intent)
+                true
+            }catch(e:Exception){Log.w("VisionRemoteProbe","Native Remote start unavailable",e);false}
+        }
     }
     private data class PlaybackLease(val id:String,val url:String,val source:String,val until:Long)
     private var playbackLease:PlaybackLease?=null
@@ -344,21 +367,23 @@ class VisionRemoteProbeService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        secret = intent?.getStringExtra("secret") ?: ""
-        catalogPath = intent?.getStringExtra("catalog") ?: ""
+        val config=prefs(this)
+        secret=config.getString("secret","").orEmpty()
+        catalogPath=config.getString("catalog","").orEmpty()
         val manager = getSystemService(NotificationManager::class.java)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             manager.createNotificationChannel(NotificationChannel("vision_remote_probe", "Remote diagnóstico", NotificationManager.IMPORTANCE_LOW))
         }
         val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) Notification.Builder(this, "vision_remote_probe") else Notification.Builder(this)
         startForeground(8766, builder.setSmallIcon(android.R.drawable.stat_notify_sync)
-            .setContentTitle("PlezyVision Remote · prueba")
-            .setContentText("Diagnóstico local en puerto 8766")
+            .setContentTitle("PlezyVision Remote")
+            .setContentText("Servidor local en puerto 8766")
             .setOngoing(true).build())
+        if(!enabled(this)||secret.isBlank()||!File(catalogPath).isFile){stopSelf(startId);return START_NOT_STICKY}
         if (running.compareAndSet(false, true)) {
             worker = Thread({ serve() }, "VisionRemoteProbe").also { it.start() }
         }
-        return START_NOT_STICKY
+        return START_STICKY
     }
 
     private fun serve() {
@@ -535,5 +560,11 @@ class VisionRemoteProbeService : Service() {
         clients.shutdownNow()
         Log.i("VisionRemoteProbe", "Stopped")
         super.onDestroy()
+    }
+}
+
+class VisionRemoteBootReceiver:BroadcastReceiver(){
+    override fun onReceive(context:Context,intent:Intent){
+        if(intent.action==Intent.ACTION_BOOT_COMPLETED||intent.action==Intent.ACTION_MY_PACKAGE_REPLACED)VisionRemoteProbeService.resume(context)
     }
 }

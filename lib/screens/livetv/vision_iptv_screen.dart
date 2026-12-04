@@ -3061,16 +3061,36 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
   String _remoteMac(String message)=>Hmac(sha256,utf8.encode(_remoteSecret)).convert(utf8.encode(message)).toString();
   bool _remoteEqual(String a,String b){if(a.length!=b.length)return false;var diff=0;for(var i=0;i<a.length;i++){diff|=a.codeUnitAt(i)^b.codeUnitAt(i);}return diff==0;}
   Future<void> _remoteStop()async{final server=_remoteServer;_remoteServer=null;_remoteSecret='';_remoteNonces.clear();await server?.close(force:true);}
-  Future<void> _remoteProbe()async{
-    final choice=await _consultationDialog<int>(builder:(_)=>const _VisionReminderMenu(title:'Prueba Remote nativa',subtitle:'Puerto 8766. Catálogo, EPG y grabaciones autenticados. El catálogo se actualiza al iniciar la prueba.',rows:[(1,'Iniciar prueba','',Icons.play_arrow),(2,'Detener prueba','',Icons.stop),(0,'Volver','',Icons.arrow_back)]));
-    if(choice!=1&&choice!=2)return;
+  static const _nativeRemote=MethodChannel('com.plezy/vision_remote_probe');
+  Timer? _remoteCatalogTimer;
+  bool _remoteCatalogEnabled=false,_remoteCatalogWriting=false,_remoteCatalogAgain=false;
+  Future<void> _restoreNativeRemote()async{
+    if(!Platform.isAndroid)return;
     try{
-      if(choice==1){
-        await _visionRecorder.initialize();
+      final enabled=await _nativeRemote.invokeMethod<bool>('enabled')==true;
+      if(!mounted)return;
+      _remoteCatalogEnabled=enabled;
+      if(enabled)_queueRemoteCatalog();
+    }catch(_){}
+  }
+  void _queueRemoteCatalog(){
+    if(!_remoteCatalogEnabled||!mounted||_preparingCatalog||widget.settingsOnly)return;
+    _remoteCatalogTimer?.cancel();
+    _remoteCatalogTimer=Timer(const Duration(milliseconds:900),()=>unawaited(_refreshRemoteCatalog()));
+  }
+  Future<void> _refreshRemoteCatalog()async{
+    if(!mounted||!_remoteCatalogEnabled||_preparingCatalog||widget.settingsOnly)return;
+    if(_remoteCatalogWriting){_remoteCatalogAgain=true;return;}
+    _remoteCatalogWriting=true;
+    try{await _writeRemoteCatalog(List<_Channel>.of(widget.channels));}
+    catch(e){debugPrint('[VisionRemote] catalog refresh failed: ${e.runtimeType}');}
+    finally{_remoteCatalogWriting=false;if(_remoteCatalogAgain){_remoteCatalogAgain=false;_queueRemoteCatalog();}}
+  }
+  Future<String> _writeRemoteCatalog(List<_Channel> channels)async{
         final order=widget.favoriteOrder();
         final ranks={for(var i=0;i<order.length;i++)order[i]:i+1};
-        final visible=widget.channels.where((c)=>!widget.isIndividuallyHidden(c)&&(!widget.isHidden(c)||ranks.containsKey(c.favoriteId)));
-        final byId={for(final c in widget.channels)c.favoriteId:c};
+        final visible=channels.where((c)=>!widget.isIndividuallyHidden(c)&&(!widget.isHidden(c)||ranks.containsKey(c.favoriteId)));
+        final byId={for(final c in channels)c.favoriteId:c};
         final associations={for(final g in _sourceAssociations)for(final id in g)id:g};
         Map<String,dynamic> remoteSource(_Channel c){
           final license=c.drmLicense?.trim()??'';
@@ -3091,15 +3111,44 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
         final temp=File('${file.path}.tmp');
         await temp.writeAsString(jsonEncode([for(final c in visible){'id':_remoteChannelId(c),'name':_name(c),'group':c.group,'source':c.sourceName,'sourceId':c.source,'logo':_logo(c),'favorite':ranks.containsKey(c.favoriteId),'favoriteRank':ranks[c.favoriteId],'recordable':_visionRecorder.supported(c),'epgKey':widget.epgId(c),'recordUrl':c.url,'favoriteId':c.favoriteId,'playManifest':c.manifestType??'','playDrm':(c.drmType??'').isNotEmpty||(c.drmLicense??'').isNotEmpty,'playSources':remoteSources(c),'playPrimary':remoteSource(c),'failover':_failoverEnabled,'failoverSeconds':_failoverSeconds,'failoverNotice':_failoverNotice}]),flush:true);
         await temp.rename(file.path);
-        await const MethodChannel('com.plezy/vision_remote_probe').invokeMethod<bool>('start',{'secret':_remoteSecret,'catalog':file.path});
+
+    return file.path;
+  }
+  Future<void> _remoteProbe()async{
+    final enabled=await _nativeRemote.invokeMethod<bool>('enabled')==true;
+    if(!mounted)return;
+    final choice=await _consultationDialog<int>(builder:(_)=>_VisionReminderMenu(title:'Servidor Remote nativo',subtitle:enabled?'Activo · puerto 8766 · inicio automático y catálogo actualizado':'Puerto 8766. Activa una vez para iniciar también al arrancar el Fire TV.',rows:[(1,enabled?'Actualizar catálogo e iniciar':'Activar servidor nativo','',Icons.play_arrow),(2,'Desactivar servidor nativo','',Icons.stop),(0,'Volver','',Icons.arrow_back)]));
+    if(choice!=1&&choice!=2)return;
+    try{
+      if(choice==1){
+        if(_preparingCatalog||widget.settingsOnly)throw StateError('Espera a que termine de cargar el catálogo IPTV');
+        await _visionRecorder.initialize();
+        final prefs=await SharedPreferences.getInstance();
+        final secret=prefs.getString('vision_remote_secret')??_remoteSecret;
+        if(secret.isEmpty)throw StateError('Activa Remote para generar la clave');
+        _remoteCatalogTimer?.cancel();
+        while(_remoteCatalogWriting){await Future<void>.delayed(const Duration(milliseconds:50));if(!mounted)return;}
+        _remoteCatalogWriting=true;
+        try{
+          final path=await _writeRemoteCatalog(List<_Channel>.of(widget.channels));
+          if(await _nativeRemote.invokeMethod<bool>('start',{'secret':secret,'catalog':path})!=true)throw StateError('Servidor no disponible');
+          _remoteCatalogEnabled=true;
+        }finally{_remoteCatalogWriting=false;}
       }else{
-        await const MethodChannel('com.plezy/vision_remote_probe').invokeMethod<bool>('stop');
+        _remoteCatalogEnabled=false;_remoteCatalogTimer?.cancel();
+        await _nativeRemote.invokeMethod<bool>('stop');
       }
-      if(mounted)await _consultationDialog<int>(builder:(_)=>_VisionReminderMenu(title:choice==1?'Prueba solicitada':'Prueba detenida',subtitle:choice==1?'Desde un navegador de la red local abre http://IP_DEL_FIRE_TV:8766/health.':'El servidor habitual del puerto 8765 no se modifica.',rows:const [(0,'OK','',Icons.check)]));
-    }catch(e){if(mounted)await _consultationDialog<int>(builder:(_)=>_VisionReminderMenu(title:'Error de prueba nativa',subtitle:e.toString(),rows:const [(0,'OK','',Icons.check)]));}
+      if(mounted)await _consultationDialog<int>(builder:(_)=>_VisionReminderMenu(title:choice==1?'Servidor nativo activado':'Servidor nativo desactivado',subtitle:choice==1?'Puerto 8766 · arranque automático habilitado.':'El servidor Dart del puerto 8765 no se modifica.',rows:const [(0,'OK','',Icons.check)]));
+    }catch(e){if(mounted)await _consultationDialog<int>(builder:(_)=>_VisionReminderMenu(title:'Error de servidor nativo',subtitle:e.toString(),rows:const [(0,'OK','',Icons.check)]));}
   }
   Future<void> _remoteSetup()async{
     if(widget.settingsOnly){await _consultationDialog<int>(builder:(_)=>const _VisionReminderMenu(title:'PlezyVision Remote',subtitle:'Abre TV en vivo y entra en sus ajustes para activar Remote.',rows:[(0,'OK','',Icons.check)]));return;}
+    if(_remoteServer==null&&Platform.isAndroid&&await _nativeRemote.invokeMethod<bool>('enabled')==true){
+      if(!mounted)return;
+      final choice=await _consultationDialog<int>(builder:(_)=>const _VisionReminderMenu(title:'PlezyVision Remote',subtitle:'Servidor Kotlin habilitado · puerto 8766',rows:[(3,'Servidor nativo','',Icons.settings),(1,'Activar servidor Dart de respaldo','Puerto 8765',Icons.play_arrow),(0,'Volver','',Icons.arrow_back)]));
+      if(choice==3){await _remoteProbe();return;}
+      if(choice!=1)return;
+    }
     if(_remoteServer!=null){
       final choice=await _consultationDialog<int>(builder:(_)=>_VisionReminderMenu(title:'PlezyVision Remote',subtitle:'Servidor activo · ${_remoteServer!.address.address}:8765\nClave: $_remoteSecret\nSolo en una red local de confianza.',rows:const [(0,'Cerrar ventana','',Icons.check),(2,'Mostrar QR','',Icons.qr_code),(1,'Desactivar Remote','',Icons.power_settings_new),(3,'Prueba servidor nativo','Puerto 8766',Icons.science)]));
       if(choice==1)await _remoteStop();
@@ -3516,7 +3565,7 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
       final next = await widget.prepareCatalog!();
       if (!mounted || _exiting) return;
       if (next.isEmpty) {
-        setState(() { _preparingCatalog = false; _catalogError = widget.listError() ?? 'No hay canales disponibles'; _groupFocus = true; });
+        setState(() { _preparingCatalog = false; _queueRemoteCatalog(); _catalogError = widget.listError() ?? 'No hay canales disponibles'; _groupFocus = true; });
         return;
       }
       final index = next.indexWhere((c) => c.favoriteId == playing.favoriteId && c.url == playing.url);
@@ -3540,13 +3589,13 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
         _highlightIndex = rows.contains(_channelIndex) || rows.isEmpty ? _channelIndex : rows.first;
         _programmeIndex = -1;
         if (_preview) _stepProgramme(0);
-        _preparingCatalog = false;
+        _preparingCatalog = false; _queueRemoteCatalog();
         if (_verticalGuide) { _verticalChannelIndex = _channelIndex; _verticalGroupKey=_tunedGroup??_verticalGroupKey??_groupKey(_channel.source,_channel.group); _syncVerticalProgramme(reset:true); }
       });
       _scrollPreview();
       if (_verticalGuide) _scrollVerticalBoth();
     } catch (_) {
-      if (mounted) setState(() { _preparingCatalog = false; _catalogError = 'No se pudo preparar la guía'; _groupFocus = true; });
+      if (mounted) setState(() { _preparingCatalog = false; _queueRemoteCatalog(); _catalogError = 'No se pudo preparar la guía'; _groupFocus = true; });
     }
   }
   _Channel _identityChannel(_Channel c){final id=_iptvAssociationPrincipals(widget.custom)[c.favoriteId];if(id==null||id==c.favoriteId)return c;return widget.channels.where((v)=>v.favoriteId==id).firstOrNull??c;}
@@ -3570,6 +3619,7 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
   Future<void> _saveCustom() async {
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString(widget.customKey, jsonEncode(widget.custom));
+    _queueRemoteCatalog();
   }
   final _settingsScroll = ScrollController();
   int _menuIndex = 0;
@@ -3692,6 +3742,7 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
   Map<String,int> _channelIndices = {};
   List<String>? _groupTree;
   void _rebuildChannelIndices() {
+    _queueRemoteCatalog();
     final labels = <String,String>{};
     final groups = <String,Set<String>>{};
     final rows = <String,List<int>>{'Todos': []};
@@ -3913,7 +3964,7 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
       final next = await widget.onReloadLists(Set.of(_refreshListIds));
       if (!mounted || _exiting) return;
       if (next == null) { setState(() => _menuStatus = 'No se pudieron aplicar las listas'); return; }
-      if (next.isEmpty) { _listsDirty = false; _refreshListIds.clear(); await _exitIptv(); return; }
+      if (next.isEmpty) { if(_remoteCatalogEnabled){try{await _writeRemoteCatalog(<_Channel>[]);}catch(_){}} _listsDirty = false; _refreshListIds.clear(); await _exitIptv(); return; }
       final playingIndex = next.indexWhere((c) => c.favoriteId == playing.favoriteId && c.url == playing.url && (!widget.isIndividuallyHidden(c) && (!widget.isHidden(c) || widget.isFavorite(c))));
       final firstVisible = next.indexWhere((c) => !widget.isHidden(c) || widget.isFavorite(c));
       final retainedIndex = next.indexWhere((c) => c.favoriteId == playing.favoriteId && c.url == playing.url);
@@ -4819,6 +4870,7 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
   }
   void _guideChanged() {
     if (!mounted) return;
+    _queueRemoteCatalog();
     _orderProgrammeCache.clear();
     setState(() {
       if (_verticalGuide) _syncVerticalProgramme();
@@ -6440,6 +6492,8 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
     FocusManager.instance.addEarlyKeyEventHandler(_iptvEarlyKey);
     _consultationIdle = Timer.periodic(const Duration(seconds: 1), (_) => _checkConsultationIdle());
     _rebuildChannelIndices();
+    visionDiscoverIptvChanged.addListener(_queueRemoteCatalog);
+    unawaited(_restoreNativeRemote());
     if (_preparingCatalog) _catalogFallback = Timer(const Duration(seconds: 4), _beginCatalog);
     _channelIndex = widget.channels.indexOf(widget.channel!);
     if (_channelIndex < 0) _channelIndex = 0;
@@ -7105,6 +7159,8 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
   @override
   void dispose() {
     _syncRemoteNativeLive(clear:true);
+    _remoteCatalogTimer?.cancel();
+    visionDiscoverIptvChanged.removeListener(_queueRemoteCatalog);
     unawaited(_remoteStop());
     if (!widget.settingsOnly) {
       FocusManager.instance.removeEarlyKeyEventHandler(_iptvEarlyKey);

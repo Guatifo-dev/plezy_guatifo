@@ -889,14 +889,11 @@ class PlezyActivity : FlutterActivity() {
       try {
         when (call.method) {
           "start" -> {
-            val intent = Intent(this, VisionRemoteProbeService::class.java)
-            intent.putExtra("secret", call.argument<String>("secret"))
-            intent.putExtra("catalog", call.argument<String>("catalog"))
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) startForegroundService(intent) else startService(intent)
-            result.success(true)
+            result.success(VisionRemoteProbeService.enable(this,call.argument<String>("secret").orEmpty(),call.argument<String>("catalog").orEmpty()))
           }
           "live" -> { VisionRemoteProbeService.updateLive(call.argument<String>("url").orEmpty(), call.argument<Boolean>("split") == true); result.success(null) }
-          "stop" -> { stopService(Intent(this, VisionRemoteProbeService::class.java)); result.success(true) }
+          "enabled" -> result.success(VisionRemoteProbeService.enabled(this))
+          "stop" -> { VisionRemoteProbeService.disable(this); result.success(true) }
           else -> result.notImplemented()
         }
       } catch (e: Exception) {
