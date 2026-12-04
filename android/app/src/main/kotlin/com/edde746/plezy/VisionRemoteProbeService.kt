@@ -383,7 +383,7 @@ class VisionRemoteProbeService : Service() {
         if (running.compareAndSet(false, true)) {
             worker = Thread({ serve() }, "VisionRemoteProbe").also { it.start() }
         }
-        return START_STICKY
+        return START_NOT_STICKY
     }
 
     private fun serve() {
