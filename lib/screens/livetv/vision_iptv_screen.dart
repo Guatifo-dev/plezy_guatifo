@@ -6127,7 +6127,35 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
     if (mounted) setState(() { final at = _guideAnchor ?? DateTime.now(); _programmeIndex = _programmes(_highlightIndex).indexWhere((p) => !at.isBefore(p.start) && at.isBefore(p.stop)); });
   }
 
+  static const _iptvPip=MethodChannel('com.plezy/pip');
+  static const _iptvPipEvents=MethodChannel('com.plezy/vision_iptv_pip');
+  bool _pipEntering=false,_pipActive=false;
+  Future<void> _enterIptvPip() async {
+    if(!mounted||_player==null||!_ready||_failed||_smallVideo||_tsBuffer!=null||_recordingPlayback)return;
+    _timer?.cancel();
+    _iptvPipEvents.setMethodCallHandler((call) async {
+      if(call.method!='changed'||!mounted)return;
+      final active=call.arguments==true;
+      setState((){_pipActive=active;_pipEntering=false;});
+      if(!active){
+        _scheduleResize();
+        if(WidgetsBinding.instance.lifecycleState==AppLifecycleState.paused) didChangeAppLifecycleState(AppLifecycleState.paused);
+      }
+    });
+    setState((){_pipEntering=true;_showName=false;_showChannels=false;});
+    try{
+      await WidgetsBinding.instance.endOfFrame;
+      if(!mounted)return;
+      final result=await _iptvPip.invokeMapMethod<String,dynamic>('iptvEnter',{'width':16,'height':9});
+      if(!mounted)return;
+      if(result?['success']==true){setState((){_pipActive=true;_pipEntering=false;});return;}
+      setState(()=>_pipEntering=false);
+      await _consultationDialog<int>(builder:(_)=>const _VisionReminderMenu(title:'PiP no disponible',subtitle:'El sistema no permite abrir la ventana flotante.',rows:[(0,'OK','',Icons.check)]));
+    }catch(_){if(mounted)setState(()=>_pipEntering=false);}
+  }
   Future<void> _options() async {
+    final pipSupported=Platform.isAndroid&&await _iptvPip.invokeMethod<bool>('iptvSupported').catchError((Object _)=>false)==true;
+    if(!mounted)return;
     final selected=_channel;
     final now=DateTime.now();
     final programme=(_guide[widget.epgId(selected)]??const <_Programme>[]).where((p)=>!now.isBefore(p.start)&&now.isBefore(p.stop)).firstOrNull;
@@ -6142,7 +6170,7 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
       ('favorite',Icons.star_border,true,null),
       if(_availableSources(selected).length>1)('source',Icons.layers_outlined,true,null),
       if(_availableSources(selected).length>1&&_availableSources(selected).first.favoriteId!=_playingSource.favoriteId)('primary',Icons.vertical_align_top,true,null),
-      ('pip',Icons.picture_in_picture_alt,false,null),
+      ('pip',Icons.picture_in_picture_alt,pipSupported&&_ready&&!_failed&&_tsBuffer==null,null),
       if(programme!=null&&(recording||_visionRecorder.supported(_playingSource)))('record',recording?Icons.stop_circle_outlined:Icons.fiber_manual_record,true,Colors.redAccent),
       if(!hasEpg)('epg',Icons.calendar_today,true,null),
     ];
@@ -6207,6 +6235,7 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
     if(action=='epg')await _assignEpg(selected);
     if(action=='source')await _choosePlaybackSource(selected);
     if(action=='primary')await _promotePlayingSource();
+    if(action=='pip')await _enterIptvPip();
     if(action=='record'&&programme!=null)await _programmeRecordAction(selected,programme);
     if(mounted)_playerFocus.requestFocus();
   }
@@ -7294,6 +7323,11 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
+    if(state==AppLifecycleState.paused&&(_pipEntering||_pipActive))return;
+    if(state==AppLifecycleState.resumed&&(_pipEntering||_pipActive)){
+      unawaited(_iptvPip.invokeMethod<bool>('iptvActive').then((active){if(mounted&&active!=true){setState((){_pipActive=false;_pipEntering=false;});_scheduleResize();}}).catchError((Object _){}));
+      return;
+    }
     if (state == AppLifecycleState.paused && (_afrSwitching || _externalPicker)) return;
     if(_tsBuffer!=null&&state==AppLifecycleState.paused){_tsLifecyclePaused=true;return;}
     if(_tsLifecyclePaused&&state==AppLifecycleState.resumed){_tsLifecyclePaused=false;if(mounted&&_tsBuffer!=null)unawaited(_tsResumePrompt());return;}
@@ -7315,6 +7349,7 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
 
   @override
   void dispose() {
+    _iptvPipEvents.setMethodCallHandler(null);
     _syncRemoteNativeLive(clear:true);
     unawaited(_remoteStop());
     if (!widget.settingsOnly) {
@@ -8113,9 +8148,9 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
           top: _verticalGuide ? verticalVideo.top + verticalVideo.height/2-14 : _preview ? 70 : 0, right: _smallVideo ? null : 0,
           left: _verticalGuide ? verticalVideo.left + verticalVideo.width/2-14 : _preview ? 140 : 0, bottom: _smallVideo ? null : 0,
           child: Center(child: CircularProgressIndicator())),
-        if(!_smallVideo&&!_settingsOpen&&_visionRecorder.recordingCount>0)Positioned(top:20,right:24,child:Material(color:_iptvColors.background.withAlpha(0xCC),borderRadius:BorderRadius.circular(6),child:Padding(padding:EdgeInsets.symmetric(horizontal:10,vertical:6),child:Text('● REC',style:TextStyle(color:Colors.redAccent,fontWeight:FontWeight.bold))))),
-        if(_recNotices.isNotEmpty&&_canShowRecNotice)Positioned(top:54,right:24,child:_recordingNotice()),
-        if(_sourceNotice.isNotEmpty&&!_settingsOpen)Positioned(top:24,right:24,child:Material(color:_iptvColors.background.withAlpha(0xDD),borderRadius:BorderRadius.circular(8),child:Padding(padding:const EdgeInsets.all(12),child:Text(_sourceNotice,style:TextStyle(color:_iptvColors.text))))),
+        if(!_pipActive&&!_pipEntering&&!_smallVideo&&!_settingsOpen&&_visionRecorder.recordingCount>0)Positioned(top:20,right:24,child:Material(color:_iptvColors.background.withAlpha(0xCC),borderRadius:BorderRadius.circular(6),child:Padding(padding:EdgeInsets.symmetric(horizontal:10,vertical:6),child:Text('● REC',style:TextStyle(color:Colors.redAccent,fontWeight:FontWeight.bold))))),
+        if(!_pipActive&&!_pipEntering&&_recNotices.isNotEmpty&&_canShowRecNotice)Positioned(top:54,right:24,child:_recordingNotice()),
+        if(!_pipActive&&!_pipEntering&&_sourceNotice.isNotEmpty&&!_settingsOpen)Positioned(top:24,right:24,child:Material(color:_iptvColors.background.withAlpha(0xDD),borderRadius:BorderRadius.circular(8),child:Padding(padding:const EdgeInsets.all(12),child:Text(_sourceNotice,style:TextStyle(color:_iptvColors.text))))),
         if (_failed && (_showGuidePreview || !_smallVideo)) Positioned(top: _verticalGuide ? verticalVideo.top + 12 : _preview ? 70 : 0, right: _verticalGuide ? 20 : _preview ? null : 0,
           left: _verticalGuide ? verticalVideo.left : _preview ? 20 : 0, bottom: _smallVideo ? null : 0,
           child: Center(child: Text('No se pudo reproducir el canal.'))),
@@ -8123,7 +8158,7 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
 
         if(_tsBuffer!=null&&_tsProgress&&!_tsPanel&&!_preview&&!_verticalGuide)Positioned(left:24,right:24,bottom:24,child:_tsSeekProgress()),
         if(_tsBuffer==null&&_tsMessage.isNotEmpty&&!_preview&&!_verticalGuide)Positioned(left:24,right:24,bottom:24,child:Center(child:Text(_tsMessage,style:TextStyle(color:Colors.amber)))),
-        if (_tsBuffer==null && !_preview && !_verticalGuide && _showName && !_showChannels) Positioned(left: 24, right: 24, bottom: 24, child: _infoBanner()),
+        if (!_pipActive&&!_pipEntering&&_tsBuffer==null && !_preview && !_verticalGuide && _showName && !_showChannels) Positioned(left: 24, right: 24, bottom: 24, child: _infoBanner()),
         if ((_preview || _verticalGuide) && _technicalVisible && _showName) Positioned(left: 20, bottom: 20, right: 20, child: ColoredBox(color: Colors.black87, child: Padding(padding: const EdgeInsets.all(12), child: Text(_technical, style: TextStyle(color: _iptvColors.text))))),
         if (_showChannels) Align(alignment: Alignment.centerLeft, child: SizedBox(
           width: 340,

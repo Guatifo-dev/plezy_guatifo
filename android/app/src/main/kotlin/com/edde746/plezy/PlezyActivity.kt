@@ -1063,13 +1063,15 @@ class PlezyActivity : FlutterActivity() {
         "isSupported" -> {
           result.success(Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && isPipSupportedDevice())
         }
-        "enter" -> {
+        "iptvSupported" -> result.success(Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && packageManager.hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE))
+        "iptvActive" -> result.success(Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && isInPictureInPictureMode)
+        "enter", "iptvEnter" -> {
           if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) {
             result.success(mapOf("success" to false, "errorCode" to "android_version"))
             return@setMethodCallHandler
           }
 
-          if (!isPipSupportedDevice()) {
+          if (if(call.method=="iptvEnter") !packageManager.hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE) else !isPipSupportedDevice()) {
             result.success(mapOf("success" to false, "errorCode" to "not_supported"))
             return@setMethodCallHandler
           }
@@ -1212,6 +1214,7 @@ class PlezyActivity : FlutterActivity() {
     super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
     flutterEngine?.let { engine ->
       MethodChannel(engine.dartExecutor.binaryMessenger, PIP_CHANNEL).invokeMethod("onPipChanged", isInPictureInPictureMode)
+      MethodChannel(engine.dartExecutor.binaryMessenger, "com.plezy/vision_iptv_pip").invokeMethod("changed", isInPictureInPictureMode)
       engine.plugins.get(ExoPlayerPlugin::class.java)?.let { plugin ->
         (plugin as? ExoPlayerPlugin)?.onPipModeChanged(isInPictureInPictureMode)
       }
