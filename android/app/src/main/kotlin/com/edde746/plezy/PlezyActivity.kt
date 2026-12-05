@@ -623,6 +623,7 @@ class PlezyActivity : FlutterActivity() {
   }
 
   override fun onDestroy() {
+    visionIptvPip?.close();visionIptvPip=null
     // Final safety net: a retained Media3 preview must never outlive the app.
     TrailerPreviewPlayerManager.stop()
     externalPlayerChannel.dispose()
@@ -745,6 +746,7 @@ class PlezyActivity : FlutterActivity() {
   }
 
   override fun onStop() {
+    visionIptvPip?.close()
     // Stop preview audio as soon as Plezy is no longer foregrounded (Home,
     // app switch, or exit), even if Flutter keeps the engine and widget tree.
     TrailerPreviewPlayerManager.stop()
@@ -880,8 +882,10 @@ class PlezyActivity : FlutterActivity() {
     textureView.resume()
   }
 
+  private var visionIptvPip:VisionIptvPip?=null
   override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
     super.configureFlutterEngine(flutterEngine)
+    visionIptvPip?.close();visionIptvPip=VisionIptvPip(this).also{it.register(flutterEngine.dartExecutor.binaryMessenger)}
     MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "com.plezy/vision_autostart").setMethodCallHandler { call, result ->
       if (call.method == "sync") result.success(VisionAutoStart.sync(this)) else result.notImplemented()
     }
@@ -1063,15 +1067,13 @@ class PlezyActivity : FlutterActivity() {
         "isSupported" -> {
           result.success(Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && isPipSupportedDevice())
         }
-        "iptvSupported" -> result.success(Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && packageManager.hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE))
-        "iptvActive" -> result.success(Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && isInPictureInPictureMode)
-        "enter", "iptvEnter" -> {
+        "enter" -> {
           if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) {
             result.success(mapOf("success" to false, "errorCode" to "android_version"))
             return@setMethodCallHandler
           }
 
-          if (if(call.method=="iptvEnter") !packageManager.hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE) else !isPipSupportedDevice()) {
+          if (!isPipSupportedDevice()) {
             result.success(mapOf("success" to false, "errorCode" to "not_supported"))
             return@setMethodCallHandler
           }
@@ -1214,7 +1216,6 @@ class PlezyActivity : FlutterActivity() {
     super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
     flutterEngine?.let { engine ->
       MethodChannel(engine.dartExecutor.binaryMessenger, PIP_CHANNEL).invokeMethod("onPipChanged", isInPictureInPictureMode)
-      MethodChannel(engine.dartExecutor.binaryMessenger, "com.plezy/vision_iptv_pip").invokeMethod("changed", isInPictureInPictureMode)
       engine.plugins.get(ExoPlayerPlugin::class.java)?.let { plugin ->
         (plugin as? ExoPlayerPlugin)?.onPipModeChanged(isInPictureInPictureMode)
       }

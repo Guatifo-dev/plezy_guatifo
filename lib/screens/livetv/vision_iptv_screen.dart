@@ -4989,6 +4989,7 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
     return '${d.hour.toString().padLeft(2, '0')}:${d.minute.toString().padLeft(2, '0')}';
   }
   void _previewMode(bool value) {
+    if(value&&_pipChannel!=null)unawaited(_closeInternalPip());
     if (_zooming || value == _preview) return;
     if(_tsBuffer!=null){_tsHidePanel();_finishPreview(value);return;}
     if (_showGuidePreview && _player != null && _ready && !_failed && !_switching) { unawaited(_animatePreview(value)); return; }
@@ -5678,6 +5679,7 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
   }
   void _recordingChanged(){
     if(!mounted)return;
+    if(_pipSource!=null&&!_pipAllowed(_pipSource!))unawaited(_closeInternalPip());
     unawaited(_checkSharedRecording());
     final newKeys=_visionRecorder.writing.difference(_seenWriting);
     _seenWriting.addAll(_visionRecorder.writing);
@@ -5843,6 +5845,7 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
     }
   }
   Future<void> _playRecording(Map j,{required String key}) async {
+    if(_pipChannel!=null)await _closeInternalPip();
     if(_switching||_sourceOpening||_sharedTransition||_closing!=null||!mounted)return;
     final growing=['recording','stopping'].contains(j['state']);
     final remote=j['storage']=='smb';
@@ -5939,6 +5942,7 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
   }
   List<_Channel> _recordingCandidates(_Channel c)=>_availableSources(c).where(_visionRecorder.supported).toList();
   Future<void> _programmeRecordAction(_Channel c,_Programme p) async {
+    if(_pipChannel!=null)await _closeInternalPip();
     await _visionRecorder.initialize();if(!mounted)return;
     try{await _visionRecorder.refreshProviderLimits();await _visionRecorder.refreshConnections();}catch(e){debugPrint('[VisionREC] limit refresh: ${e.runtimeType}');}
     if(!mounted)return;
@@ -6127,35 +6131,80 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
     if (mounted) setState(() { final at = _guideAnchor ?? DateTime.now(); _programmeIndex = _programmes(_highlightIndex).indexWhere((p) => !at.isBefore(p.start) && at.isBefore(p.stop)); });
   }
 
-  static const _iptvPip=MethodChannel('com.plezy/pip');
-  static const _iptvPipEvents=MethodChannel('com.plezy/vision_iptv_pip');
-  bool _pipEntering=false,_pipActive=false;
-  Future<void> _enterIptvPip() async {
-    if(!mounted||_player==null||!_ready||_failed||_smallVideo||_tsBuffer!=null||_recordingPlayback)return;
-    _timer?.cancel();
-    _iptvPipEvents.setMethodCallHandler((call) async {
-      if(call.method!='changed'||!mounted)return;
-      final active=call.arguments==true;
-      setState((){_pipActive=active;_pipEntering=false;});
-      if(!active){
-        _scheduleResize();
-        if(WidgetsBinding.instance.lifecycleState==AppLifecycleState.paused) didChangeAppLifecycleState(AppLifecycleState.paused);
-      }
+  static const _pipNative=MethodChannel('com.plezy/vision_internal_pip');
+  _Channel? _pipChannel,_pipSource;
+  bool _pipBusy=false,_pipAudio=false;
+  int _pipGeneration=0;
+  Timer? _pipDeadline;
+  bool _pipAllowed(_Channel source){
+    if(source.url==_playingSource.url)return false;
+    final provider=_visionRecorder.provider(source.url);
+    final used=<String>{source.url};
+    if(_visionRecorder.provider(_playingSource.url)==provider)used.add(_playingSource.url);
+    for(final j in _visionRecorder.jobs.values){
+      final url=j['url'];
+      if(url is String&&_visionRecorder.provider(url)==provider&&(['recording','stopping'].contains(j['state'])||(j['state']=='scheduled'&&(j['start'] as num? ??0)<=DateTime.now().millisecondsSinceEpoch+15000)))used.add(url);
+    }
+    return used.length<=_visionRecorder.channelLimit(source)&&(_visionRecorder.provider(_playingSource.url)!=provider||used.length<=_visionRecorder.channelLimit(_playingSource));
+  }
+  Future<void> _closeInternalPip() async{
+    _pipGeneration++;_pipDeadline?.cancel();
+    final restore=_pipAudio;
+    _pipChannel=null;_pipSource=null;_pipAudio=false;_pipBusy=false;
+    try{await _pipNative.invokeMethod<void>('close');}catch(_){}
+    if(restore){try{await _player?.setVolume(100);}catch(_){}}
+    if(mounted)setState((){});
+  }
+  Future<void> _pickInternalPip() async{
+    if(_pipBusy||!mounted||!_ready||_player==null||_tsBuffer!=null)return;
+    final rows=<int>[for(final i in _visibleIndices)if(i!=_channelIndex)i];
+    if(rows.isEmpty)return;
+    final chosen=await _consultationDialog<int>(builder:(_)=>_VisionReminderMenu(title:'Seleccionar canal PiP',rows:[for(final i in rows)(i,_name(widget.channels[i]),widget.channels[i].sourceName+' / '+widget.channels[i].group,Icons.tv)]));
+    if(chosen==null||!mounted||_closing!=null)return;
+    await _visionRecorder.refreshConnections();
+    if(!mounted)return;
+    final c=widget.channels[chosen];
+    final preferred=_preferredTuneSource(c);
+    final sources=[preferred,..._availableSources(c).where((s)=>s.favoriteId!=preferred.favoriteId)];
+    final source=sources.where(_pipAllowed).firstOrNull;
+    if(source==null){await _consultationDialog<int>(builder:(_)=>const _VisionReminderMenu(title:'Conexiones insuficientes para PiP',subtitle:'El canal principal y las grabaciones tienen prioridad.',rows:[(0,'OK','',Icons.check)]));return;}
+    await _openInternalPip(c,source);
+  }
+  Future<void> _openInternalPip(_Channel c,_Channel source) async{
+    await _closeInternalPip();
+    if(!mounted||_closing!=null||_backgrounded)return;
+    final generation=++_pipGeneration;
+    _pipNative.setMethodCallHandler((call)async{
+      if(!mounted||call.arguments!=_pipGeneration)return;
+      if(call.method=='ready'){_pipDeadline?.cancel();setState(()=>_pipBusy=false);}
+      if(call.method=='failed'){await _closeInternalPip();if(mounted)_tsNotify('No se pudo reproducir el canal PiP');}
     });
-    setState((){_pipEntering=true;_showName=false;_showChannels=false;});
+    final dash=Uri.parse(source.url).path.toLowerCase().endsWith('.mpd')||['dash','mpd'].contains(source.manifestType);
+    String? license,licenseUrl;
     try{
-      await WidgetsBinding.instance.endOfFrame;
-      if(!mounted)return;
-      final result=await _iptvPip.invokeMapMethod<String,dynamic>('iptvEnter',{'width':16,'height':9});
-      if(!mounted)return;
-      if(result?['success']==true){setState((){_pipActive=true;_pipEntering=false;});return;}
-      setState(()=>_pipEntering=false);
-      await _consultationDialog<int>(builder:(_)=>const _VisionReminderMenu(title:'PiP no disponible',subtitle:'El sistema no permite abrir la ventana flotante.',rows:[(0,'OK','',Icons.check)]));
-    }catch(_){if(mounted)setState(()=>_pipEntering=false);}
+      if(['clearkey','org.w3.clearkey'].contains(source.drmType)){(license,licenseUrl)=_visionClearKeyLicense(source.drmLicense);}
+      final url=_visionSplitEligible(source,true,false)?await _visionSplitUrl(source.url):source.url;
+      if(!mounted||generation!=_pipGeneration)return;
+      setState((){_pipChannel=c;_pipSource=source;_pipBusy=true;_showName=false;});
+      _pipDeadline=Timer(const Duration(seconds:15),(){if(generation==_pipGeneration&&_pipBusy){unawaited(_closeInternalPip());if(mounted)_tsNotify('No se pudo abrir PiP');}});
+      await _pipNative.invokeMethod<bool>('open',{'url':url,'dash':dash,'license':license,'licenseUrl':licenseUrl,'generation':generation});
+    }catch(_){if(generation==_pipGeneration){await _closeInternalPip();if(mounted)_tsNotify('No se pudo abrir PiP');}}
+  }
+  Future<void> _pipMenu() async{
+    if(_pipChannel==null){await _pickInternalPip();return;}
+    final action=await _consultationDialog<int>(builder:(_)=>_VisionReminderMenu(title:'Picture in Picture',subtitle:_name(_pipChannel!),rows:[(1,'Cambiar canal PiP','',Icons.tv),(2,_pipAudio?'Audio del canal principal':'Audio del canal PiP','',Icons.volume_up),(3,'Intercambiar canales','',Icons.swap_horiz),(4,'Cerrar PiP','',Icons.close)]));
+    if(!mounted)return;
+    if(action==1)await _pickInternalPip();
+    if(action==2&&_pipChannel!=null){try{await _player?.setVolume(_pipAudio?100:0);await _pipNative.invokeMethod<void>('audio',{'enabled':!_pipAudio});setState(()=>_pipAudio=!_pipAudio);}catch(_){}}
+    if(action==3&&_pipChannel!=null){
+      final old=_channel,oldSource=_playingSource,secondary=_pipSource;
+      final index=_channelIndices[_pipChannel!.favoriteId];
+      await _closeInternalPip();
+      if(index!=null&&secondary!=null){await _switchChannel(index,manualSource:secondary);if(mounted&&_channelIndex==index&&_pipAllowed(oldSource))await _openInternalPip(old,oldSource);}
+    }
+    if(action==4)await _closeInternalPip();
   }
   Future<void> _options() async {
-    final pipSupported=Platform.isAndroid&&await _iptvPip.invokeMethod<bool>('iptvSupported').catchError((Object _)=>false)==true;
-    if(!mounted)return;
     final selected=_channel;
     final now=DateTime.now();
     final programme=(_guide[widget.epgId(selected)]??const <_Programme>[]).where((p)=>!now.isBefore(p.start)&&now.isBefore(p.stop)).firstOrNull;
@@ -6170,7 +6219,7 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
       ('favorite',Icons.star_border,true,null),
       if(_availableSources(selected).length>1)('source',Icons.layers_outlined,true,null),
       if(_availableSources(selected).length>1&&_availableSources(selected).first.favoriteId!=_playingSource.favoriteId)('primary',Icons.vertical_align_top,true,null),
-      ('pip',Icons.picture_in_picture_alt,pipSupported&&_ready&&!_failed&&_tsBuffer==null,null),
+      ('pip',Icons.picture_in_picture_alt,Platform.isAndroid&&_ready&&!_failed&&_tsBuffer==null,null),
       if(programme!=null&&(recording||_visionRecorder.supported(_playingSource)))('record',recording?Icons.stop_circle_outlined:Icons.fiber_manual_record,true,Colors.redAccent),
       if(!hasEpg)('epg',Icons.calendar_today,true,null),
     ];
@@ -6184,6 +6233,7 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
       if(items[n].$1=='favorite'){update(()=>favorite=!favorite);return;}
       Navigator.pop(ctx,items[n].$1);
     }
+    if(_pipChannel!=null)await _pipNative.invokeMethod<void>('visible',{'value':false}).catchError((Object _){});
     final action=await _consultationDialog<String>(barrierColor:Colors.transparent,builder:(ctx)=>StatefulBuilder(builder:(ctx,update)=>Material(
       type:MaterialType.transparency,
       child:SafeArea(child:Align(alignment:Alignment.bottomCenter,child:Padding(padding:const EdgeInsets.only(bottom:32),child:Focus(
@@ -6235,7 +6285,8 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
     if(action=='epg')await _assignEpg(selected);
     if(action=='source')await _choosePlaybackSource(selected);
     if(action=='primary')await _promotePlayingSource();
-    if(action=='pip')await _enterIptvPip();
+    if(action=='pip')await _pipMenu();
+    if(_pipChannel!=null)await _pipNative.invokeMethod<void>('visible',{'value':true}).catchError((Object _){});
     if(action=='record'&&programme!=null)await _programmeRecordAction(selected,programme);
     if(mounted)_playerFocus.requestFocus();
   }
@@ -6405,6 +6456,7 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
     await _selectPlaybackSource(candidates.first);
   }
   Future<void> _selectPlaybackSource(_Channel source,{bool manual=false}) async {
+    if(_pipChannel!=null)await _closeInternalPip();
     if(!mounted||_exiting||_closing!=null||_switching||_sourceOpening)return;
     if(manual){if(!await _allowLiveConnection(source)||!mounted)return;}else if(_visionRecorder.connectionBlockers(source).isNotEmpty)return;
     if(_tsBuffer!=null){if(!await _tsConfirmEnd())return;try{await _player?.stop();}catch(_){}await _tsClear();if(!mounted||_closing!=null)return;}
@@ -6494,6 +6546,7 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
     }
   }
   Future<void> _testAssociation(_Channel source){
+    if(_pipChannel!=null)unawaited(_closeInternalPip());
     _associationQueue=_associationQueue.then((_)async{
       if(!mounted||_exiting||_closing!=null)return;
       if(!_associationTesting){
@@ -6842,6 +6895,7 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
     return mounted&&_tsBuffer==null;
   }
   Future<void> _tsStart() async {
+    if(_pipChannel!=null)await _closeInternalPip();
     if(_sharedRecording!=null||_sharedWaiting||_sharedTransition)return;
     if(_tsBusy||_tsBuffer!=null||_switching||_sourceOpening||_closing!=null||!_ready||_player==null)return;
     _tsBusy=true;
@@ -7119,6 +7173,7 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
     if(!mounted||_closing!=null||_switching)return;
     final selectedSource=manualSource??_activeRecordingSource(widget.channels[next])??_preferredTuneSource(widget.channels[next]);
     final target=selectedSource;
+    if(_pipChannel!=null)await _closeInternalPip();
     if(!await _allowLiveConnection(target)||!mounted||_closing!=null||_switching)return;
     _liveReleasedForRecording=false;
     if(_tsBuffer!=null){if(!await _tsConfirmEnd())return;if(!mounted||_closing!=null)return;try{await player?.stop();}catch(_){}await _tsClear();if(!mounted||_closing!=null)return;}
@@ -7255,6 +7310,7 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
     return _closing??=_release();
   }
   Future<void> _release() async {
+    await _closeInternalPip();
     _sharedRecordingTimer?.cancel();await _clearSharedRecording();
     await _tsClear();
     _sourceGeneration++;_sourceDeadline?.cancel();_sourceRetry?.cancel();_sourceNoticeTimer?.cancel();await _sourceBuffering?.cancel();
@@ -7271,6 +7327,7 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
   }
 
   Future<void> _releaseLiveForBackground() async {
+    await _closeInternalPip();
     _sourceGeneration++;_afrGeneration++;
     _sourceDeadline?.cancel();_sourceRetry?.cancel();_statsRetry?.cancel();
     _sourceFailurePending=false;
@@ -7323,11 +7380,6 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if(state==AppLifecycleState.paused&&(_pipEntering||_pipActive))return;
-    if(state==AppLifecycleState.resumed&&(_pipEntering||_pipActive)){
-      unawaited(_iptvPip.invokeMethod<bool>('iptvActive').then((active){if(mounted&&active!=true){setState((){_pipActive=false;_pipEntering=false;});_scheduleResize();}}).catchError((Object _){}));
-      return;
-    }
     if (state == AppLifecycleState.paused && (_afrSwitching || _externalPicker)) return;
     if(_tsBuffer!=null&&state==AppLifecycleState.paused){_tsLifecyclePaused=true;return;}
     if(_tsLifecyclePaused&&state==AppLifecycleState.resumed){_tsLifecyclePaused=false;if(mounted&&_tsBuffer!=null)unawaited(_tsResumePrompt());return;}
@@ -7349,7 +7401,7 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
 
   @override
   void dispose() {
-    _iptvPipEvents.setMethodCallHandler(null);
+    _pipNative.setMethodCallHandler(null);_pipDeadline?.cancel();
     _syncRemoteNativeLive(clear:true);
     unawaited(_remoteStop());
     if (!widget.settingsOnly) {
@@ -7435,6 +7487,7 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
     _scrollVertical(_verticalProgrammesScroll,_verticalProgrammeIndex,_verticalProgrammeExtent);
   }
   void _openVerticalGuide() {
+    if(_pipChannel!=null)unawaited(_closeInternalPip());
     if (_verticalGuide || _preview || _zooming) return;
     _timer?.cancel();
     _pendingChannelWrap = null; _fastScroll = false;
@@ -8148,9 +8201,9 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
           top: _verticalGuide ? verticalVideo.top + verticalVideo.height/2-14 : _preview ? 70 : 0, right: _smallVideo ? null : 0,
           left: _verticalGuide ? verticalVideo.left + verticalVideo.width/2-14 : _preview ? 140 : 0, bottom: _smallVideo ? null : 0,
           child: Center(child: CircularProgressIndicator())),
-        if(!_pipActive&&!_pipEntering&&!_smallVideo&&!_settingsOpen&&_visionRecorder.recordingCount>0)Positioned(top:20,right:24,child:Material(color:_iptvColors.background.withAlpha(0xCC),borderRadius:BorderRadius.circular(6),child:Padding(padding:EdgeInsets.symmetric(horizontal:10,vertical:6),child:Text('● REC',style:TextStyle(color:Colors.redAccent,fontWeight:FontWeight.bold))))),
-        if(!_pipActive&&!_pipEntering&&_recNotices.isNotEmpty&&_canShowRecNotice)Positioned(top:54,right:24,child:_recordingNotice()),
-        if(!_pipActive&&!_pipEntering&&_sourceNotice.isNotEmpty&&!_settingsOpen)Positioned(top:24,right:24,child:Material(color:_iptvColors.background.withAlpha(0xDD),borderRadius:BorderRadius.circular(8),child:Padding(padding:const EdgeInsets.all(12),child:Text(_sourceNotice,style:TextStyle(color:_iptvColors.text))))),
+        if(!_smallVideo&&!_settingsOpen&&_visionRecorder.recordingCount>0)Positioned(top:20,right:24,child:Material(color:_iptvColors.background.withAlpha(0xCC),borderRadius:BorderRadius.circular(6),child:Padding(padding:EdgeInsets.symmetric(horizontal:10,vertical:6),child:Text('● REC',style:TextStyle(color:Colors.redAccent,fontWeight:FontWeight.bold))))),
+        if(_recNotices.isNotEmpty&&_canShowRecNotice)Positioned(top:54,right:24,child:_recordingNotice()),
+        if(_sourceNotice.isNotEmpty&&!_settingsOpen)Positioned(top:24,right:24,child:Material(color:_iptvColors.background.withAlpha(0xDD),borderRadius:BorderRadius.circular(8),child:Padding(padding:const EdgeInsets.all(12),child:Text(_sourceNotice,style:TextStyle(color:_iptvColors.text))))),
         if (_failed && (_showGuidePreview || !_smallVideo)) Positioned(top: _verticalGuide ? verticalVideo.top + 12 : _preview ? 70 : 0, right: _verticalGuide ? 20 : _preview ? null : 0,
           left: _verticalGuide ? verticalVideo.left : _preview ? 20 : 0, bottom: _smallVideo ? null : 0,
           child: Center(child: Text('No se pudo reproducir el canal.'))),
@@ -8158,7 +8211,7 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
 
         if(_tsBuffer!=null&&_tsProgress&&!_tsPanel&&!_preview&&!_verticalGuide)Positioned(left:24,right:24,bottom:24,child:_tsSeekProgress()),
         if(_tsBuffer==null&&_tsMessage.isNotEmpty&&!_preview&&!_verticalGuide)Positioned(left:24,right:24,bottom:24,child:Center(child:Text(_tsMessage,style:TextStyle(color:Colors.amber)))),
-        if (!_pipActive&&!_pipEntering&&_tsBuffer==null && !_preview && !_verticalGuide && _showName && !_showChannels) Positioned(left: 24, right: 24, bottom: 24, child: _infoBanner()),
+        if (_tsBuffer==null && !_preview && !_verticalGuide && _showName && !_showChannels) Positioned(left: 24, right: 24, bottom: 24, child: _infoBanner()),
         if ((_preview || _verticalGuide) && _technicalVisible && _showName) Positioned(left: 20, bottom: 20, right: 20, child: ColoredBox(color: Colors.black87, child: Padding(padding: const EdgeInsets.all(12), child: Text(_technical, style: TextStyle(color: _iptvColors.text))))),
         if (_showChannels) Align(alignment: Alignment.centerLeft, child: SizedBox(
           width: 340,
