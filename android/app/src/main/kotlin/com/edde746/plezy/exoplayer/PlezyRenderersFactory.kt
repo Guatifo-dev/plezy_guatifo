@@ -46,6 +46,7 @@ class PlezyRenderersFactory(context: Context) : DefaultRenderersFactory(context)
 
   /** Audio delay in microseconds. Shared with PositionFixAudioSink for live updates. */
   val audioDelayUs = AtomicLong(0L)
+  internal val visionAudioProbe = VisionAudioProbe()
 
   /**
    * Stereo-downmix processor; inactive while every registered matrix is identity.
@@ -201,7 +202,8 @@ class PlezyRenderersFactory(context: Context) : DefaultRenderersFactory(context)
       audioDelayUs,
       shouldBlockDirectAudioOutput,
       onAudioCapabilitiesChanged,
-      audioDiagnosticsLogger
+      audioDiagnosticsLogger,
+      visionAudioProbe
     )
 
     return IecCarrierSink(
@@ -319,7 +321,8 @@ private class PositionFixAudioSink(
   private val audioDelayUs: AtomicLong,
   private val shouldBlockDirectAudioOutput: ((Format) -> Boolean)?,
   private val onAudioCapabilitiesChanged: (() -> Unit)?,
-  private val log: ((String, String, String) -> Unit)?
+  private val log: ((String, String, String) -> Unit)?,
+  private val visionAudioProbe: VisionAudioProbe
 ) : ForwardingAudioSink(sink) {
 
   private var startMediaTimeUs = Long.MIN_VALUE
@@ -359,11 +362,17 @@ private class PositionFixAudioSink(
     return true
   }
 
+  override fun configure(audioSinkConfig: AudioSink.AudioSinkConfig) {
+    visionAudioProbe.configure(audioSinkConfig.format)
+    super.configure(audioSinkConfig)
+  }
+
   override fun handleBuffer(
     buffer: ByteBuffer,
     presentationTimeUs: Long,
     encodedAccessUnitCount: Int
   ): Boolean {
+    visionAudioProbe.inspect(buffer)
     if (!loggedFirstBuffer && buffer.hasRemaining()) {
       loggedFirstBuffer = true
       log?.invoke(
@@ -453,6 +462,7 @@ private class PositionFixAudioSink(
   }
 
   override fun flush() {
+    visionAudioProbe.clear()
     startMediaTimeUs = Long.MIN_VALUE
     refMediaTimeUs = Long.MIN_VALUE
     refRawPositionUs = 0
@@ -462,6 +472,7 @@ private class PositionFixAudioSink(
   }
 
   override fun reset() {
+    visionAudioProbe.clear()
     startMediaTimeUs = Long.MIN_VALUE
     refMediaTimeUs = Long.MIN_VALUE
     refRawPositionUs = 0
@@ -883,4 +894,41 @@ internal class RawPositionAudioOutput(
   override fun attachAuxEffect(effectId: Int) = delegate.attachAuxEffect(effectId)
   override fun setAuxEffectSendLevel(level: Float) = delegate.setAuxEffectSendLevel(level)
   override fun setPreferredDevice(preferredDevice: AudioDeviceInfo?) = delegate.setPreferredDevice(preferredDevice)
+}
+
+
+// Passive PCM probe: no audio routing changes, no buffer position changes.
+// Encoded passthrough and unsupported PCM formats deliberately report unknown.
+internal class VisionAudioProbe {
+  @Volatile private var pcm16 = false
+  @Volatile private var enabledUntil = 0L
+  @Volatile private var lastSample = 0L
+  @Volatile private var lastSound = 0L
+  @Volatile private var firstSample = 0L
+  fun configure(format: Format) {
+    pcm16 = format.sampleMimeType == MimeTypes.AUDIO_RAW &&
+      format.pcmEncoding == androidx.media3.common.C.ENCODING_PCM_16BIT
+    clear()
+  }
+  fun clear() { lastSample = 0L; lastSound = 0L; firstSample = 0L }
+  fun inspect(buffer: ByteBuffer) {
+    val now = android.os.SystemClock.elapsedRealtime()
+    if (!pcm16 || now > enabledUntil || buffer.remaining() < 2) return
+    // Read every PCM sample in the delivered buffer, but never mutate it.
+    val data = buffer.duplicate().order(java.nio.ByteOrder.LITTLE_ENDIAN)
+    var peak = 0
+    while (data.remaining() >= 2) {
+      peak = maxOf(peak, kotlin.math.abs(data.short.toInt()))
+      if (peak >= 64) break
+    }
+    if (firstSample == 0L) firstSample = now
+    if (peak >= 64) lastSound = now
+    lastSample = now
+  }
+  fun silent(): Boolean? {
+    val now = android.os.SystemClock.elapsedRealtime()
+    enabledUntil = now + 3000L
+    if (!pcm16 || firstSample == 0L || now - firstSample < 1000L || now - lastSample > 1500L) return null
+    return lastSound == 0L || now - lastSound > 1500L
+  }
 }

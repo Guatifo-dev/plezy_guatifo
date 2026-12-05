@@ -3830,6 +3830,48 @@ class ExoPlayerCore(private val activity: Activity) :
     exoPlayer?.pause()
   }
 
+  // Tiny decoded-surface sample, independent of Flutter overlays and PiP.
+  fun sampleVisionSignal(done: (Map<String, Boolean?>?) -> Unit) {
+    val player = exoPlayer
+    val view = surfaceView
+    if (Build.VERSION.SDK_INT < 24 || disposing || player == null || !player.isPlaying ||
+        view == null || !view.holder.surface.isValid || view.width <= 0 || view.height <= 0 ||
+        !player.currentTracks.isTypeSelected(C.TRACK_TYPE_VIDEO)) { done(null); return }
+    val silent = if (!player.currentTracks.isTypeSelected(C.TRACK_TYPE_AUDIO)) true
+      else if (lastAudioTrackConfig?.encoding == C.ENCODING_PCM_16BIT) renderersFactory?.visionAudioProbe?.silent()
+      else null
+    val bitmap = try { android.graphics.Bitmap.createBitmap(48, 27, android.graphics.Bitmap.Config.ARGB_8888) }
+      catch (e: Exception) { done(null); return }
+    val finished = java.util.concurrent.atomic.AtomicBoolean(false)
+    val timeout = Runnable { if (finished.compareAndSet(false, true)) done(null) }
+    handler.postDelayed(timeout, 700L)
+    try {
+      android.view.PixelCopy.request(view, bitmap, { status ->
+        handler.removeCallbacks(timeout)
+        if (finished.compareAndSet(false, true)) {
+          val result = try {
+            if (status != android.view.PixelCopy.SUCCESS || disposing || exoPlayer !== player) null
+            else {
+              val pixels = IntArray(48 * 27)
+              bitmap.getPixels(pixels, 0, 48, 0, 0, 48, 27)
+              val black = pixels.all { pixel ->
+                android.graphics.Color.red(pixel) <= 12 &&
+                  android.graphics.Color.green(pixel) <= 12 && android.graphics.Color.blue(pixel) <= 12
+              }
+              mapOf("black" to black, "silent" to silent)
+            }
+          } catch (e: Exception) { null }
+          bitmap.recycle()
+          done(result)
+        } else bitmap.recycle()
+      }, handler)
+    } catch (e: Exception) {
+      handler.removeCallbacks(timeout)
+      bitmap.recycle()
+      if (finished.compareAndSet(false, true)) done(null)
+    }
+  }
+
   // A bounded snapshot of the actual decoded surface, before stop releases it.
   fun captureTimeshiftFrame(done: (ByteArray?) -> Unit) {
     val view = surfaceView

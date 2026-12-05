@@ -3869,7 +3869,7 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
     });
     if(!_tuned){await _confirmGuide();}
     else if(index!=_channelIndex||_failed){await _switchChannel(index);}
-    else{_rememberTuneContext();if(_ready&&!_failed)unawaited(_saveTuneContext());}
+    else{_rememberTuneContext();if(_ready&&!_failed&&(!_signalEnabled||_signalValidated))unawaited(_saveTuneContext());}
     if(mounted&&_preview)_previewMode(false);
   }
   Future<void> _activateMenu() async {
@@ -6415,6 +6415,8 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
     else if(_sourceOpening&&!_ready){_armSourceDeadline();}
     await _saveCustom();
   }
+  bool get _blackDetect=>widget.custom['failoverBlackDetect']!=false;
+  int get _blackSeconds {final v=widget.custom['failoverBlackSeconds'];return v is int&&[5,10,15,20,30].contains(v)?v:10;}
   int get _failoverSeconds {final value=widget.custom['failoverSeconds'];return value is int&&[3,5,10,15].contains(value)?value:10;}
   bool get _failoverNotice=>widget.custom['failoverNotice']!=false;
   bool get _preferLastSource=>widget.custom['preferLastSource']==true;
@@ -6585,6 +6587,51 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
       await _start();
     } finally {_switching=false;}
   }
+  Timer? _signalTimer;
+  bool _signalBusy=false;
+  int _signalGeneration=-1;
+  String? _signalSource;
+  DateTime? _blackSince;
+  bool _signalValidated=false;
+  bool get _signalEnabled=>Platform.isAndroid&&widget.useExoPlayer&&_failoverEnabled&&_blackDetect&&_associatedIds(_channel.favoriteId).length>1&&(_playingSource.drmType??'').isEmpty&&(_playingSource.drmLicense??'').isEmpty;
+  bool get _signalEligible=>mounted&&!_backgrounded&&!_exiting&&_closing==null&&_tuned&&_ready&&!_failed&&!_switching&&!_sourceOpening&&!_sourceFailurePending&&!_associationTesting&&!_recordingPlayback&&!_sharedTransition&&!_sharedWaiting&&_sharedRecording==null&&!_liveReleasedForRecording&&_tsBuffer==null&&!_settingsOpen&&!_pipAudio&&_player!=null&&(!_smallVideo||_showGuidePreview);
+  void _watchWorkingSource(){
+    if(!_signalEnabled){_rememberWorkingSource();return;}
+    _signalGeneration=_sourceGeneration;_signalSource=_playingSource.favoriteId;
+    _blackSince=null;_signalValidated=false;
+  }
+  Future<void> _probeSignal() async{
+    if(_signalBusy||!mounted||widget.settingsOnly)return;
+    if(!_signalEligible||!_signalEnabled){_blackSince=null;return;}
+    final generation=_sourceGeneration,source=_playingSource.favoriteId,player=_player;
+    if(_signalGeneration!=generation||_signalSource!=source){
+      _signalGeneration=generation;_signalSource=source;_blackSince=null;_signalValidated=false;
+    }
+    _signalBusy=true;
+    try{
+      final sample=await const MethodChannel('com.plezy/exo_player').invokeMapMethod<String,dynamic>('sampleVisionSignal').timeout(const Duration(seconds:2));
+      if(!mounted||generation!=_sourceGeneration||source!=_playingSource.favoriteId||!identical(player,_player)||!_signalEligible||!_signalEnabled)return;
+      if(sample==null||sample['black'] is! bool){_blackSince=null;return;}
+      if(sample['black']==false||sample['silent']==false){
+        _blackSince=null;
+        if(!_signalValidated){_signalValidated=true;_rememberWorkingSource();}
+        return;
+      }
+      if(sample['silent']!=true){_blackSince=null;return;}
+      final now=DateTime.now();
+      _blackSince??=now;
+      if(now.difference(_blackSince!).inMilliseconds>=_blackSeconds*1000){
+        _blackSince=null;
+        final raw=widget.custom['lastWorkingSources'];
+        if(raw is Map){final values=Map<String,dynamic>.from(raw);values.removeWhere((k,v)=>v==source&&_associatedIds(_channel.favoriteId).contains(k));widget.custom['lastWorkingSources']=values;await _saveCustom();}
+        final prefs=await SharedPreferences.getInstance();
+        final saved=_readIptvMap(prefs.getString('vision_iptv_tune_context'));
+        final previous=saved['source'] is Map?_Channel.fromResumeJson(jsonEncode(saved['source'])):null;
+        if(saved['id']==_channel.favoriteId&&previous?.favoriteId==source){saved.remove('source');await prefs.setString('vision_iptv_tune_context',jsonEncode(saved));}
+        if(mounted&&generation==_sourceGeneration&&source==_playingSource.favoriteId&&_signalEligible){debugPrint('[VisionIPTV] persistent black and silence; failover');_sourceFailure();}
+      }
+    }catch(_){_blackSince=null;}finally{_signalBusy=false;}
+  }
   void _rememberWorkingSource(){
     _attemptedSources.clear();_sourceCycleAfterSuccess=true;
     unawaited(_saveTuneContext());
@@ -6750,11 +6797,12 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
     final catalog={for(final c in widget.channels)c.favoriteId:c};
     String query=_name(channel).trim().split(RegExp(r'\s+')).take(3).join(' ');
     bool enabled=_failoverEnabled, notice=_failoverNotice, prefer=_preferLastSource;
-    int seconds=_failoverSeconds;
+    int seconds=_failoverSeconds,blackSeconds=_blackSeconds;
+    bool blackDetect=_blackDetect;
     bool? saved;
     try{saved=await _consultationDialog<bool>(builder:(ctx)=>_SourceAssociationDialog(
       channelName:_name(channel), channelLogo:_logo(channel), channelId:channel.favoriteId,
-      ids:ids, initialQuery:query, enabled:enabled, notice:notice, prefer:prefer, seconds:seconds,
+      ids:ids, initialQuery:query, enabled:enabled, notice:notice, prefer:prefer, seconds:seconds,blackDetect:blackDetect,blackSeconds:blackSeconds,
       editQuery:(q)=>_askListField('Buscar',q,isUrl:false),
       search:(q){
         final terms=_normalizeIptvSearch(q).trim().split(RegExp(r'\s+')).where((t)=>t.isNotEmpty).toList();
@@ -6764,7 +6812,7 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
       origin:(id)=>catalog[id]==null?'':'(${catalog[id]!.sourceName}/${catalog[id]!.group})',
       members:_associatedIds,
       preview:_associationPreview,onTest:(id){final c=catalog[id];if(c!=null)unawaited(_testAssociation(c));},blockRelease:(key)=>_blockedGuideOk=key,
-      onSave:(auto,wait,last,show){enabled=auto;seconds=wait;prefer=last;notice=show;},
+      onSave:(auto,wait,last,show,black,blackWait){enabled=auto;seconds=wait;prefer=last;notice=show;blackDetect=black;blackSeconds=blackWait;},
     ));}finally{await _finishAssociationPreview();}
     if(saved!=true||!mounted)return;
     final affected=ids.toSet()..addAll(originalIds);
@@ -6777,7 +6825,7 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
     final anchors=Map<String,dynamic>.from(widget.custom['sourceIdentityAnchors'] as Map? ?? {});
     anchors.removeWhere((key,value)=>!groups.any((g)=>g.first==key));
     if(ids.length>1)anchors[ids.first]=ids.contains(originalAnchor)?originalAnchor:ids.first;
-    setState((){widget.custom['sourceIdentityAnchors']=anchors;widget.custom['sourceAssociations']=groups;widget.custom['failoverEnabled']=enabled;widget.custom['failoverSeconds']=seconds;widget.custom['preferLastSource']=prefer;widget.custom['failoverNotice']=notice;});
+    setState((){widget.custom['sourceIdentityAnchors']=anchors;widget.custom['sourceAssociations']=groups;widget.custom['failoverEnabled']=enabled;widget.custom['failoverSeconds']=seconds;widget.custom['preferLastSource']=prefer;widget.custom['failoverNotice']=notice;widget.custom['failoverBlackDetect']=blackDetect;widget.custom['failoverBlackSeconds']=blackSeconds;});
     await _saveCustom();
     await widget.onAssociationsChanged();
     visionDiscoverIptvChanged.value++;
@@ -6818,6 +6866,7 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
     _seenWriting.addAll(_visionRecorder.writing);
     _seenRecordingFailures.addAll(_visionRecorder.jobs.entries.where((e)=>e.value['state']=='failed'||e.value['state']=='interrupted').map((e)=>e.key));
     _visionRecorder.changes.addListener(_recordingChanged);
+    _signalTimer=Timer.periodic(const Duration(seconds:1),(_)=>unawaited(_probeSignal()));
     _sharedRecordingTimer=Timer.periodic(const Duration(seconds:1),(_){unawaited(_checkSharedRecording());unawaited(_checkScheduledLiveConflicts());_flushRecordingNotices();});
     unawaited(_visionRecorder.initialize());
     unawaited(_loadReminders());
@@ -6901,7 +6950,7 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
           _sourceDeadline?.cancel();_sourceRetry?.cancel();_sourceFailurePending=false;
           setState(() { _ready = true; _failed = false; });
           if(_tsBuffer!=null){if(_tsFrozenFrame!=null&&!_tsPaused)setState(()=>_tsFrozenFrame=null);_scheduleResize();return;}
-          if(firstFrame&&!_associationResume)_rememberWorkingSource();
+          if(firstFrame&&!_associationResume)_watchWorkingSource();
           if(firstFrame&&_associationResume){_associationResume=false;if(widget.afr)unawaited(_matchIptvRate(player,_afrGeneration));}
           else if (firstFrame) { _autoFirstReady ??= DateTime.now(); _lastInteraction = DateTime.now(); _beginCatalog(); unawaited(widget.onTuned(_channel)); if (widget.afr) unawaited(_matchIptvRate(player, _afrGeneration)); }
           _scheduleResize();
@@ -7530,6 +7579,7 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
 
   @override
   void dispose() {
+    _signalTimer?.cancel();
     _pipNative.setMethodCallHandler(null);_pipDeadline?.cancel();_pipOkHold?.cancel();
     _syncRemoteNativeLive(clear:true);
     unawaited(_remoteStop());
@@ -8836,15 +8886,15 @@ class _ExistingSourceGroupPickerState extends State<_ExistingSourceGroupPicker> 
 }
 
 class _SourceAssociationDialog extends StatefulWidget {
-  const _SourceAssociationDialog({required this.channelName,required this.channelLogo,required this.channelId,required this.ids,required this.initialQuery,required this.enabled,required this.notice,required this.prefer,required this.seconds,required this.search,required this.editQuery,required this.name,required this.origin,required this.members,required this.onSave,required this.preview,required this.onTest,required this.blockRelease});
+  const _SourceAssociationDialog({required this.channelName,required this.channelLogo,required this.channelId,required this.ids,required this.initialQuery,required this.enabled,required this.notice,required this.prefer,required this.seconds,required this.blackDetect,required this.blackSeconds,required this.search,required this.editQuery,required this.name,required this.origin,required this.members,required this.onSave,required this.preview,required this.onTest,required this.blockRelease});
   final String channelName,channelLogo,channelId,initialQuery;
   final List<String> ids;
-  final bool enabled,notice,prefer;
-  final int seconds;
+  final bool enabled,notice,prefer,blackDetect;
+  final int seconds,blackSeconds;
   final List<String> Function(String) search,members;
   final Future<String?> Function(String) editQuery;
   final String Function(String) name,origin;
-  final void Function(bool,int,bool,bool) onSave;
+  final void Function(bool,int,bool,bool,bool,int) onSave;
   final Widget Function(double) preview;
   final void Function(String) onTest;
   final void Function(PhysicalKeyboardKey) blockRelease;
@@ -8854,7 +8904,8 @@ class _SourceAssociationDialogState extends State<_SourceAssociationDialog> {
   late final _query=TextEditingController(text:widget.initialQuery);
   late List<String> _results=widget.search(widget.initialQuery);
   late bool _auto=widget.enabled,_notice=widget.notice,_prefer=widget.prefer;
-  late int _seconds=widget.seconds;
+  late int _seconds=widget.seconds,_blackSeconds=widget.blackSeconds;
+  late bool _blackDetect=widget.blackDetect;
   final _searchFocus=FocusNode(),_resultsFocus=FocusNode(),_sourcesFocus=FocusNode(),_settingsFocus=FocusNode();
   final _resultScroll=ScrollController(),_sourceScroll=ScrollController(),_settingsPanelScroll=ScrollController();
   int _result=0,_source=0,_setting=0;
@@ -8888,15 +8939,17 @@ class _SourceAssociationDialogState extends State<_SourceAssociationDialog> {
     _scroll(_sourceScroll,_source,54);
   }
   Future<void> _editSearch()async{if(_editing)return;setState(()=>_editing=true);final value=await widget.editQuery(_query.text);if(!mounted)return;setState((){_editing=false;if(value!=null){_query.text=value;_results=widget.search(value);_result=0;}});WidgetsBinding.instance.addPostFrameCallback((_){if(mounted)(_results.isEmpty?_searchFocus:_resultsFocus).requestFocus();});}
-  void _save(){widget.onSave(_auto,_seconds,_prefer,_notice);Navigator.pop(context,true);}
+  void _save(){widget.onSave(_auto,_seconds,_prefer,_notice,_blackDetect,_blackSeconds);Navigator.pop(context,true);}
   void _settingAction(int i){
-    if(i==4){_save();return;}
-    if(i==5){Navigator.pop(context,false);return;}
+    if(i==6){_save();return;}
+    if(i==7){Navigator.pop(context,false);return;}
     setState((){
       if(i==0)_auto=!_auto;
       if(i==1){const values=[3,5,10,15];_seconds=values[(values.indexOf(_seconds)+1)%values.length];}
       if(i==2)_prefer=!_prefer;
       if(i==3)_notice=!_notice;
+      if(i==4)_blackDetect=!_blackDetect;
+      if(i==5){const values=[5,10,15,20,30];_blackSeconds=values[(values.indexOf(_blackSeconds)+1)%values.length];}
     });
   }
   bool _isOk(LogicalKeyboardKey k)=>k==LogicalKeyboardKey.select||k==LogicalKeyboardKey.enter||k==LogicalKeyboardKey.numpadEnter||k==LogicalKeyboardKey.space;
@@ -8937,10 +8990,10 @@ class _SourceAssociationDialogState extends State<_SourceAssociationDialog> {
         else if(_results.isNotEmpty){setState(()=>_result=(_result+delta).clamp(0,_results.length-1).toInt());_scroll(_resultScroll,_result,54);}
       }
       if(zone==2){
-        if(!_reorder&&delta>0&&_source==_ids.length-1){setState(()=>_setting=4);_settingsFocus.requestFocus();WidgetsBinding.instance.addPostFrameCallback((_){if(mounted)_scroll(_settingsPanelScroll,_setting,38);});}
+        if(!_reorder&&delta>0&&_source==_ids.length-1){setState(()=>_setting=6);_settingsFocus.requestFocus();WidgetsBinding.instance.addPostFrameCallback((_){if(mounted)_scroll(_settingsPanelScroll,_setting,38);});}
         else{_moveSource(delta);}
       }
-      if(zone==3){setState(()=>_setting=(_setting+delta).clamp(0,5).toInt());_scroll(_settingsPanelScroll,_setting,38);}
+      if(zone==3){setState(()=>_setting=(_setting+delta).clamp(0,7).toInt());_scroll(_settingsPanelScroll,_setting,38);}
     }else if(e is KeyDownEvent&&_isOk(k)){
       if(zone==0){setState(()=>_editing=true);}
       if(zone==1)_selectResult(_result);
@@ -8967,8 +9020,8 @@ class _SourceAssociationDialogState extends State<_SourceAssociationDialog> {
   ])));
   @override Widget build(BuildContext context){
     final screen=MediaQuery.sizeOf(context);
-    final settings=['Conmutación automática','Tiempo de espera','Última fuente válida','Aviso de cambio','Guardar asociación','Cancelar'];
-    final values=[_auto?'Sí':'No','${_seconds}s',_prefer?'Sí':'No',_notice?'Sí':'No','',''];
+    final settings=['Conmutación automática','Tiempo de espera','Última fuente válida','Aviso de cambio','Detectar pantalla negra','Tiempo pantalla negra','Guardar asociación','Cancelar'];
+    final values=[_auto?'Sí':'No','${_seconds}s',_prefer?'Sí':'No',_notice?'Sí':'No',_blackDetect?'Sí':'No','${_blackSeconds}s','',''];
     return Dialog(backgroundColor:_iptvColors.panel,insetPadding:const EdgeInsets.all(14),shape:RoundedRectangleBorder(borderRadius:BorderRadius.circular(14)),
       child:SizedBox(width:screen.width-28,height:screen.height-28,child:Padding(padding:const EdgeInsets.all(12),child:Column(crossAxisAlignment:CrossAxisAlignment.stretch,children:[
         Row(children:[
@@ -9001,14 +9054,14 @@ class _SourceAssociationDialogState extends State<_SourceAssociationDialog> {
           ])),
           SizedBox(width:10),
           _panel('Vista previa y configuración',LayoutBuilder(builder:(context,box){
-            final rowHeight=((box.maxHeight-62)/6).clamp(24.0,38.0).toDouble();
-            final videoHeight=(box.maxHeight-6*rowHeight-22).clamp(0.0,box.maxWidth*9/16).toDouble();
+            final rowHeight=((box.maxHeight-62)/8).clamp(24.0,38.0).toDouble();
+            final videoHeight=(box.maxHeight-8*rowHeight-22).clamp(0.0,box.maxWidth*9/16).toDouble();
             return Column(crossAxisAlignment:CrossAxisAlignment.stretch,children:[
               widget.preview(videoHeight),SizedBox(height:4),
               Expanded(child:_zone(_settingsFocus,3,ListView(controller:_settingsPanelScroll,itemExtent:rowHeight,padding:EdgeInsets.zero,physics:const ClampingScrollPhysics(),children:[
-                for(int i=0;i<6;i++)_tile(height:rowHeight-6,focused:_settingsFocus.hasFocus&&_setting==i,action:(){_settingsFocus.requestFocus();setState(()=>_setting=i);_settingAction(i);},child:Row(children:[
-                  Expanded(child:Text(settings[i],maxLines:1,overflow:TextOverflow.ellipsis,style:TextStyle(fontWeight:i==4?FontWeight.bold:FontWeight.normal))),
-                  if(i<4)Text(values[i],style:TextStyle(fontWeight:FontWeight.bold)),if(i==4)Icon(Icons.check),if(i==5)Icon(Icons.close),
+                for(int i=0;i<8;i++)_tile(height:rowHeight-6,focused:_settingsFocus.hasFocus&&_setting==i,action:(){_settingsFocus.requestFocus();setState(()=>_setting=i);_settingAction(i);},child:Row(children:[
+                  Expanded(child:Text(settings[i],maxLines:1,overflow:TextOverflow.ellipsis,style:TextStyle(fontWeight:i==6?FontWeight.bold:FontWeight.normal))),
+                  if(i<6)Text(values[i],style:TextStyle(fontWeight:FontWeight.bold)),if(i==6)Icon(Icons.check),if(i==7)Icon(Icons.close),
                 ])),
               ]))),
             ]);
@@ -9612,8 +9665,9 @@ class _VisionRecordingListState extends State<_VisionRecordingList>{
             ])),
           ]),
           const SizedBox(height:10),
-          Expanded(child:SingleChildScrollView(child:EpgColorText(j['description']?.toString()??'',style:TextStyle(color:_iptvColors.text,fontSize:15,height:1.25)))),
+          Expanded(child:ClipRect(child:SingleChildScrollView(padding:const EdgeInsets.only(bottom:8),child:EpgColorText(j['description']?.toString()??'',style:TextStyle(color:_iptvColors.text,fontSize:15,height:1.25))))),
           if(actionIndex>=0)...[
+            const SizedBox(height:18),
             Row(mainAxisAlignment:MainAxisAlignment.center,children:[for(var i=0;i<actions.length;i++)GestureDetector(onTap:()=>activate(i),child:Container(margin:const EdgeInsets.symmetric(horizontal:6),width:54,height:54,decoration:BoxDecoration(color:i==actionIndex?_iptvColors.focus:Colors.transparent,borderRadius:BorderRadius.circular(8)),child:Icon(actions[i].$3,size:30,color:i==actionIndex?_iptvColors.focusedText:actions[i].$1==2?_iptvColors.text:Colors.redAccent)))]),
             const SizedBox(height:5),Text(actions[actionIndex].$2,textAlign:TextAlign.center,style:TextStyle(color:_iptvColors.secondary,fontSize:12)),
           ],

@@ -242,6 +242,11 @@ class ExoPlayerPlugin :
       "play" -> handlePlay(result)
       "pause" -> handlePause(result)
       "stop" -> handleStop(result)
+      "sampleVisionSignal" -> runOnMain {
+        val core = playerCore
+        if (usingMpvFallback || core == null) result.success(null)
+        else core.sampleVisionSignal { sample -> result.success(sample) }
+      }
       "captureTimeshiftFrame" -> runOnMain {
         val core = playerCore
         if (usingMpvFallback || core == null) result.success(null)
