@@ -282,7 +282,7 @@ object VisionSmbChannel {
           val refs=storageRefs(context,target,name)
           val hasMeta=name.endsWith(".ts")&&disk.fileExists(sidecar(dir,name))
           val meta=if(hasMeta)try{JSONObject(String(read(disk,sidecar(dir,name)),Charsets.UTF_8))}catch(_:Exception){null}else null
-          val active=refs.any{VisionRecordingStore.owned.contains(it.first)||it.second.optString("state") in listOf("recording","stopping")}
+          val active=refs.any{VisionRecordingStore.owned.contains(it.first)||it.second.optString("state") in listOf("scheduled","recording","stopping")}
           bytes+=item.endOfFile
           files.put(JSONObject().put("name",name).put("bytes",item.endOfFile).put("active",active)
             .put("orphan",refs.isEmpty()&&meta==null).put("title",refs.firstOrNull()?.second?.optString("title")?:meta?.optString("title",name)?:name))
@@ -297,7 +297,7 @@ object VisionSmbChannel {
     withRecordingShare(context,target){disk,dir->
       val path=recordingPath(dir,name)
       val refs=storageRefs(context,target,name)
-      require(refs.none{VisionRecordingStore.owned.contains(it.first)||it.second.optString("state") in listOf("recording","stopping")}){"Grabación en curso"}
+      require(refs.none{VisionRecordingStore.owned.contains(it.first)||it.second.optString("state") in listOf("scheduled","recording","stopping")}){"Grabación en curso"}
       // Exclusive handle also protects captures and playback on another device.
       val access=if(recover)EnumSet.of(AccessMask.GENERIC_READ,AccessMask.DELETE) else EnumSet.of(AccessMask.DELETE)
       val finalName=name.removeSuffix(".part")
@@ -319,7 +319,7 @@ object VisionSmbChannel {
         for((key,_) in refs)VisionRecordingStore.patch(context,key){it.put("smbFile",finalName);it.remove("smbPartial");it.put("bytes",size);it.put("state","stopped");it.put("writing",false)}
       }else{
         if(name.endsWith(".ts")&&disk.fileExists(sidecar(dir,name)))disk.rm(sidecar(dir,name))
-        for((key,_) in refs)VisionRecordingStore.patch(context,key){it.remove("smbFile");it.remove("smbPartial");it.put("bytes",0);it.put("reason","Archivo eliminado")}
+        VisionRecordingStore.forgetRemovedSmb(context,refs.map{it.first})
       }
     }
   }

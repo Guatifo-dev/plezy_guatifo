@@ -665,6 +665,7 @@ class _VisionRecorder {
   Future<void> _refreshAlarm() async{if(!Platform.isAndroid)return;final value=await _native.invokeMethod<bool>('exact')??false;if(value!=exactAlarm){exactAlarm=value;changes.value++;}}
   Future<Map<String,dynamic>> storage() async {await initialize();return Map<String,dynamic>.from(jsonDecode(await _native.invokeMethod<String>('storage')??'{}') as Map);}
   Future<String> diagnostics() async=>await _native.invokeMethod<String>('diagnostics')??'';
+  Future<void> purgeEmpty(bool remote) async {final raw=await _native.invokeMethod<String>('purgeEmpty',{'remote':remote});if(raw!=null)_applyNative(raw);}
   Future<void> manageFile(String name,{required bool recover}) async {final raw=await _native.invokeMethod<String>(recover?'recoverFile':'removeFile',{'name':name});if(raw!=null)_applyNative(raw);}
   Future<void> alarmSettings() async{if(!Platform.isAndroid)return;await _native.invokeMethod<void>('alarmSettings');await _refreshAlarm();}
   int before=0,after=0,maxTotal=2,maxProvider=1;
@@ -864,7 +865,7 @@ class _VisionRecorder {
     if(writing.contains(key))return 'rec';
     return jobs[key]?['state']=='scheduled'?'scheduled':'';
   }
-  Future<void> schedule(_Channel c,_Programme p,String name,{required String displayLogo,_Channel? captureSource}) async {
+  Future<void> schedule(_Channel c,_Programme p,String name,{required String displayLogo,_Channel? captureSource,List<_Channel> candidates=const []}) async {
     await initialize();
     final source=captureSource??c;
     if(!supported(source)||!p.stop.isAfter(DateTime.now()))return;
@@ -873,6 +874,7 @@ class _VisionRecorder {
     final start=p.start.subtract(Duration(minutes:before)).millisecondsSinceEpoch;
     final stop=p.stop.add(Duration(minutes:after)).millisecondsSinceEpoch;
     final job=<String,dynamic>{'programmeId':base,'year':p.year??_visionYearFromDescription(p.displayDescription),'poster':p.poster,'logo':displayLogo,'displayLogo':displayLogo,'coloredTitle':p.title,'subtitle':p.subtitle,'sourceLabel':'Fuente: ${source.sourceName} / ${source.group}','programmeStart':p.start.millisecondsSinceEpoch,'programmeStop':p.stop.millisecondsSinceEpoch,'description':p.displayDescription,'title':epgPlainText(p.title),'name':name,'url':source.url,'sourceId':source.source,'start':start,'stop':stop,'state':'scheduled','storage':useSmb?'smb':'local'};
+    if(start>DateTime.now().millisecondsSinceEpoch&&candidates.isNotEmpty)job['captureCandidates']=[for(final item in candidates) {'id':item.favoriteId,'url':item.url,'sourceId':item.source,'sourceLabel':'Fuente: ${item.sourceName} / ${item.group}'}];
     if(Platform.isAndroid){final raw=await _native.invokeMethod<String>('schedule',{'key':key,'job':jsonEncode(job)});if(raw!=null)_applyNative(raw);return;}
     jobs[key]=job;await _save();unawaited(_tick());
   }
@@ -3114,7 +3116,7 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
         final dir=await getApplicationSupportDirectory();
         final file=File('${dir.path}/vision_remote_channels.json');
         final temp=File('${file.path}.tmp');
-        await temp.writeAsString(jsonEncode([for(final c in visible){'id':_remoteChannelId(c),'name':_name(c),'group':c.group,'source':c.sourceName,'sourceId':c.source,'logo':_logo(c),'favorite':ranks.containsKey(c.favoriteId),'favoriteRank':ranks[c.favoriteId],'recordable':_visionRecorder.supported(c),'epgKey':widget.epgId(c),'recordUrl':c.url,'favoriteId':c.favoriteId,'playManifest':c.manifestType??'','playDrm':(c.drmType??'').isNotEmpty||(c.drmLicense??'').isNotEmpty,'playSources':remoteSources(c),'playPrimary':remoteSource(c),'failover':_failoverEnabled,'failoverSeconds':_failoverSeconds,'failoverNotice':_failoverNotice}]),flush:true);
+        await temp.writeAsString(jsonEncode([for(final c in visible){'id':_remoteChannelId(c),'name':_name(c),'group':c.group,'source':c.sourceName,'sourceId':c.source,'logo':_logo(c),'favorite':ranks.containsKey(c.favoriteId),'favoriteRank':ranks[c.favoriteId],'recordable':_visionRecorder.supported(c),'epgKey':widget.epgId(c),'recordUrl':c.url,'favoriteId':c.favoriteId,'playManifest':c.manifestType??'','playDrm':(c.drmType??'').isNotEmpty||(c.drmLicense??'').isNotEmpty,'recordCandidates':[for(final item in _recordingCandidates(c)) {'id':item.favoriteId,'url':item.url,'sourceId':item.source,'sourceLabel':'Fuente: ${item.sourceName} / ${item.group}'}],'playSources':remoteSources(c),'playPrimary':remoteSource(c),'failover':_failoverEnabled,'failoverSeconds':_failoverSeconds,'failoverNotice':_failoverNotice}]),flush:true);
         await temp.rename(file.path);
 
     return file.path;
@@ -3279,7 +3281,7 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
           if(_visionRecorder.conflicts(source,p).isNotEmpty){reply(409,{'error':'Conflicto con otras grabaciones'});return;}
           final immediate=!p.start.subtract(Duration(minutes:_visionRecorder.before)).isAfter(DateTime.now());
           if(immediate&&(_liveRecordingConflict(source.url)||(_tuned&&_player!=null&&_playingSource.url==source.url&&!_visionSplitEligible(source,widget.useExoPlayer,widget.forceHls)&&_visionRecorder.channelLimit(source)==1))){reply(409,{'error':'Conflicto con la TV en directo; programa desde el Fire TV'});return;}
-          await _visionRecorder.schedule(c,p,_name(c),displayLogo:_logo(c),captureSource:source);
+          await _visionRecorder.schedule(c,p,_name(c),displayLogo:_logo(c),captureSource:source,candidates:_recordingCandidates(c));
           if(_visionRecorder.activeId(c,p)==null){reply(409,{'error':'No se confirmó la grabación'});return;}
           reply(200,{'ok':true});return;
         }finally{_remoteWriteBusy=false;}
@@ -5752,14 +5754,15 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
         final data=remote?Map<String,dynamic>.from(jsonDecode(await smb.invokeMethod<String>('recordingStorage')??'{}') as Map):await _visionRecorder.storage();if(!mounted)return;
         final files=(data['files'] as List? ?? const []).map((e)=>Map<String,dynamic>.from(e as Map)).toList();
         final summary='Total: ${_recordingSize(data['total'])} · Libre: ${_recordingSize(data['free'])}\nGrabaciones: ${_recordingSize(data['recordings'])}${remote?'':' · Servicio: ${data['service']==true?'Activo':'Inactivo'}'}';
-        final removable=files.where((f)=>f['active']!=true&&(f['name'] as String).endsWith('.ts')).toList();
+        final removable=files.where((f)=>f['active']!=true).toList();
+        final hasHistory=_visionRecorder.jobs.values.any((j)=>!_visionRecorder.active(j)&&(j['storage']=='smb')==remote);
         final choice=await _consultationDialog<int>(builder:(_)=>_VisionReminderMenu(title:remote?'Almacenamiento SMB':'Almacenamiento local',subtitle:summary,submenuIds:{for(var i=0;i<files.length;i++)i},destructiveIds:const {-2},rows:[
-          if(removable.isNotEmpty)(-2,'Borrar todo','${removable.length} archivos finalizados',Icons.delete_outline),
+          if(removable.isNotEmpty||hasHistory)(-2,'Borrar todo','Archivos e historial de grabaciones',Icons.delete_outline),
           for(var i=0;i<files.length;i++)(i,files[i]['title'] as String,'${_recordingSize(files[i]['bytes'])} · ${files[i]['active']==true?'En curso':files[i]['orphan']==true?'Huérfano':(files[i]['name'] as String).endsWith('.part')?'Temporal':'Archivo de grabación'}',Icons.video_library),
           (-1,'Volver','',Icons.arrow_back)]));
         if(!mounted||choice==null||choice==-1)return;
         if(choice==-2){
-          final confirm=await _consultationDialog<int>(builder:(_)=>_VisionReminderMenu(title:'Confirmar eliminación de todas las grabaciones',subtitle:'${remote?'SMB':'Local'} · ${removable.length} archivos finalizados. No se eliminarán grabaciones activas, programadas ni temporales.',rows:const [(1,'OK','',Icons.check)]));
+          final confirm=await _consultationDialog<int>(builder:(_)=>_VisionReminderMenu(title:'Confirmar eliminación de todas las grabaciones',subtitle:'${remote?'SMB':'Local'} · ${removable.length} archivos e historial. Se conservan las grabaciones activas y programadas.',rows:const [(1,'OK','',Icons.check)]));
           if(confirm==1){
             int failures=0;
             for(final f in removable){
@@ -5770,7 +5773,7 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
                 if(remote){if(await smb.invokeMethod<bool>('recordingManageStorage',{'name':name,'recover':false})!=true)failures++;}else{await _visionRecorder.manageFile(name,recover:false);}
               }catch(_){failures++;}
             }
-            await _visionRecorder.refreshConnections();await _visionRecorder.refreshNetworkCatalog();visionDiscoverIptvChanged.value++;
+            await _visionRecorder.purgeEmpty(remote);await _visionRecorder.refreshConnections();await _visionRecorder.refreshNetworkCatalog();visionDiscoverIptvChanged.value++;
             if(failures>0&&mounted)await _consultationDialog<int>(builder:(_)=>_VisionReminderMenu(title:'Eliminación parcial',subtitle:'No se pudieron eliminar $failures archivos.',rows:const [(1,'OK','',Icons.check)]));
           }
           continue;
@@ -5928,8 +5931,13 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
   _Channel _recordingSource(_Channel c,_Programme p){
     final immediate=!p.start.subtract(Duration(minutes:_visionRecorder.before)).isAfter(DateTime.now());
     if(immediate&&_tuned&&_player!=null&&!_failed&&!_recordingPlayback&&!_liveReleasedForRecording&&_associatedIds(c.favoriteId).contains(_playingSource.favoriteId))return _playingSource;
-    return _availableSources(c).firstOrNull??c;
+    final sources=_recordingCandidates(c);
+    final raw=widget.custom['lastWorkingSources'];
+    final remembered=raw is Map?raw[c.favoriteId]:null;
+    final ordered=[...sources.where((s)=>s.favoriteId==remembered),...sources.where((s)=>s.favoriteId!=remembered)];
+    return ordered.where((s)=>_visionRecorder.conflicts(s,p).isEmpty).firstOrNull??ordered.firstOrNull??c;
   }
+  List<_Channel> _recordingCandidates(_Channel c)=>_availableSources(c).where(_visionRecorder.supported).toList();
   Future<void> _programmeRecordAction(_Channel c,_Programme p) async {
     await _visionRecorder.initialize();if(!mounted)return;
     try{await _visionRecorder.refreshProviderLimits();await _visionRecorder.refreshConnections();}catch(e){debugPrint('[VisionREC] limit refresh: ${e.runtimeType}');}
@@ -5959,7 +5967,7 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
           if(handoff){_sharedTransition=true;_sharedWaiting=true;_sourceDeadline?.cancel();_sourceRetry?.cancel();_sourceFailurePending=false;}
           try{
             if(handoff){final clock=Stopwatch()..start();await _player!.stop();debugPrint('[VisionChase] upstream player stopped in ${clock.elapsedMilliseconds}ms before capture');await Future<void>.delayed(const Duration(milliseconds:250));}
-            await _visionRecorder.schedule(c,p,_name(c),displayLogo:_logo(c),captureSource:source);
+            await _visionRecorder.schedule(c,p,_name(c),displayLogo:_logo(c),captureSource:source,candidates:_recordingCandidates(c));
           }finally{if(handoff)_sharedTransition=false;}
           if(handoff)unawaited(_checkSharedRecording());
         }catch(e){if(mounted)await _consultationDialog<int>(builder:(_)=>_VisionReminderMenu(title:'No se pudo programar la grabación',subtitle:'Comprueba los límites y los permisos del sistema.',rows:const [(0,'Volver','',Icons.arrow_back)]));}

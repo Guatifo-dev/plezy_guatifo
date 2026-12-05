@@ -91,6 +91,18 @@ internal object VisionRecordingStore {
         check(edit.commit())
         arm(c)
     }
+    fun preferredCandidates(c:Context,job:JSONObject):List<JSONObject>{
+        val array=job.optJSONArray("captureCandidates")?:return listOf(job)
+        val candidates=(0 until array.length()).mapNotNull{array.optJSONObject(it)}
+        if(candidates.isEmpty())return listOf(job)
+        val custom=try{JSONObject(c.getSharedPreferences("FlutterSharedPreferences",Context.MODE_PRIVATE).getString("flutter.vision_iptv_custom_multi_v1","{}")?:"{}")}catch(_:Exception){JSONObject()}
+        val last=custom.optJSONObject("lastWorkingSources")
+        val id=try{JSONArray(job.optString("programmeId")).getString(0)}catch(_:Exception){""}
+        val remembered=last?.optString(id).orEmpty()
+        return candidates.sortedBy{if(it.optString("id")==remembered)0 else 1}.map{source->
+            JSONObject(job.toString()).put("url",source.getString("url")).put("sourceId",source.optString("sourceId")).put("sourceLabel",source.optString("sourceLabel"))
+        }
+    }
     @Synchronized fun schedule(c: Context, key: String, job: JSONObject) {
         val all = read(c)
         require(!all.has(key))
@@ -184,10 +196,32 @@ internal object VisionRecordingStore {
         val all=reconcile(c);val f=safeFile(c,File(directory(c),name).path)?:throw IOException("Archivo no válido")
         require(f.name==name)
         val refs=entries(all).filter{(_,j)->j.optString("path")==f.path||j.optString("partial")==f.path}
-        require(refs.none{owned.contains(it.first)}){"Grabación en curso"}
+        require(refs.none{owned.contains(it.first)||it.second.optString("state") in listOf("scheduled","recording","stopping")}){"Grabación en curso"}
         if(f.exists())check(f.delete()){"No se pudo eliminar"}
-        for((_,j) in refs){j.remove("path");j.remove("partial");j.put("bytes",0);j.put("reason","Archivo eliminado")}
+        for((key,_) in refs)all.remove(key)
         write(c,all);event(c,"Recording file deleted")
+    }
+    @Synchronized fun forgetRemovedSmb(c:Context,keys:List<String>){
+        val all=read(c)
+        for(key in keys){
+            val j=all.optJSONObject(key)?:continue
+            if(!owned.contains(key)&&j.optString("storage")=="smb"&&j.optString("state") !in listOf("scheduled","recording","stopping"))all.remove(key)
+        }
+        write(c,all)
+    }
+    @Synchronized fun purgeEmpty(c:Context,remote:Boolean){
+        val all=reconcile(c)
+        val target=if(remote)VisionSmbChannel.recordingTarget(c) else emptyMap<String,String>()
+        for((key,j) in entries(all)){
+            if(owned.contains(key)||j.optString("state") in listOf("scheduled","recording","stopping")||(j.optString("storage")=="smb")!=remote)continue
+            if(remote){
+                val t=j.optJSONObject("smbTarget")?:continue
+                if(!listOf("host","share","dir").all{t.optString(it)==target[it]})continue
+                if(j.optString("smbFile").isNotEmpty()||j.optString("smbPartial").isNotEmpty())continue
+            }else if(listOf("path","partial").any{field->j.optString(field).isNotEmpty()&&safeFile(c,j.optString(field))?.exists()!=false})continue
+            all.remove(key)
+        }
+        write(c,all)
     }
     @Synchronized fun recoverFile(c:Context,name:String){
         val all=reconcile(c);val f=safeFile(c,File(directory(c),name).path)?:throw IOException("Archivo no válido")
@@ -252,6 +286,7 @@ internal object VisionRecordingChannel {
                     "snapshot" -> result.success(VisionRecordingStore.reconcile(c).toString())
                     "storage" -> result.success(VisionRecordingStore.storage(c))
                     "removeFile" -> {VisionRecordingStore.removeFile(c,call.argument<String>("name")!!);result.success(VisionRecordingStore.reconcile(c).toString())}
+                    "purgeEmpty" -> {VisionRecordingStore.purgeEmpty(c,call.argument<Boolean>("remote")==true);result.success(VisionRecordingStore.read(c).toString())}
                     "recoverFile" -> {VisionRecordingStore.recoverFile(c,call.argument<String>("name")!!);result.success(VisionRecordingStore.reconcile(c).toString())}
                     "diagnostics" -> result.success(VisionRecordingStore.diagnostic(c))
                     "schedule" -> {
@@ -333,13 +368,17 @@ class VisionRecordingService : Service() {
                     if(state!="scheduled")continue
                     if(now>=job.optLong("stop")){VisionRecordingStore.patch(this@VisionRecordingService,key){it.put("state","missed")};continue}
                     if(now<job.optLong("start"))continue
-                    if(active.size>=VisionRecordingStore.total(this@VisionRecordingService)||active.values.filter{VisionRecordingStore.provider(it.job)==VisionRecordingStore.provider(job)}.map{it.job.optString("url")}.filter{it!=job.optString("url")}.distinct().size>=VisionRecordingStore.providerLimit(this@VisionRecordingService, job))continue
+                    if(active.size>=VisionRecordingStore.total(this@VisionRecordingService))continue
+                    val chosen=VisionRecordingStore.preferredCandidates(this@VisionRecordingService,job).firstOrNull{candidate->
+                        active.values.filter{VisionRecordingStore.provider(it.job)==VisionRecordingStore.provider(candidate)}.map{it.job.optString("url")}.filter{it!=candidate.optString("url")}.distinct().size<VisionRecordingStore.providerLimit(this@VisionRecordingService,candidate)
+                    }?:continue
+                    for(field in listOf("url","sourceId","sourceLabel"))job.put(field,chosen.optString(field))
                     val disk=VisionRecordingStore.directory(this@VisionRecordingService).let{if(it.exists())it else filesDir}
                     if(job.optString("storage")!="smb"&&disk.usableSpace<=VisionRecordingStore.RESERVE){VisionRecordingStore.patch(this@VisionRecordingService,key){it.put("state","failed");it.put("reason","Espacio insuficiente (reserva 500 MB)")};VisionRecordingStore.event(this@VisionRecordingService,"Low storage before capture");continue}
                     val capture=Capture(job)
                     VisionRecordingStore.owned.add(key)
                     active[key]=capture
-                    VisionRecordingStore.patch(this@VisionRecordingService,key){it.put("state","recording");it.put("captureStart",now);it.put("writing",false)}
+                    VisionRecordingStore.patch(this@VisionRecordingService,key){it.put("state","recording");it.put("captureStart",now);it.put("writing",false);for(field in listOf("url","sourceId","sourceLabel"))it.put(field,job.optString(field))}
                     VisionRecordingStore.event(this@VisionRecordingService,"Capture scheduled to worker")
                     workers.execute{record(key,capture)}
                 }

@@ -87,7 +87,7 @@ class VisionRemoteProbeService : Service() {
         }
         return cachedCatalog!!
     }
-    private fun publicChannel(c: JSONObject): JSONObject = JSONObject(c.toString()).apply { remove("epgKey"); remove("recordUrl"); remove("favoriteId"); remove("playManifest"); remove("playDrm"); remove("playSources"); remove("playPrimary"); remove("failover"); remove("failoverSeconds"); remove("failoverNotice") }
+    private fun publicChannel(c: JSONObject): JSONObject = JSONObject(c.toString()).apply { remove("epgKey"); remove("recordUrl"); remove("favoriteId"); remove("playManifest"); remove("playDrm"); remove("recordCandidates"); remove("playSources"); remove("playPrimary"); remove("failover"); remove("failoverSeconds"); remove("failoverNotice") }
     private fun queryParam(target: String, key: String): String =
         target.substringAfter('?', "").split('&').firstOrNull { it.substringBefore('=') == key }
             ?.substringAfter('=', "")?.let { URLDecoder.decode(it, "UTF-8") } ?: ""
@@ -231,6 +231,7 @@ class VisionRemoteProbeService : Service() {
             .put("name",c.optString("name")).put("logo",c.optString("logo")).put("displayLogo",c.optString("logo"))
             .put("sourceLabel","Fuente: "+c.optString("source")+" / "+c.optString("group"))
             .put("storage",if(prefs.getBoolean("flutter.vision_rec_use_smb",false))"smb" else "local")
+        if(job.optLong("start")>System.currentTimeMillis())c.optJSONArray("recordCandidates")?.let{job.put("captureCandidates",it)}
         for(field in listOf("title","coloredTitle","poster","subtitle","year"))job.put(field,p.opt(field)?:JSONObject.NULL)
         job.put("description",p.optString("coloredDescription"))
         val jobs=VisionRecordingStore.entries(VisionRecordingStore.reconcile(this))
