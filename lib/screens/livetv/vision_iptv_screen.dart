@@ -9568,7 +9568,7 @@ class _VisionRecordingListState extends State<_VisionRecordingList>{
         final nextIndex=found>=0?found:_index.clamp(0,next.isEmpty?0:next.length-1).toInt();
         final nextActions=next.isEmpty?<(int,String,IconData)>[]:widget.actions(next[nextIndex].value,sizes[next[nextIndex].key]??0);
         final match=actionId==null?-1:nextActions.indexWhere((a)=>a.$1==actionId);
-        final nextAction=found>=0&&_action>=0?(match>=0?match:0):-1;
+        final nextAction=found>=0&&_action>=0&&nextActions.isNotEmpty?(match>=0?match:0):-1;
         final moved=nextIndex!=_index;
         setState((){_entries=next;_sizes=sizes;_index=nextIndex;_action=nextAction;if(actionId!=null&&match<0)_ok=false;});
         if(moved)_reveal();
@@ -9601,7 +9601,7 @@ class _VisionRecordingListState extends State<_VisionRecordingList>{
   }
   void _move(int delta){
     if(_entries.isEmpty)return;
-    setState(()=>_index=(_index+delta).clamp(0,_entries.length-1).toInt());
+    setState((){_action=-1;_ok=false;_index=(_index+delta).clamp(0,_entries.length-1).toInt();});
     _reveal();
   }
   void _reveal(){WidgetsBinding.instance.addPostFrameCallback((_){if(mounted&&_scroll.hasClients){final p=_scroll.position;final top=_index*64.0;final offset=p.pixels;if(top<offset)_scroll.jumpTo(top.clamp(0.0,p.maxScrollExtent).toDouble());else if(top+64>offset+p.viewportDimension)_scroll.jumpTo((top+64-p.viewportDimension).clamp(0.0,p.maxScrollExtent).toDouble());}});}
@@ -9633,7 +9633,7 @@ class _VisionRecordingListState extends State<_VisionRecordingList>{
       if(event is KeyDownEvent||event is KeyRepeatEvent){
         if(k==LogicalKeyboardKey.arrowRight){if(actions.isNotEmpty)setState(()=>_action=(actionIndex+1).clamp(0,actions.length-1).toInt());}
         else if(k==LogicalKeyboardKey.arrowLeft){if(_action>=0)setState(()=>_action=actionIndex-1);}
-        else if(k==LogicalKeyboardKey.arrowUp||k==LogicalKeyboardKey.arrowDown){if(_action<0)_move(k==LogicalKeyboardKey.arrowUp?-1:1);}
+        else if(k==LogicalKeyboardKey.arrowUp||k==LogicalKeyboardKey.arrowDown){_move(k==LogicalKeyboardKey.arrowUp?-1:1);}
       }
       return KeyEventResult.handled;
     },child:Column(crossAxisAlignment:CrossAxisAlignment.stretch,children:[
@@ -9645,12 +9645,26 @@ class _VisionRecordingListState extends State<_VisionRecordingList>{
           Expanded(child:entries.isEmpty?Center(child:Text('No hay grabaciones',style:TextStyle(color:_iptvColors.secondary))):ListView.builder(controller:_scroll,itemExtent:64,itemCount:entries.length,itemBuilder:(_,i){
           final e=entries[i],v=e.value,selected=i==_index,focused=selected&&_action<0,live=['recording','stopping'].contains(v['state']),scheduled=v['state']=='scheduled';
           final fg=focused?_iptvColors.focusedText:_iptvColors.text;
+          final rowActions=selected?actions:const <(int,String,IconData)>[];
+          final expanded=selected&&actionIndex>=0&&rowActions.isNotEmpty;
           return GestureDetector(onTap:(){setState((){_index=i;_action=-1;});},child:Container(margin:const EdgeInsets.only(bottom:5),padding:const EdgeInsets.symmetric(horizontal:10),decoration:BoxDecoration(color:focused?_iptvColors.focus:_iptvColors.button,borderRadius:BorderRadius.circular(7),border:selected&&!focused?Border.all(color:_iptvColors.focus):null),child:Row(children:[
             Icon(live?Icons.fiber_manual_record:scheduled?Icons.schedule:Icons.video_library,color:live?Colors.redAccent:fg,size:20),const SizedBox(width:9),
             Expanded(child:Column(mainAxisAlignment:MainAxisAlignment.center,crossAxisAlignment:CrossAxisAlignment.start,children:[
               Text(v['title']?.toString()??'',maxLines:1,overflow:TextOverflow.ellipsis,style:TextStyle(color:fg,fontSize:15,fontWeight:FontWeight.w600)),
               Text(widget.details(v,_sizes[e.key]??0),maxLines:1,overflow:TextOverflow.ellipsis,style:TextStyle(color:focused?fg:_iptvColors.secondary,fontSize:12)),
-            ])),if(live)const Text('REC',style:TextStyle(color:Colors.redAccent,fontWeight:FontWeight.bold,fontSize:12)),if(selected)Icon(Icons.chevron_right,color:fg),
+            ])),if(live&&!expanded)const Text('REC',style:TextStyle(color:Colors.redAccent,fontWeight:FontWeight.bold,fontSize:12)),
+            if(selected)AnimatedSize(duration:const Duration(milliseconds:160),alignment:Alignment.centerRight,curve:Curves.easeOut,child:expanded?Row(mainAxisSize:MainAxisSize.min,children:[
+              const SizedBox(width:4),
+              for(var n=0;n<rowActions.length;n++)GestureDetector(
+                behavior:HitTestBehavior.opaque,
+                onTap:(){if(_cancelBusy)return;setState(()=>_action=n);activate(n);},
+                child:Tooltip(message:rowActions[n].$2,child:Container(
+                  margin:const EdgeInsets.only(left:4),width:38,height:40,
+                  decoration:BoxDecoration(color:n==actionIndex?_iptvColors.focus:Colors.transparent,borderRadius:BorderRadius.circular(6)),
+                  child:Icon(rowActions[n].$3,size:24,color:n==actionIndex?_iptvColors.focusedText:rowActions[n].$1==2?_iptvColors.text:Colors.redAccent),
+                )),
+              ),
+            ]):Icon(Icons.chevron_right,color:fg)),
           ])));
         })),
         ])),
@@ -9666,14 +9680,9 @@ class _VisionRecordingListState extends State<_VisionRecordingList>{
           ]),
           const SizedBox(height:10),
           Expanded(child:ClipRect(child:SingleChildScrollView(padding:const EdgeInsets.only(bottom:8),child:EpgColorText(j['description']?.toString()??'',style:TextStyle(color:_iptvColors.text,fontSize:15,height:1.25))))),
-          if(actionIndex>=0)...[
-            const SizedBox(height:18),
-            Row(mainAxisAlignment:MainAxisAlignment.center,children:[for(var i=0;i<actions.length;i++)GestureDetector(onTap:()=>activate(i),child:Container(margin:const EdgeInsets.symmetric(horizontal:6),width:54,height:54,decoration:BoxDecoration(color:i==actionIndex?_iptvColors.focus:Colors.transparent,borderRadius:BorderRadius.circular(8)),child:Icon(actions[i].$3,size:30,color:i==actionIndex?_iptvColors.focusedText:actions[i].$1==2?_iptvColors.text:Colors.redAccent)))]),
-            const SizedBox(height:5),Text(actions[actionIndex].$2,textAlign:TextAlign.center,style:TextStyle(color:_iptvColors.secondary,fontSize:12)),
-          ],
         ])),
       ])),
-      const SizedBox(height:10),Text('↑↓ Grabaciones · → Opciones · ← Lista · Atrás: volver',style:TextStyle(color:_iptvColors.secondary,fontSize:12)),
+      const SizedBox(height:10),Text(actionIndex>=0?'${actions[actionIndex].$2} · OK: confirmar · ← → Opciones · ↑ ↓ Grabaciones · Atrás: cerrar opciones':'↑↓ Grabaciones · → Opciones · Atrás: volver',maxLines:1,overflow:TextOverflow.ellipsis,style:TextStyle(color:_iptvColors.secondary,fontSize:12)),
     ])))));
   }
 }
