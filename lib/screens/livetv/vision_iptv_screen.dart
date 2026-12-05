@@ -3869,7 +3869,7 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
     });
     if(!_tuned){await _confirmGuide();}
     else if(index!=_channelIndex||_failed){await _switchChannel(index);}
-    else{_rememberTuneContext();unawaited(_saveTuneContext());}
+    else{_rememberTuneContext();if(_ready&&!_failed)unawaited(_saveTuneContext());}
     if(mounted&&_preview)_previewMode(false);
   }
   Future<void> _activateMenu() async {
@@ -5836,15 +5836,7 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
       if(current==null)continue;
       final entry=MapEntry(key,current);
       final j=entry.value;
-      final result=choice.$2;
-      if(result==1)await _visionRecorder.cancel(entry.key);
-      if(result==2)await _playRecording(j,key:entry.key);
-      if(result==3&&!_visionRecorder.active(j)){
-        final confirm=await _consultationDialog<int>(builder:(_)=>_VisionReminderMenu(title:'Confirmar eliminación',subtitle:j['title'] as String,rows:const [(1,'OK','',Icons.check)]));
-        if(confirm==1){
-          try{await _visionRecorder.delete(entry.key);}catch(_){if(mounted)await _consultationDialog<int>(builder:(_)=>_VisionReminderMenu(title:'No se pudo eliminar el archivo',rows:const [(0,'Volver','',Icons.arrow_back)]));}
-        }
-      }
+      if(choice.$2==2)await _playRecording(j,key:entry.key);
     }
   }
   Future<void> _playRecording(Map j,{required String key}) async {
@@ -6440,8 +6432,9 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
   String? _tunedGroup;
   bool _tunedRecent=false;
   Future<void> _saveTuneContext() async {
+    final snapshot=jsonEncode({'id':_channel.favoriteId,'group':_tunedGroup,'recent':_tunedRecent,'source':_playingSource.toResumeJson()});
     final prefs=await SharedPreferences.getInstance();
-    await prefs.setString('vision_iptv_tune_context',jsonEncode({'id':_channel.favoriteId,'group':_tunedGroup,'recent':_tunedRecent,'source':_playingSource.toResumeJson()}));
+    await prefs.setString('vision_iptv_tune_context',snapshot);
   }
   void _rememberTuneContext(){
     _tunedGroup=_verticalGuide?_verticalGroupKey:_selectedGroup;
@@ -6857,15 +6850,36 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
         await _visionRecorder.refreshConnections();
         if(!mounted||_closing!=null)return;
         _resetSourceSession();
-        final recordingSource=_activeRecordingSource(_channel);if(recordingSource!=null)_sourceOverride=recordingSource;
         if(widget.startFullscreen&&!widget.fromDiscover&&_autoFirstReady==null){
           final prefs=await SharedPreferences.getInstance();
           final saved=_readIptvMap(prefs.getString('vision_iptv_tune_context'));
-          if(saved['id']==_channel.favoriteId){
+          final ids=_associatedIds(_channel.favoriteId);
+          final matches=saved['id']==_channel.favoriteId;
+          if(matches){
             _tunedGroup=saved['group'] as String?;_tunedRecent=saved['recent']==true;_restoreTuneContext();
-            // The preferred source is selected by _resetSourceSession.
+          }
+          final remembered=matches&&saved['source'] is Map?_Channel.fromResumeJson(jsonEncode(saved['source'])):null;
+          final validRemembered=_preferLastSource&&remembered!=null&&ids.contains(remembered.favoriteId)&&_iptvLists(prefs).any((l)=>l['id']==remembered.source&&l['active']=='true');
+          final last=widget.custom['lastWorkingSources'];
+          final anchor=_iptvAssociationPrincipals(widget.custom)[_channel.favoriteId]??_channel.favoriteId;
+          final lastId=last is Map?last[anchor]??last[_channel.favoriteId]:null;
+          final desiredId=_preferLastSource?(validRemembered?remembered!.favoriteId:(ids.contains(lastId)?lastId:ids.first)):ids.first;
+          // Quick start initially contains only the logical channel, not its alternatives.
+          // Reuse a validated snapshot immediately; load the catalogue if necessary.
+          if(_preparingCatalog&&ids.length>1&&((!validRemembered&&!widget.channels.any((c)=>c.favoriteId==desiredId))||_visionRecorder.jobs.values.any((j)=>j['state']=='recording'))){
+            if(!_catalogStarted){_catalogStarted=true;_catalogFallback?.cancel();await _completeCatalog();}
+            else{while(mounted&&_preparingCatalog&&_closing==null){await Future<void>.delayed(const Duration(milliseconds:50));}}
+            if(!mounted||_closing!=null)return;
+          }
+          final sources=_availableSources(_channel);
+          final preferred=sources.where((c)=>c.favoriteId==desiredId).firstOrNull??_preferredTuneSource(_channel);
+          _sourceOverride=preferred;
+          if(validRemembered){
+            final savedSource=remembered!;
+            _sourceOverride=sources.where((c)=>c.favoriteId==savedSource.favoriteId).firstOrNull??(_preparingCatalog?savedSource:preferred);
           }
         }
+        final recordingSource=_activeRecordingSource(_channel);if(recordingSource!=null)_sourceOverride=recordingSource;
       }
       _startup.start();
       unawaited(_wakelock.setEnabled(true));
@@ -9510,10 +9524,27 @@ class _VisionRecordingListState extends State<_VisionRecordingList>{
   }
   int _action=-1;
   bool _ok=false,_cancelBusy=false;
-  Future<void> _stopOrCancel(String key) async{
+  Future<void> _confirmRecordingAction(String key,int action) async{
     if(_cancelBusy)return;
+    final job=_visionRecorder.jobs[key]??_visionRecorder.networkCatalog[key];
+    if(job==null)return;
+    final deleting=action==3;
+    final scheduled=job['state']=='scheduled';
+    if(deleting?_visionRecorder.active(job):!['scheduled','recording'].contains(job['state']))return;
     _cancelBusy=true;
-    try{await _visionRecorder.cancel(key);await _refresh();}catch(e){if(mounted)ScaffoldMessenger.maybeOf(context)?.showSnackBar(const SnackBar(content:Text('No se pudo detener o cancelar la grabación')));}finally{_cancelBusy=false;}
+    try{
+      final confirmed=await showDialog<int>(context:context,barrierDismissible:false,builder:(_)=>_VisionReminderMenu(
+        title:deleting?'Confirmar eliminación':scheduled?'Confirmar cancelación':'Confirmar detención',
+        subtitle:job['title']?.toString()??'',rows:const [(1,'OK','',Icons.check)]));
+      if(!mounted||confirmed!=1)return;
+      final current=_visionRecorder.jobs[key]??_visionRecorder.networkCatalog[key];
+      if(current==null)return;
+      if(deleting){if(_visionRecorder.active(current))return;await _visionRecorder.delete(key);}
+      else{if(!['scheduled','recording'].contains(current['state']))return;await _visionRecorder.cancel(key);}
+      if(mounted){setState(()=>_action=-1);await _refresh();}
+    }catch(_){
+      if(mounted)await showDialog<int>(context:context,builder:(_)=>_VisionReminderMenu(title:deleting?'No se pudo eliminar el archivo':'No se pudo detener o cancelar la grabación',rows:const [(1,'OK','',Icons.check)]));
+    }finally{_cancelBusy=false;}
   }
   void _move(int delta){
     if(_entries.isEmpty)return;
@@ -9531,11 +9562,13 @@ class _VisionRecordingListState extends State<_VisionRecordingList>{
     final actionIndex=_action>=actions.length?actions.length-1:_action;
     final poster=j?['poster']?.toString()??'';
     final logo=j==null?'':widget.logo(j);
-    void activate(int i){if(entry==null||i<0||i>=actions.length)return;
-      if(actions[i].$1==1){unawaited(_stopOrCancel(entry.key));return;}
-      Navigator.pop(context,(entry.key,actions[i].$1));
+    void activate(int i){if(_cancelBusy||entry==null||i<0||i>=actions.length)return;
+      final action=actions[i].$1;
+      if(action==1||action==3){unawaited(_confirmRecordingAction(entry.key,action));return;}
+      Navigator.pop(context,(entry.key,action));
     }
     return Dialog(backgroundColor:_iptvColors.panel,insetPadding:const EdgeInsets.symmetric(horizontal:32,vertical:24),child:SizedBox(width:1000,height:500,child:Padding(padding:const EdgeInsets.all(18),child:Focus(autofocus:true,onKeyEvent:(_,event){
+      if(_cancelBusy)return KeyEventResult.handled;
       final k=event.logicalKey;
       final back=k==LogicalKeyboardKey.goBack||k==LogicalKeyboardKey.escape||k==LogicalKeyboardKey.browserBack;
       if(back){if(event is KeyUpEvent){if(_action>=0)setState(()=>_action=-1);else Navigator.pop(context);}return KeyEventResult.handled;}
