@@ -6133,6 +6133,7 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
     final items=<(String,IconData,bool,Color?)>[
       ('favorite',Icons.star_border,true,null),
       if(_availableSources(selected).length>1)('source',Icons.layers_outlined,true,null),
+      if(_availableSources(selected).length>1&&_availableSources(selected).first.favoriteId!=_playingSource.favoriteId)('primary',Icons.vertical_align_top,true,null),
       ('pip',Icons.picture_in_picture_alt,false,null),
       if(programme!=null&&(recording||_visionRecorder.supported(_playingSource)))('record',recording?Icons.stop_circle_outlined:Icons.fiber_manual_record,true,Colors.redAccent),
       if(!hasEpg)('epg',Icons.calendar_today,true,null),
@@ -6141,7 +6142,7 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
     if(mounted)setState(()=>_showName=false);
     int index=0;
     bool selectDown=false;
-    String label(String action)=>switch(action){'favorite'=>favorite?'Quitar de favoritos':'Añadir a favoritos','source'=>'Elegir fuente alternativa','record'=>recording?'Detener grabación':'Grabar programa','epg'=>'Asignar EPG',_=>'PiP'};
+    String label(String action)=>switch(action){'favorite'=>favorite?'Quitar de favoritos':'Añadir a favoritos','source'=>'Elegir fuente alternativa','primary'=>'Establecer como fuente principal','record'=>recording?'Detener grabación':'Grabar programa','epg'=>'Asignar EPG',_=>'PiP'};
     void activate(BuildContext ctx,StateSetter update,int n){
       if(!items[n].$3)return;
       if(items[n].$1=='favorite'){update(()=>favorite=!favorite);return;}
@@ -6197,6 +6198,7 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
     if(!mounted)return;
     if(action=='epg')await _assignEpg(selected);
     if(action=='source')await _choosePlaybackSource(selected);
+    if(action=='primary')await _promotePlayingSource();
     if(action=='record'&&programme!=null)await _programmeRecordAction(selected,programme);
     if(mounted)_playerFocus.requestFocus();
   }
@@ -6251,13 +6253,44 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
     if(_groups.contains(key)){_groupIndex=_groups.indexOf(key);_recentOnly=_tunedRecent;}
     else if(_tunedRecent){_recentOnly=true;}
   }
+  _Channel _preferredTuneSource(_Channel channel){
+    final sources=_availableSources(channel);
+    if(sources.isEmpty)return channel;
+    if(_failoverEnabled&&_preferLastSource){
+      final last=widget.custom['lastWorkingSources'];
+      if(last is Map){
+        final anchor=_iptvAssociationPrincipals(widget.custom)[channel.favoriteId]??channel.favoriteId;
+        final id=last[anchor]??last[channel.favoriteId];
+        final remembered=sources.where((c)=>c.favoriteId==id).firstOrNull;
+        if(remembered!=null)return remembered;
+      }
+    }
+    return sources.first;
+  }
+  Future<void> _promotePlayingSource() async{
+    final current=_playingSource.favoriteId;
+    final ids=List<String>.of(_associatedIds(_channel.favoriteId));
+    if(ids.length<2||ids.first==current||!ids.contains(current))return;
+    final previous=ids.first;
+    final anchor=_iptvAssociationPrincipals(widget.custom)[previous]??previous;
+    final groups=_sourceAssociations.map((g)=>g.contains(previous)?[current,...g.where((id)=>id!=current)]:g).toList();
+    final anchors=Map<String,dynamic>.from(widget.custom['sourceIdentityAnchors'] as Map? ?? {});
+    anchors.remove(previous);anchors[current]=anchor;
+    final last=Map<String,dynamic>.from(widget.custom['lastWorkingSources'] as Map? ?? {});
+    for(final id in ids){last[id]=current;}
+    setState((){widget.custom['sourceAssociations']=groups;widget.custom['sourceIdentityAnchors']=anchors;widget.custom['lastWorkingSources']=last;});
+    await _saveCustom();
+    await widget.onAssociationsChanged();
+    visionDiscoverIptvChanged.value++;
+    if(mounted){setState((){});_scheduleGuidePage();}
+  }
   void _resetSourceSession(){
     _associationResume=false;
     _rememberTuneContext();
     _sourceGeneration++;_sourceDeadline?.cancel();_sourceRetry?.cancel();
     _sourceFailurePending=false;_sourceOpening=false;_sourceOverride=null;
     _sourceSessionId=_channel.favoriteId;_attemptedSources.clear();_sourceCycleAfterSuccess=false;
-    if(_failoverEnabled){final sources=_availableSources(_channel);if(sources.isNotEmpty&&sources.first.favoriteId!=_channel.favoriteId)_sourceOverride=sources.first;}
+    final preferred=_preferredTuneSource(_channel);if(preferred.favoriteId!=_channel.favoriteId)_sourceOverride=preferred;
     _sourceNoticeTimer?.cancel();_sourceNotice='';
   }
   List<_Channel> _availableSources(_Channel c){
@@ -6324,18 +6357,13 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
     final sources=_availableSources(_channel);
     final currentIndex=sources.indexWhere((c)=>c.favoriteId==current);
     final freshAfterSuccess=_sourceCycleAfterSuccess;
-    final firstFailure=_attemptedSources.length<=1&&!freshAfterSuccess;
+
     // A working source gets one more attempt at the end of the next cycle.
     if(freshAfterSuccess){_attemptedSources.clear();_sourceCycleAfterSuccess=false;}
     else {_attemptedSources.add(current);}
     final ordered=currentIndex<0?sources:[...sources.skip(currentIndex+1),...sources.take(currentIndex+1)];
     final candidates=ordered.where((c)=>!_attemptedSources.contains(c.favoriteId)&&_visionRecorder.connectionBlockers(c).isEmpty).toList();
-    final last=widget.custom['lastWorkingSources'];
-    // Prefer the remembered source only on the first failure of a fresh tune.
-    if(firstFailure&&_preferLastSource&&last is Map){
-      final i=candidates.indexWhere((c)=>c.favoriteId==last[_channel.favoriteId]);
-      if(i>0)candidates.insert(0,candidates.removeAt(i));
-    }
+
     if(candidates.isEmpty){await _exhaustedSources();return;}
     await _selectPlaybackSource(candidates.first);
   }
@@ -6366,7 +6394,9 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
     if(_associatedIds(_channel.favoriteId).length<2)return;
     final raw=widget.custom['lastWorkingSources'];
     final values=raw is Map?Map<String,dynamic>.from(raw):<String,dynamic>{};
-    values[_channel.favoriteId]=_playingSource.favoriteId;
+    final ids=_associatedIds(_channel.favoriteId);
+    if(ids.every((id)=>values[id]==_playingSource.favoriteId))return;
+    for(final id in ids){values[id]=_playingSource.favoriteId;}
     widget.custom['lastWorkingSources']=values;unawaited(_saveCustom());
   }
 
@@ -6619,13 +6649,16 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
     try {
       if (!mounted || _closing != null) return;
       if(_sourceSessionId!=_channel.favoriteId){
+        await _visionRecorder.refreshConnections();
+        if(!mounted||_closing!=null)return;
         _resetSourceSession();
+        final recordingSource=_activeRecordingSource(_channel);if(recordingSource!=null)_sourceOverride=recordingSource;
         if(widget.startFullscreen&&!widget.fromDiscover&&_autoFirstReady==null){
           final prefs=await SharedPreferences.getInstance();
           final saved=_readIptvMap(prefs.getString('vision_iptv_tune_context'));
           if(saved['id']==_channel.favoriteId){
             _tunedGroup=saved['group'] as String?;_tunedRecent=saved['recent']==true;_restoreTuneContext();
-            // Always start on the primary; remembered sources are fallback only.
+            // The preferred source is selected by _resetSourceSession.
           }
         }
       }
@@ -7047,8 +7080,8 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
     if (next == _channelIndex && _tuned && manualSource==null && !_failed&&!_liveReleasedForRecording) return;
     await _visionRecorder.refreshConnections();
     if(!mounted||_closing!=null||_switching)return;
-    final selectedSource=manualSource??_activeRecordingSource(widget.channels[next]);
-    final target=selectedSource??(_failoverEnabled?_availableSources(widget.channels[next]).firstOrNull:null)??widget.channels[next];
+    final selectedSource=manualSource??_activeRecordingSource(widget.channels[next])??_preferredTuneSource(widget.channels[next]);
+    final target=selectedSource;
     if(!await _allowLiveConnection(target)||!mounted||_closing!=null||_switching)return;
     _liveReleasedForRecording=false;
     if(_tsBuffer!=null){if(!await _tsConfirmEnd())return;if(!mounted||_closing!=null)return;try{await player?.stop();}catch(_){}await _tsClear();if(!mounted||_closing!=null)return;}
@@ -7074,7 +7107,7 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
     });
     await _clearSharedRecording();
     _resetSourceSession();
-    if(selectedSource!=null){_sourceOverride=selectedSource;_attemptedSources.clear();_attemptedSources.add(selectedSource.favoriteId);}
+    _sourceOverride=selectedSource;_attemptedSources.clear();_attemptedSources.add(selectedSource.favoriteId);
     _scheduleGuidePage();
     _afrGeneration++;
     _startup..reset()..start();
@@ -9235,6 +9268,7 @@ class _VisionRecordingListState extends State<_VisionRecordingList>{
   late Map<String,int> _sizes=Map.of(widget.sizes);
   late int _index=_entries.indexWhere((e)=>e.key==widget.initialKey).clamp(0,_entries.isEmpty?0:_entries.length-1).toInt();
   bool _refreshing=false,_refreshAgain=false;
+  Timer? _actionRefreshTimer;
   Future<void> _refresh() async {
     if(!mounted)return;
     if(_refreshing){_refreshAgain=true;return;}
@@ -9252,23 +9286,29 @@ class _VisionRecordingListState extends State<_VisionRecordingList>{
         final found=next.indexWhere((e)=>e.key==key);
         final nextIndex=found>=0?found:_index.clamp(0,next.isEmpty?0:next.length-1).toInt();
         final nextActions=next.isEmpty?<(int,String,IconData)>[]:widget.actions(next[nextIndex].value,sizes[next[nextIndex].key]??0);
-        final nextAction=found>=0&&actionId!=null?nextActions.indexWhere((a)=>a.$1==actionId):-1;
+        final match=actionId==null?-1:nextActions.indexWhere((a)=>a.$1==actionId);
+        final nextAction=found>=0&&_action>=0?(match>=0?match:0):-1;
         final moved=nextIndex!=_index;
-        setState((){_entries=next;_sizes=sizes;_index=nextIndex;_action=nextAction;if(nextAction<0&&actionId!=null)_ok=false;});
+        setState((){_entries=next;_sizes=sizes;_index=nextIndex;_action=nextAction;if(actionId!=null&&match<0)_ok=false;});
         if(moved)_reveal();
       }while(_refreshAgain&&mounted);
     }finally{_refreshing=false;}
   }
   int _action=-1;
-  bool _ok=false;
+  bool _ok=false,_cancelBusy=false;
+  Future<void> _stopOrCancel(String key) async{
+    if(_cancelBusy)return;
+    _cancelBusy=true;
+    try{await _visionRecorder.cancel(key);await _refresh();}catch(e){if(mounted)ScaffoldMessenger.maybeOf(context)?.showSnackBar(const SnackBar(content:Text('No se pudo detener o cancelar la grabación')));}finally{_cancelBusy=false;}
+  }
   void _move(int delta){
     if(_entries.isEmpty)return;
     setState(()=>_index=(_index+delta).clamp(0,_entries.length-1).toInt());
     _reveal();
   }
   void _reveal(){WidgetsBinding.instance.addPostFrameCallback((_){if(mounted&&_scroll.hasClients){final p=_scroll.position;final top=_index*64.0;final offset=p.pixels;if(top<offset)_scroll.jumpTo(top.clamp(0.0,p.maxScrollExtent).toDouble());else if(top+64>offset+p.viewportDimension)_scroll.jumpTo((top+64-p.viewportDimension).clamp(0.0,p.maxScrollExtent).toDouble());}});}
-  @override void initState(){super.initState();_visionRecorder.changes.addListener(_refresh);_reveal();unawaited(_refresh());}
-  @override void dispose(){_visionRecorder.changes.removeListener(_refresh);_scroll.dispose();super.dispose();}
+  @override void initState(){super.initState();_visionRecorder.changes.addListener(_refresh);_actionRefreshTimer=Timer.periodic(const Duration(seconds:2),(_)=>unawaited(_refresh()));_reveal();unawaited(_refresh());}
+  @override void dispose(){_actionRefreshTimer?.cancel();_visionRecorder.changes.removeListener(_refresh);_scroll.dispose();super.dispose();}
   @override Widget build(BuildContext context){
     final entries=_entries;
     final entry=entries.isEmpty?null:entries[_index];
@@ -9277,7 +9317,10 @@ class _VisionRecordingListState extends State<_VisionRecordingList>{
     final actionIndex=_action>=actions.length?actions.length-1:_action;
     final poster=j?['poster']?.toString()??'';
     final logo=j==null?'':widget.logo(j);
-    void activate(int i){if(entry!=null&&i>=0&&i<actions.length)Navigator.pop(context,(entry.key,actions[i].$1));}
+    void activate(int i){if(entry==null||i<0||i>=actions.length)return;
+      if(actions[i].$1==1){unawaited(_stopOrCancel(entry.key));return;}
+      Navigator.pop(context,(entry.key,actions[i].$1));
+    }
     return Dialog(backgroundColor:_iptvColors.panel,insetPadding:const EdgeInsets.symmetric(horizontal:32,vertical:24),child:SizedBox(width:1000,height:500,child:Padding(padding:const EdgeInsets.all(18),child:Focus(autofocus:true,onKeyEvent:(_,event){
       final k=event.logicalKey;
       final back=k==LogicalKeyboardKey.goBack||k==LogicalKeyboardKey.escape||k==LogicalKeyboardKey.browserBack;
