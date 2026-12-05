@@ -3,6 +3,9 @@ package com.edde746.plezy
 import android.app.ActivityManager
 import android.app.AppOpsManager
 import android.app.PictureInPictureParams
+import android.content.BroadcastReceiver
+import android.content.IntentFilter
+import android.os.PowerManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ActivityInfo
@@ -623,6 +626,12 @@ class PlezyActivity : FlutterActivity() {
   }
 
   override fun onDestroy() {
+    if (visionScreenRegistered) {
+      unregisterReceiver(visionScreenReceiver)
+      visionScreenRegistered = false
+    }
+    visionScreenChannel?.setMethodCallHandler(null)
+    visionScreenChannel = null
     visionIptvPip?.close();visionIptvPip=null
     // Final safety net: a retained Media3 preview must never outlive the app.
     TrailerPreviewPlayerManager.stop()
@@ -752,6 +761,7 @@ class PlezyActivity : FlutterActivity() {
     TrailerPreviewPlayerManager.stop()
     activityStarted = false
     VisionAutoStart.visible = false
+    publishVisionScreenState()
     if (isAndroidTvDevice()) flutterSurfaceReconnectPending = true
     appIconChannel.onStop()
     super.onStop()
@@ -761,6 +771,7 @@ class PlezyActivity : FlutterActivity() {
     super.onStart()
     activityStarted = true
     VisionAutoStart.visible = true
+    publishVisionScreenState()
     VisionAutoStart.sync(this)
     appIconChannel.onStart()
     tryReconnectFlutterSurface()
@@ -882,9 +893,45 @@ class PlezyActivity : FlutterActivity() {
     textureView.resume()
   }
 
+  private var visionScreenChannel: MethodChannel? = null
+  private var visionScreenRegistered = false
+  private fun visionInteractive(): Boolean =
+    (getSystemService(Context.POWER_SERVICE) as PowerManager).isInteractive
+  private fun visionScreenState(): Map<String, Boolean> =
+    mapOf("interactive" to visionInteractive(), "started" to activityStarted)
+  private fun publishVisionScreenState(interactive: Boolean = visionInteractive()) {
+    visionScreenChannel?.invokeMethod("screenState", mapOf("interactive" to interactive, "started" to activityStarted))
+  }
+  private val visionScreenReceiver = object : BroadcastReceiver() {
+    override fun onReceive(context: Context, intent: Intent) {
+      when (intent.action) {
+        Intent.ACTION_SCREEN_OFF -> {
+          Log.i("VisionScreen", "SCREEN_OFF")
+          publishVisionScreenState(false)
+        }
+        Intent.ACTION_SCREEN_ON -> {
+          Log.i("VisionScreen", "SCREEN_ON")
+          publishVisionScreenState(true)
+        }
+      }
+    }
+  }
   private var visionIptvPip:VisionIptvPip?=null
   override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
     super.configureFlutterEngine(flutterEngine)
+    visionScreenChannel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "com.plezy/vision_screen")
+    visionScreenChannel?.setMethodCallHandler { call, result ->
+      if (call.method == "state") result.success(visionScreenState()) else result.notImplemented()
+    }
+    if (!visionScreenRegistered) {
+      val filter = IntentFilter().apply {
+        addAction(Intent.ACTION_SCREEN_OFF)
+        addAction(Intent.ACTION_SCREEN_ON)
+      }
+      if (Build.VERSION.SDK_INT >= 33) registerReceiver(visionScreenReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
+      else registerReceiver(visionScreenReceiver, filter)
+      visionScreenRegistered = true
+    }
     visionIptvPip?.close();visionIptvPip=VisionIptvPip(this).also{it.register(flutterEngine.dartExecutor.binaryMessenger)}
     MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "com.plezy/vision_autostart").setMethodCallHandler { call, result ->
       if (call.method == "sync") result.success(VisionAutoStart.sync(this)) else result.notImplemented()

@@ -3323,6 +3323,8 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
   Future<void>? _closing;
   Future<void>? _backgroundRelease;
   bool _backgrounded=false,_resumingLive=false;
+  bool _screenOff=false,_screenActivityStarted=true,_lifecycleInBackground=false;
+  static const _screenNative=MethodChannel('com.plezy/vision_screen');
   late int _channelIndex;
   late int _highlightIndex;
   bool _switching = false, _showChannels = false, _preview = true, _tuned = false;
@@ -5633,7 +5635,7 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
   String? _remoteNativeLiveLast;
   void _syncRemoteNativeLive({bool clear=false}){
     if(!Platform.isAndroid||widget.settingsOnly)return;
-    final active=!clear&&mounted&&_tuned&&_player!=null&&!_failed&&!_recordingPlayback&&!_liveReleasedForRecording;
+    final active=!clear&&mounted&&!_backgrounded&&!_screenOff&&_closing==null&&_tuned&&_player!=null&&!_failed&&!_recordingPlayback&&!_liveReleasedForRecording;
     final url=active?_playingSource.url:'';
     final split=active&&_visionSplitEligible(_playingSource,widget.useExoPlayer,widget.forceHls);
     final key=jsonEncode([url,split]);
@@ -6503,6 +6505,7 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
   }
   void _armSourceDeadline(){
     _sourceDeadline?.cancel();
+    if(_screenOff||_backgrounded||_closing!=null)return;
     if(!_recoveringStartup&&(!_failoverEnabled||_associatedIds(_channel.favoriteId).length<2))return;
     final gen=_sourceGeneration;
     _sourceDeadline=Timer(Duration(seconds:_failoverSeconds),(){if(mounted&&gen==_sourceGeneration)_sourceFailure();});
@@ -6530,6 +6533,7 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
     _finishPreview(true);
   }
   void _sourceFailure(){
+    if(_screenOff||_backgrounded)return;
     if(_associationTesting||_sharedTransition||_sharedWaiting||_sharedRecording!=null||_liveReleasedForRecording)return;
     if(!mounted||_exiting||_closing!=null)return;
     if(_tsBuffer!=null){_tsNotify('Error de reproducción del búfer');return;}
@@ -6543,7 +6547,7 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
     _sourceRetry=Timer(const Duration(milliseconds:150),(){if(mounted&&gen==_sourceGeneration)unawaited(_tryNextSource());});
   }
   Future<void> _tryNextSource() async {
-    if(!mounted||_exiting||_closing!=null||!_sourceFailurePending)return;
+    if(!mounted||_screenOff||_backgrounded||_exiting||_closing!=null||!_sourceFailurePending)return;
     if(_switching||_sourceOpening||_preparingCatalog){
       final gen=_sourceGeneration;
       _sourceRetry=Timer(const Duration(milliseconds:250),(){if(mounted&&gen==_sourceGeneration)unawaited(_tryNextSource());});return;
@@ -6889,12 +6893,27 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
     _clockTimer = Timer.periodic(const Duration(seconds: 30), (_) { if (mounted && (_preview || _verticalGuide || _showName)) setState(() {}); });
     if (_preview) _stepProgramme(0);
     WidgetsBinding.instance.addObserver(this);
-    WidgetsBinding.instance.addPostFrameCallback((_) { if (mounted) { _scrollPreview(); if (_tuned) unawaited(_start()); } });
+    WidgetsBinding.instance.addPostFrameCallback((_) { if (mounted) { _scrollPreview(); unawaited(_initialScreenStart()); } });
+  }
+
+  Future<void> _initialScreenStart() async {
+    if(Platform.isAndroid){
+      _screenNative.setMethodCallHandler((call) async {
+        if(call.method=='screenState'&&call.arguments is Map&&mounted){
+          _applyScreenState(Map<dynamic,dynamic>.from(call.arguments as Map));
+        }
+      });
+      try{
+        final state=await _screenNative.invokeMapMethod<dynamic,dynamic>('state');
+        if(mounted&&state!=null)_applyScreenState(state);
+      }catch(_){}
+    }
+    if(mounted&&_tuned&&!_backgrounded&&!_screenOff&&_closing==null)await _start();
   }
 
   Future<void> _start() async {
     try {
-      if (!mounted || _closing != null) return;
+      if (!mounted || _screenOff || _backgrounded || _closing != null) return;
       if(_sourceSessionId!=_channel.favoriteId){
         await _visionRecorder.refreshConnections();
         if(!mounted||_closing!=null)return;
@@ -7505,17 +7524,19 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
   }
 
   Future<void> _releaseLiveForBackground() async {
-    await _closeInternalPip();
     _sourceGeneration++;_afrGeneration++;
+    await _closeInternalPip();
     _sourceDeadline?.cancel();_sourceRetry?.cancel();_statsRetry?.cancel();
     _sourceFailurePending=false;
     await _errors?.cancel();await _frames?.cancel();await _sourceBuffering?.cancel();
     _errors=null;_frames=null;_sourceBuffering=null;
     final old=_player;_player=null;
     if(old!=null){
+      try{await old.stop();}catch(_){}
       if(widget.afr){try{await old.clearVideoFrameRate();}catch(_){}}
       try{await old.dispose();}catch(_){}
     }
+    if(_tsBuffer!=null)await _tsClear();
     await _clearSharedRecording();
     unawaited(_wakelock.setEnabled(false));
     if(mounted)setState(()=>_ready=false);
@@ -7543,7 +7564,8 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
       if(_tuned&&!_liveReleasedForRecording){
         _switching=true;
         _startup..reset()..start();
-        debugPrint('[VisionIPTV] restoring live playback after HOME');
+        final recordingSource=_activeRecordingSource(_channel);if(recordingSource!=null)_sourceOverride=recordingSource;
+        debugPrint('[VisionIPTV] restoring live playback after HOME/screen wake');
         await _start();
       }
       if(mounted&&!_backgrounded&&!_exiting&&_closing==null){
@@ -7556,30 +7578,54 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
     }
   }
 
+  void _suspendLive({required bool screen}){
+    if(!mounted||_exiting)return;
+    if(_recordingPlayback||_associationTesting)return;
+    if(_backgroundRelease!=null){_backgrounded=true;return;}
+    if(_closing!=null)return;
+    if(_editingGroupOrder)_finishGroupOrder();
+    if(_editingChannelOrder)_finishChannelOrder();
+    _backgrounded=true;
+    _blackSince=null;_sourceGeneration++;
+    _sourceDeadline?.cancel();_sourceRetry?.cancel();_sourceNoticeTimer?.cancel();
+    _sourceFailurePending=false;
+    _syncRemoteNativeLive(clear:true);
+    final release=Future<void>.microtask(_releaseLiveForBackground);
+    _backgroundRelease=release;_closing=release;
+    debugPrint('[VisionIPTV] suspend live playback for ${screen?'SCREEN_OFF':'HOME'}');
+  }
+  void _maybeResumeLive(){
+    if(!mounted||_screenOff||_lifecycleInBackground||!_screenActivityStarted)return;
+    _backgrounded=false;
+    if(_backgroundRelease!=null)unawaited(_resumeLiveFromBackground());
+  }
+  void _applyScreenState(Map<dynamic,dynamic> state){
+    if(!mounted||_exiting)return;
+    _screenActivityStarted=state['started']!=false;
+    final wasOff=_screenOff;
+    _screenOff=state['interactive']==false;
+    if(_screenOff){_tsLifecyclePaused=false;_suspendLive(screen:true);}
+    else if(wasOff||_backgroundRelease!=null){_maybeResumeLive();}
+  }
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state == AppLifecycleState.paused && (_afrSwitching || _externalPicker)) return;
-    if(_tsBuffer!=null&&state==AppLifecycleState.paused){_tsLifecyclePaused=true;return;}
-    if(_tsLifecyclePaused&&state==AppLifecycleState.resumed){_tsLifecyclePaused=false;if(mounted&&_tsBuffer!=null)unawaited(_tsResumePrompt());return;}
     if(state==AppLifecycleState.detached){unawaited(_close());return;}
     if(state==AppLifecycleState.paused){
-      if(_exiting||_closing!=null)return;
-      if(_editingGroupOrder)_finishGroupOrder();
-      if(_editingChannelOrder)_finishChannelOrder();
-      if(_recordingPlayback||_associationTesting)return;
-      _backgrounded=true;
-      final release=Future<void>.microtask(_releaseLiveForBackground);
-      _backgroundRelease=release;_closing=release;
-      debugPrint('[VisionIPTV] suspend live playback for HOME');
+      if(!_screenOff&&(_afrSwitching||_externalPicker))return;
+      _lifecycleInBackground=true;
+      if(!_screenOff&&_tsBuffer!=null){_tsLifecyclePaused=true;return;}
+      _suspendLive(screen:_screenOff);
     }else if(state==AppLifecycleState.resumed){
-      _backgrounded=false;
-      if(_backgroundRelease!=null)unawaited(_resumeLiveFromBackground());
+      _lifecycleInBackground=false;
+      if(_tsLifecyclePaused){_tsLifecyclePaused=false;if(mounted&&_tsBuffer!=null&&!_screenOff){unawaited(_tsResumePrompt());return;}}
+      _maybeResumeLive();
     }
   }
 
   @override
   void dispose() {
     _signalTimer?.cancel();
+    if(Platform.isAndroid&&!widget.settingsOnly)_screenNative.setMethodCallHandler(null);
     _pipNative.setMethodCallHandler(null);_pipDeadline?.cancel();_pipOkHold?.cancel();
     _syncRemoteNativeLive(clear:true);
     unawaited(_remoteStop());
