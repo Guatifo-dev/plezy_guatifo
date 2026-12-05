@@ -2,6 +2,7 @@ package com.edde746.plezy
 
 import android.app.Activity
 import android.graphics.Color
+import android.graphics.drawable.GradientDrawable
 import android.view.Gravity
 import android.view.TextureView
 import android.widget.FrameLayout
@@ -26,6 +27,19 @@ internal class VisionIptvPip(private val activity:Activity){
     private var player:ExoPlayer?=null
     private var overlay:FrameLayout?=null
     private var events:MethodChannel?=null
+    private var border:android.view.View?=null
+    private var corner=3
+    private var focused=false
+    private var moving=false
+    private fun updateDecoration(){
+        val frame=overlay?:return
+        val root=frame.parent as? FrameLayout?:return
+        val params=frame.layoutParams as FrameLayout.LayoutParams
+        params.gravity=(if(corner%2==0)Gravity.LEFT else Gravity.RIGHT) or (if(corner<2)Gravity.TOP else Gravity.BOTTOM)
+        val x=(root.width*0.025f).toInt();val y=(root.height*0.045f).toInt()
+        params.setMargins(x,y,x,y);frame.layoutParams=params
+        border?.background=GradientDrawable().apply{setColor(Color.TRANSPARENT);setStroke(if(focused||moving)(activity.resources.displayMetrics.density*3).toInt().coerceAtLeast(2) else 0,if(focused||moving)Color.WHITE else Color.TRANSPARENT)}
+    }
     fun register(messenger:BinaryMessenger){
         events=MethodChannel(messenger,"com.plezy/vision_internal_pip")
         events?.setMethodCallHandler{call,result->
@@ -38,6 +52,7 @@ internal class VisionIptvPip(private val activity:Activity){
                     "close"->{close();result.success(null)}
                     "visible"->{overlay?.visibility=if(call.argument<Boolean>("value")==true)android.view.View.VISIBLE else android.view.View.INVISIBLE;result.success(null)}
                     "audio"->{player?.volume=if(call.argument<Boolean>("enabled")==true)1f else 0f;result.success(null)}
+                    "decoration"->{corner=(call.argument<Int>("corner")?:corner).coerceIn(0,3);focused=call.argument<Boolean>("focused")==true;moving=call.argument<Boolean>("moving")==true;updateDecoration();result.success(null)}
                     else->result.notImplemented()
                 }
             }catch(e:Exception){close();result.error("PIP",e.javaClass.simpleName,null)}
@@ -55,7 +70,9 @@ internal class VisionIptvPip(private val activity:Activity){
         val params=FrameLayout.LayoutParams(width,height,Gravity.BOTTOM or Gravity.RIGHT).apply{
             rightMargin=(root.width*0.025f).toInt();bottomMargin=(root.height*0.045f).toInt()
         }
-        root.addView(frame,params);overlay=frame
+        val outline=android.view.View(activity).apply{isClickable=false;isFocusable=false}
+        frame.addView(outline,FrameLayout.LayoutParams(-1,-1));border=outline
+        root.addView(frame,params);overlay=frame;updateDecoration()
         val p=ExoPlayer.Builder(activity).build()
         player=p
         p.volume=0f
@@ -90,6 +107,6 @@ internal class VisionIptvPip(private val activity:Activity){
         val old=player;player=null
         try{old?.release()}catch(_:Exception){}
         overlay?.let{(it.parent as? android.view.ViewGroup)?.removeView(it)}
-        overlay=null
+        overlay=null;border=null
     }
 }
