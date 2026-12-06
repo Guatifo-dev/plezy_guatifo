@@ -272,6 +272,32 @@ class VisionRecordingAlarm : BroadcastReceiver() {
 }
 
 internal object VisionRecordingChannel {
+    // Read-only capability probe. No keys, channel URLs or license requests.
+    private fun drmCapabilities(): String {
+        val lines=mutableListOf("Android API: "+Build.VERSION.SDK_INT)
+        val schemes=listOf("ClearKey" to UUID.fromString("e2719d58-a985-b3c9-781a-b030af78d30e"),"Widevine" to UUID.fromString("edef8ba9-79d6-4ace-a3c8-27dcd51d21ed"))
+        for((name,uuid) in schemes){
+            var drm:android.media.MediaDrm?=null
+            try{
+                val supported=android.media.MediaDrm.isCryptoSchemeSupported(uuid)
+                lines.add("$name: "+if(supported)"compatible" else "no compatible")
+                if(!supported)continue
+                val instance=android.media.MediaDrm(uuid)
+                drm=instance
+                lines.add("$name versión: "+runCatching{instance.getPropertyString("version")}.getOrDefault("desconocida"))
+                if(Build.VERSION.SDK_INT>=29){
+                    try{
+                        instance.offlineLicenseKeySetIds
+                        lines.add("$name: consulta de licencias offline disponible")
+                    }catch(e:Exception){lines.add("$name offline: "+e.javaClass.simpleName)}
+                }else lines.add("$name: consulta offline no disponible en esta API")
+            }catch(e:Exception){lines.add("$name: "+e.javaClass.simpleName)}
+            finally{try{drm?.release()}catch(_:Exception){}}
+        }
+        lines.add("No verifica permiso de grabación ni adquisición de licencia")
+        for(line in lines)Log.i("VisionDRM",line)
+        return lines.joinToString("\n")
+    }
     fun register(context: Context, messenger: BinaryMessenger) {
         val c=context.applicationContext
         MethodChannel(messenger,"plezy/vision_recording").setMethodCallHandler { call,result ->
@@ -289,6 +315,7 @@ internal object VisionRecordingChannel {
                     "purgeEmpty" -> {VisionRecordingStore.purgeEmpty(c,call.argument<Boolean>("remote")==true);result.success(VisionRecordingStore.read(c).toString())}
                     "recoverFile" -> {VisionRecordingStore.recoverFile(c,call.argument<String>("name")!!);result.success(VisionRecordingStore.reconcile(c).toString())}
                     "diagnostics" -> result.success(VisionRecordingStore.diagnostic(c))
+                    "drmCapabilities" -> result.success(drmCapabilities())
                     "schedule" -> {
                         val job=JSONObject(call.argument<String>("job")!!)
                         VisionRecordingStore.schedule(c,call.argument<String>("key")!!,job)
