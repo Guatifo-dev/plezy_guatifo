@@ -460,18 +460,39 @@ class VisionRecordingService : Service() {
             if(!destroyed)handler.post { if(!destroyed){handler.removeCallbacks(tick);handler.post(tick)} }
         }
     }
+    // Preserve cause and suppressed exceptions without logging stream URLs or credentials.
+    private fun recordingFailureDetails(error:Throwable):String{
+        val seen=mutableSetOf<Throwable>()
+        val parts=mutableListOf<String>()
+        fun visit(e:Throwable,label:String){
+            if(parts.size>=8||!seen.add(e))return
+            val status=if(e is com.hierynomus.mssmb2.SMBApiException)" NTSTATUS=0x"+java.lang.Long.toHexString(e.statusCode) else ""
+            val hint=e.message.orEmpty().let{msg->
+                listOf("Stream ended","Short stream","Not MPEG-TS","Unsupported stream","Low storage","timed out","Connection reset","Broken pipe","Connection refused").filter{msg.contains(it,ignoreCase=true)}.joinToString(",")
+            }
+            val http=Regex("^HTTP [0-9]{3}$").find(e.message.orEmpty())?.value.orEmpty()
+            parts.add(label+e.javaClass.name+status+" "+hint+" "+http+" at "+e.stackTrace.take(3).joinToString(" | "))
+            e.cause?.let{visit(it,"cause: ")}
+            e.suppressed.forEach{visit(it,"suppressed: ")}
+        }
+        visit(error,"")
+        return parts.joinToString(" <- ")
+    }
     // Separate network writer: no intermediate video file on the Fire TV.
     private fun recordSmb(key:String,capture:Capture){
         val j=capture.job
         var bytes=0L
         var failure=false
         var reason=""
-        var failureArea="SMB"
+        var failureArea="conexión SMB"
+        var partNameForRecovery:String?=null
+        var targetForRecovery:Map<String,String>?=null
         val end=j.optLong("stop")
         val timeout=deadlines.schedule({capture.stop(true,closers)},maxOf(1,end-System.currentTimeMillis()),TimeUnit.MILLISECONDS)
         try{
             val targetJson=j.getJSONObject("smbTarget")
             val target=targetJson.keys().asSequence().associateWith{targetJson.getString(it)}
+            targetForRecovery=target
             VisionSmbChannel.withRecordingShare(this,target){disk,dir->
                 VisionSmbChannel.prepareRecordingFolder(disk,dir)
                 check(disk.shareInformation.freeSpace>VisionRecordingStore.RESERVE){"Low storage"}
@@ -482,6 +503,7 @@ class VisionRecordingService : Service() {
                 val stamp=java.text.SimpleDateFormat("yyyy-MM-dd_HH-mm-ss",java.util.Locale.US).format(java.util.Date())
                 val finalName="${stamp}_${channel}_${name}_${UUID.randomUUID().toString().take(6)}.ts"
                 val partName=finalName+".part"
+                partNameForRecovery=partName
                 val partial=VisionSmbChannel.recordingPath(dir,partName)
                 val finished=VisionSmbChannel.recordingPath(dir,finalName)
                 if(capture.stopped||capture.completed)throw IOException("Cancelled")
@@ -500,7 +522,7 @@ class VisionRecordingService : Service() {
                     while(n<probe.size){val count=input.read(probe,n,probe.size-n);if(count<0)throw IOException("Short stream");n+=count}
                     if(listOf(0,188,376).any{(probe[it].toInt() and 255)!=0x47})throw IOException("Not MPEG-TS")
                     if(capture.stopped||capture.completed)throw IOException("Cancelled")
-                    failureArea="SMB"
+                    failureArea="escritura SMB"
                     VisionRecordingStore.patch(this,key){it.put("smbPartial",partName)}
                     disk.openFile(partial,EnumSet.of(AccessMask.GENERIC_WRITE),null,SMB2ShareAccess.ALL,SMB2CreateDisposition.FILE_CREATE,null).use{file->
                         file.outputStream.buffered(256*1024).use{output->
@@ -509,13 +531,13 @@ class VisionRecordingService : Service() {
                             VisionRecordingStore.event(this,"SMB first MPEG-TS bytes written")
                             val buffer=ByteArray(64*1024)
                             var lastUpdate=android.os.SystemClock.elapsedRealtime()
-                            try{
+                            run {
                                 while(!capture.stopped&&!capture.completed&&System.currentTimeMillis()<end){
                                     failureArea="flujo del proveedor"
                                     val count=try{input.read(buffer)}catch(e:IOException){if(capture.stopped||capture.completed)break else throw e}
                                     if(count<0){if(capture.stopped||capture.completed)break else throw IOException("Stream ended")}
                                     if(capture.stopped||capture.completed)break
-                                    failureArea="SMB"
+                                    failureArea="escritura SMB"
                                     output.write(buffer,0,count);bytes+=count
                                     val now=android.os.SystemClock.elapsedRealtime()
                                     if(now-lastUpdate>=3000){
@@ -525,11 +547,13 @@ class VisionRecordingService : Service() {
                                         lastUpdate=now
                                     }
                                 }
-                            }finally{output.flush()}
+                                failureArea="cierre SMB"
+                                output.flush()
+                            }
                         }
                     }
                 }
-                failureArea="SMB"
+                failureArea="finalización SMB"
                 // A successfully closed remote stream can now be published as .ts.
                 disk.openFile(partial,EnumSet.of(AccessMask.DELETE),null,SMB2ShareAccess.ALL,SMB2CreateDisposition.FILE_OPEN,null).use{it.rename(finished,false)}
                 VisionRecordingStore.patch(this,key){it.put("smbFile",finalName);it.remove("smbPartial");it.put("bytes",bytes)}
@@ -545,12 +569,41 @@ class VisionRecordingService : Service() {
             failure=true
             reason=if(e.message=="Low storage")"Espacio insuficiente en SMB (reserva 500 MB)" else "Error de "+failureArea+": "+e.javaClass.simpleName
             VisionRecordingStore.event(this,reason)
+            VisionRecordingStore.event(this,"Capture diagnostic: "+recordingFailureDetails(e))
+            val part=partNameForRecovery
+            val target=targetForRecovery
+            if(part!=null&&target!=null){
+                try{
+                    VisionSmbChannel.withRecordingShare(this,target){disk,dir->
+                        val finalName=part.removeSuffix(".part")
+                        val source=VisionSmbChannel.recordingPath(dir,part)
+                        val finished=VisionSmbChannel.recordingPath(dir,finalName)
+                        if(disk.fileExists(source)&&!disk.fileExists(finished)){
+                            disk.openFile(source,EnumSet.of(AccessMask.GENERIC_READ,AccessMask.DELETE),null,EnumSet.noneOf(SMB2ShareAccess::class.java),SMB2CreateDisposition.FILE_OPEN,null).use{file->
+                                val probe=ByteArray(377)
+                                if(file.read(probe,0L,0,probe.size)==probe.size&&listOf(0,188,376).all{(probe[it].toInt() and 255)==0x47})file.rename(finished,false)
+                            }
+                        }
+                        if(disk.fileExists(finished)&&!disk.fileExists(source)){
+                            val size=disk.getFileInformation(finished).standardInformation.endOfFile
+                            if(size>=377){
+                                bytes=size
+                                VisionRecordingStore.patch(this,key){it.put("smbFile",finalName);it.remove("smbPartial");it.put("bytes",size)}
+                                val meta=JSONObject(j.toString()).put("bytes",size).put("captureEnd",System.currentTimeMillis())
+                                    .put("captureStart",j.optLong("captureStart",j.optLong("start"))).put("state","interrupted").put("reason",reason)
+                                try{VisionSmbChannel.publishRecording(disk,dir,finalName,meta)}catch(metaError:Exception){VisionRecordingStore.event(this,"Partial metadata: "+recordingFailureDetails(metaError))}
+                                VisionRecordingStore.event(this,"Partial SMB recording recovered; bytes="+size)
+                            }
+                        }
+                    }
+                }catch(recovery:Exception){VisionRecordingStore.event(this,"Partial SMB recovery deferred: "+recordingFailureDetails(recovery))}
+            }
         }finally{
             timeout.cancel(false);try{capture.connection?.disconnect()}catch(_:Exception){}
             try{
                 VisionRecordingStore.patch(this,key){
                     it.put("writing",false);it.put("captureEnd",System.currentTimeMillis());it.put("bytes",bytes)
-                    it.put("state",when{failure||bytes==0L->"failed";capture.stopped->"stopped";capture.completed||System.currentTimeMillis()>=end->"completed";else->"interrupted"})
+                    it.put("state",when{bytes==0L->"failed";failure->"interrupted";capture.stopped->"stopped";capture.completed||System.currentTimeMillis()>=end->"completed";else->"interrupted"})
                     if(reason.isNotEmpty())it.put("reason",reason)
                 }
             }catch(e:Exception){VisionRecordingStore.event(this,"SMB final state write failed: "+e.javaClass.simpleName)}

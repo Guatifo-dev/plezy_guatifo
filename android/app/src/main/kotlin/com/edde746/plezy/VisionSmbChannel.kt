@@ -208,7 +208,7 @@ object VisionSmbChannel {
   }
   internal fun publishRecording(disk:DiskShare,dir:String,name:String,job:JSONObject){
     val metadata=JSONObject().put("version",1).put("smbFile",name)
-    for(k in listOf("title","name","poster","logo","displayLogo","coloredTitle","subtitle","description","year","sourceLabel","start","stop","programmeStart","programmeStop","captureStart","captureEnd","bytes","state")){
+    for(k in listOf("title","name","poster","logo","displayLogo","coloredTitle","subtitle","description","year","sourceLabel","start","stop","programmeStart","programmeStop","captureStart","captureEnd","reason","bytes","state")){
       if(job.has(k))metadata.put(k,job.get(k))
     }
     val target=sidecar(dir,name)
@@ -239,12 +239,12 @@ object VisionSmbChannel {
           if(meta.optInt("version")!=1||meta.optString("smbFile")!=name)continue
           // Construct a strict allowlist; do not import scheduler state.
           val row=JSONObject()
-          for(k in listOf("title","name","poster","logo","displayLogo","coloredTitle","subtitle","description","year","sourceLabel","start","stop","programmeStart","programmeStop","captureStart","captureEnd")){
+          for(k in listOf("title","name","poster","logo","displayLogo","coloredTitle","subtitle","description","year","sourceLabel","start","stop","programmeStart","programmeStop","captureStart","captureEnd","reason")){
             if(meta.has(k))row.put(k,meta.get(k))
           }
           row.put("title",meta.optString("title",name)).put("name",meta.optString("name","SMB"))
             .put("start",meta.optLong("start",0)).put("stop",meta.optLong("stop",0))
-            .put("url","").put("state",if(meta.optString("state")=="stopped")"stopped" else "completed")
+            .put("url","").put("state",if(meta.optString("state") in listOf("stopped","interrupted","failed"))meta.optString("state") else "completed")
             .put("storage","smb").put("smbFile",name).put("smbTarget",JSONObject(target))
             .put("bytes",disk.getFileInformation(file).standardInformation.endOfFile)
           result.put("smb:"+name,row)
@@ -329,7 +329,7 @@ object VisionSmbChannel {
     fun close(){try{file.close()}finally{try{disk.close()}finally{try{connection.close()}finally{client.close()}}}}
   }
   private fun openReader(context:Context,target:Map<String,String>,name:String,growing:Boolean=false):Map<String,Any>{
-    require(name.endsWith(".ts")||(!growing&&name.endsWith(".mkv"))||(growing&&name.endsWith(".ts.part")))
+    require(name.endsWith(".ts")||(!growing&&name.endsWith(".mkv"))||name.endsWith(".ts.part"))
     val prefs=context.getSharedPreferences("vision_smb",Context.MODE_PRIVATE)
     val host=prefs.getString("host","").orEmpty()
     val user=prefs.getString("user","").orEmpty()
@@ -352,8 +352,9 @@ object VisionSmbChannel {
       val conn=client.connect(host);connection=conn
       val session=conn.authenticate(AuthenticationContext(user,password,domain))
       val shared=session.connectShare(share) as DiskShare;disk=shared
-      val actual=if(growing&&name.endsWith(".part")&&!shared.fileExists(remote))remote.removeSuffix(".part") else remote
-      val opened=shared.openFile(actual,EnumSet.of(AccessMask.GENERIC_READ),null,SMB2ShareAccess.ALL,SMB2CreateDisposition.FILE_OPEN,null);file=opened
+      val actual=if(name.endsWith(".part")&&!shared.fileExists(remote))remote.removeSuffix(".part") else remote
+      val sharing=if(!growing&&actual.endsWith(".part"))EnumSet.of(SMB2ShareAccess.FILE_SHARE_READ) else SMB2ShareAccess.ALL
+      val opened=shared.openFile(actual,EnumSet.of(AccessMask.GENERIC_READ),null,sharing,SMB2CreateDisposition.FILE_OPEN,null);file=opened
       val size=opened.getFileInformation().standardInformation.endOfFile
       require(size>0||growing)
       val id=UUID.randomUUID().toString()

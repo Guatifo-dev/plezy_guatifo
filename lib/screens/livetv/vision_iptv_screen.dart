@@ -1722,7 +1722,7 @@ Future<List<VisionDiscoverRecording>> loadVisionDiscoverRecordings({bool refresh
   for(final e in entries){
     final j=Map<String,dynamic>.from(e.value),growing=['recording','stopping'].contains(j['state']),remote=j['storage']=='smb';
     if(growing&&!(prefs.getBool('vision_iptv_exo')??true))continue;
-    final path=remote?(growing?j['smbPartial']:j['smbFile']):(growing?j['partial']:j['path']);
+    final path=remote?(growing?j['smbPartial']:j['smbFile']??j['smbPartial']):(growing?j['partial']:j['path']??j['partial']);
     if(path is! String||path.isEmpty)continue;
     if(await _visionRecorder.fileSize(j)<=0)continue;
     final progress=prefs.getStringList(_recordingProgressKey(e.key))??[];
@@ -1759,7 +1759,7 @@ class _DiscoverRecordingSource {
   String? url;
   Future<void> start()async{
     final j=playbackJob,remote=j['storage']=='smb';
-    final path=playbackPath??((remote?(recording.growing?j['smbPartial']:j['smbFile']):(recording.growing?j['partial']:j['path'])) as String);
+    final path=playbackPath??((remote?(recording.growing?j['smbPartial']:j['smbFile']??j['smbPartial']):(recording.growing?j['partial']:j['path']??j['partial'])) as String);
     if(recording.growing){chase=_VisionChasePlayback(recording.id,path,remote:remote);await chase!.start();url=chase!.url;}
     else if(remote){smb=_VisionSmbPlayback(j);await smb!.start();url=smb!.url;}
     else{url=Uri.file(path).toString();}
@@ -1777,7 +1777,7 @@ Future<void> openVisionDiscoverRecording(BuildContext context,VisionDiscoverReco
   await PlexTrailerPreview.stop();
   if(!context.mounted)return;
   String? selected;
-  if(!r.growing){final original=(r.job['storage']=='smb'?r.job['smbFile']:r.job['path']) as String?;if(original==null)return;selected=await _chooseRecordingPath(context,r.job,original);if(selected==null||!context.mounted)return;}
+  if(!r.growing){final original=(r.job['storage']=='smb'?(r.job['smbFile']??r.job['smbPartial']):(r.job['path']??r.job['partial'])) as String?;if(original==null)return;selected=await _chooseRecordingPath(context,r.job,original);if(selected==null||!context.mounted)return;}
   await Navigator.of(context).push(MaterialPageRoute<void>(builder:(_)=>_DiscoverRecordingRoute(recording:r,playbackPath:selected)));
 }
 class _DiscoverRecordingRoute extends StatefulWidget {
@@ -5822,10 +5822,11 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
         final length=bytes>0?' · ${_recordingSize(bytes)}':'';
         final destination=j['storage']=='smb'?' · SMB':' · Local';
         final duration=j['captureStart'] is int&&j['captureEnd'] is int?' · ${Duration(milliseconds:(j['captureEnd'] as int)-(j['captureStart'] as int)).inMinutes} min':'';
-        return '${labels[j['state']]??''} · ${j['name']} · ${_dateLabel(date)} ${_clock(date)}$destination$length$duration';
+        final state=bytes>0&&['failed','interrupted'].contains(j['state'])?'Grabación parcial':labels[j['state']]??'';
+        return '$state · ${j['name']} · ${_dateLabel(date)} ${_clock(date)}$destination$length$duration';
       }
       List<(int,String,IconData)> actions(Map j,int bytes)=>[
-        if(j['storage']=='smb'?(!_visionRecorder.active(j)?j['smbFile'] is String&&bytes>0:widget.useExoPlayer&&j['smbPartial'] is String&&bytes>0&&['recording','stopping'].contains(j['state'])):bytes>0&&(!_visionRecorder.active(j)||(widget.useExoPlayer&&['recording','stopping'].contains(j['state']))))(2,_visionRecorder.active(j)?'Reproducir desde el principio':'Reproducir',Icons.play_arrow),
+        if(j['storage']=='smb'?(!_visionRecorder.active(j)?(j['smbFile']??j['smbPartial']) is String&&bytes>0:widget.useExoPlayer&&j['smbPartial'] is String&&bytes>0&&['recording','stopping'].contains(j['state'])):bytes>0&&(!_visionRecorder.active(j)||(widget.useExoPlayer&&['recording','stopping'].contains(j['state']))))(2,_visionRecorder.active(j)?'Reproducir desde el principio':'Reproducir',Icons.play_arrow),
         if(!_visionRecorder.active(j))(3,'Eliminar',Icons.delete_outline),
         if(j['state']=='scheduled'||j['state']=='recording')(1,j['state']=='scheduled'?'Cancelar grabación':'Detener grabación',Icons.stop),
       ];
@@ -5846,7 +5847,7 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
     if(_switching||_sourceOpening||_sharedTransition||_closing!=null||!mounted)return;
     final growing=['recording','stopping'].contains(j['state']);
     final remote=j['storage']=='smb';
-    final original=(remote?(growing?j['smbPartial']:j['smbFile']):(growing?j['partial']:j['path'])) as String?;
+    final original=(remote?(growing?j['smbPartial']:j['smbFile']??j['smbPartial']):(growing?j['partial']:j['path']??j['partial'])) as String?;
     if(original==null||(!remote&&await _visionRecorder.fileSize(j)==0)||!mounted)return;
     if(growing&&!widget.useExoPlayer)return;
     final path=growing?original:await _chooseRecordingPath(context,j,original);
