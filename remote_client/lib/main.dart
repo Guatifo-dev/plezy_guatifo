@@ -35,6 +35,22 @@ class RemoteApi{
   return result;
  }
 }
+// The server supplies encrypted player envelopes, not plaintext stream URLs.
+class OfflineRemoteApi extends RemoteApi{
+ OfflineRemoteApi(super.host,super.secret,this.channels):super(port:8766);
+ final List<Map<String,dynamic>> channels;
+ @override Future<Map<String,dynamic>> call(String path,{Map<String,String>? query,Map<String,dynamic>? data})async{
+  if(path=='/v1/playback/release'||path=='/v1/playback/renew')return {'ok':true};
+  if(path!='/v1/playback')throw Exception('Función disponible solo con el Fire TV conectado');
+  final channel=channels.firstWhere((c)=>c['id']==data?['channel'],orElse:()=>throw Exception('Canal no sincronizado'));
+  final all=(channel['offlineSources'] as List? ?? []).whereType<Map>().map((e)=>Map<String,dynamic>.from(e)).toList();
+  final requested=data?['source']?.toString(),skip=(data?['skip'] as List? ?? []).map((e)=>e.toString()).toSet();
+  final auto=channel['failover']==true;
+  final candidates=all.where((s)=>!skip.contains(s['source'].toString())&&(requested!=null?s['source']==requested:auto||s['source']==channel['offlinePrimary'])).toList();
+  if(candidates.isEmpty)throw Exception('No hay fuentes directas compatibles en la copia sincronizada');
+  return {...candidates.first,'failover':auto,'timeout':channel['timeout'],'notice':channel['notice'],'sources':[for(final s in all){'id':s['source'],'label':s['sourceLabel']}]};
+ }
+}
 class RemoteHome extends StatefulWidget{
  const RemoteHome({super.key});
  @override State<RemoteHome> createState()=>_RemoteHomeState();
@@ -42,6 +58,10 @@ class RemoteHome extends StatefulWidget{
 class _RemoteHomeState extends State<RemoteHome>{
  final host=TextEditingController(),secret=TextEditingController(),search=TextEditingController();
  RemoteApi? api;
+ Timer? connectionTimer;
+ bool offline=false,connecting=false,showPairing=false;
+ DateTime? lastSync;
+ String get cacheKey=>'remote_catalog_v1';
  bool busy=false,hide=true,favorites=false;
  int tab=0,port=8765;
  String message='';String? group,source;
@@ -53,30 +73,61 @@ class _RemoteHomeState extends State<RemoteHome>{
  String norm(String v)=>v.toLowerCase().replaceAll(RegExp('[áàäâ]'),'a').replaceAll(RegExp('[éèëê]'),'e').replaceAll(RegExp('[íìïî]'),'i').replaceAll(RegExp('[óòöô]'),'o').replaceAll(RegExp('[úùüû]'),'u');
  List<Map<String,dynamic>> channels=[],recordings=[];
  List<Map<String,dynamic>> rows(dynamic value)=>(value as List? ?? []).map((e)=>Map<String,dynamic>.from(e as Map)).toList();
- @override void initState(){super.initState();restore();recordingTimer=Timer.periodic(const Duration(seconds:5),(_){if(tab==1)unawaited(refreshRecordings());});}
- Future<void> restore()async{try{final p=await SharedPreferences.getInstance();final key=await storage.read(key:'remote_secret');if(!mounted)return;port=p.getInt('remote_port')==8766?8766:8765;host.text=p.getString('host')??'';secret.text=key??'';if(host.text.isNotEmpty&&secret.text.isNotEmpty)await connect();}catch(e){if(mounted)setState(()=>message=error(e));}}
- Future<void> unlink()async{await storage.delete(key:'remote_secret');final p=await SharedPreferences.getInstance();await p.remove('host');await p.remove('remote_port');if(mounted)setState((){api=null;port=8765;channels=[];recordings=[];secret.clear();host.clear();message='';});}
+ @override void initState(){super.initState();restore();recordingTimer=Timer.periodic(const Duration(seconds:5),(_){if(tab==1&&!offline)unawaited(refreshRecordings());});connectionTimer=Timer.periodic(const Duration(seconds:20),(_)=>unawaited(checkConnection()));}
+ Future<void> restore()async{try{
+  final p=await SharedPreferences.getInstance();final key=await storage.read(key:'remote_secret');if(!mounted)return;
+  port=p.getInt('remote_port')==8766?8766:8765;host.text=p.getString('host')??'';secret.text=key??'';
+  if(host.text.isNotEmpty&&secret.text.isNotEmpty){
+   await loadCache();await connect(automatic:true);
+  }
+ }catch(e){if(mounted)setState(()=>message=error(e));}}
+ Future<void> loadCache()async{
+  try{
+   final p=await SharedPreferences.getInstance();final raw=p.getString(cacheKey);if(raw==null||port!=8766)return;
+   final doc=jsonDecode(raw) as Map;
+   if(doc['host']!=host.text.trim()||doc['fingerprint']!=sha256.convert(utf8.encode(secret.text.trim().toLowerCase())).toString())return;
+   final items=rows(doc['items']);if(!mounted||items.isEmpty)return;
+   setState((){channels=items;lastSync=DateTime.tryParse(doc['synced']?.toString()??'');offline=true;api=OfflineRemoteApi(host.text.trim(),secret.text.trim().toLowerCase(),items);tab=0;recordings=[];programmes=[];});
+  }catch(_){}
+ }
+ Future<void> checkConnection()async{
+  if(!mounted||busy||connecting||showPairing||host.text.isEmpty||secret.text.isEmpty)return;
+  if(offline){await connect(automatic:true);return;}
+  final client=api;if(client==null)return;
+  try{await client.call('/v1/status').timeout(const Duration(seconds:5));}
+  on TimeoutException{if(mounted&&identical(api,client))await loadCache();}
+  on http.ClientException{if(mounted&&identical(api,client))await loadCache();}
+  catch(_){}
+ }
+ Future<void> unlink()async{await storage.delete(key:'remote_secret');final p=await SharedPreferences.getInstance();await p.remove('host');await p.remove('remote_port');await p.remove(cacheKey);if(mounted)setState((){api=null;offline=false;showPairing=false;lastSync=null;port=8765;channels=[];recordings=[];programmes=[];secret.clear();host.clear();message='';});}
  Future<void> scan()async{final raw=await Navigator.push<String>(context,MaterialPageRoute(builder:(_)=>const ScanPage()));if(raw==null||!mounted)return;try{final data=jsonDecode(raw) as Map;host.text=data['host'] as String;secret.text=data['secret'] as String;await connect();}catch(_){if(mounted)setState(()=>message='QR de emparejamiento no válido');}}
- @override void dispose(){recordingTimer?.cancel();host.dispose();secret.dispose();search.dispose();programmeSearch.dispose();super.dispose();}
+ @override void dispose(){recordingTimer?.cancel();connectionTimer?.cancel();host.dispose();secret.dispose();search.dispose();programmeSearch.dispose();super.dispose();}
  String error(Object e)=>e.toString().replaceFirst('Exception: ','');
- Future<void> connect()async{
+ Future<void> connect({bool automatic=false})async{
+  if(connecting)return;
   final ip=host.text.trim(),key=secret.text.trim().toLowerCase();
   final parts=ip.split('.').map(int.tryParse).toList();
   if(parts.length!=4||parts.any((p)=>p==null||p<0||p>255)||!(parts[0]==10||parts[0]==192&&parts[1]==168||parts[0]==172&&(parts[1]??0)>=16&&(parts[1]??0)<=31)||!RegExp(r'^[a-f0-9]{32}$').hasMatch(key)){setState(()=>message='Introduce la IP local y la clave de 32 caracteres que muestra el Fire TV.');return;}
-  setState((){busy=true;message='';});
+  connecting=true;
+  if(!automatic||!offline)setState((){busy=true;message='';});
   try{
    final client=RemoteApi(ip,key,port:port);
-   await client.call('/v1/status');
+   final status=await client.call('/v1/status').timeout(const Duration(seconds:5));
+   final hybrid=client.native&&status['offlineCatalog']==true;
    final result=<Map<String,dynamic>>[];
    for(var offset=0;;offset+=200){
-    final response=await client.call('/v1/channels',query:{'offset':'$offset'});
+    final response=await client.call(hybrid?'/v1/offline-catalog':'/v1/channels',query:{'offset':'$offset'});
     final page=rows(response['items']);result.addAll(page);
     if(page.isEmpty||result.length>=(response['total'] as num))break;
    }
    final prefs=await SharedPreferences.getInstance();await prefs.setString('host',ip);await prefs.setInt('remote_port',port);await storage.write(key:'remote_secret',value:key);
-   if(mounted)setState((){api=client;channels=result;recordings=[];programmes=[];tab=0;group=null;source=null;favorites=false;});
-  }catch(e){if(mounted)setState(()=>message=error(e));}
-  finally{if(mounted)setState(()=>busy=false);}
+   final synced=DateTime.now();
+   if(hybrid)await prefs.setString(cacheKey,jsonEncode({'host':ip,'fingerprint':sha256.convert(utf8.encode(key)).toString(),'synced':synced.toIso8601String(),'items':result}));
+   if(mounted)setState((){api=client;offline=false;showPairing=false;lastSync=hybrid?synced:null;channels=result;recordings=[];programmes=[];tab=0;if(!automatic){group=null;source=null;favorites=false;}if(source!=null&&!result.any((c)=>sourceKey(c)==source)){source=null;group=null;}if(group!=null&&!result.any((c)=>groupKey(c)==group))group=null;message='';});
+  }catch(e){
+   if(mounted&&!offline)setState(()=>message=error(e));
+  }
+  finally{connecting=false;if(mounted)setState(()=>busy=false);}
  }
  Timer? recordingTimer;
  bool refreshingRecordings=false;
@@ -110,7 +161,7 @@ class _RemoteHomeState extends State<RemoteHome>{
  }
  String time(dynamic ms){if(ms is! num)return '';final d=DateTime.fromMillisecondsSinceEpoch(ms.toInt());return '${d.day}/${d.month} · ${d.hour.toString().padLeft(2,'0')}:${d.minute.toString().padLeft(2,'0')}';}
  Future<void> guide(Map<String,dynamic> channel)async{
-  final client=api;if(client==null)return;
+  final client=api;if(client==null||offline)return;
   await Navigator.push(context,MaterialPageRoute(builder:(_)=>GuidePage(client:client,channel:channel)));
  }
  Future<void> findProgrammes()async{
@@ -132,12 +183,12 @@ class _RemoteHomeState extends State<RemoteHome>{
  }
  Widget logo(Map<String,dynamic> c){final url=c['logo']?.toString()??'';return SizedBox(width:48,height:40,child:url.startsWith('http://')||url.startsWith('https://')?Image.network(url,fit:BoxFit.contain,errorBuilder:(_,__,___)=>const Icon(Icons.tv)):const Icon(Icons.tv));}
  @override Widget build(BuildContext context){
-  final connected=api!=null;
+  final connected=api!=null&&!showPairing;
   final sources=<String,String>{for(final c in channels)sourceKey(c):c['source'].toString()};
   final groups=<String,String>{for(final c in channels)if(source==null||sourceKey(c)==source)groupKey(c):source==null?"${c['source']} · ${c['group']}":c['group'].toString()};
   final visible=channels.where((c)=>(favorites?c['favorite']==true:(source==null||sourceKey(c)==source)&&(group==null||group==groupKey(c)))&&norm('${c['name']} ${c['source']}').contains(norm(search.text))).toList();
   if(favorites)visible.sort((a,b)=>(a['favoriteRank'] as num? ?? 999999).compareTo(b['favoriteRank'] as num? ?? 999999));
-  return PopScope(canPop:false,onPopInvokedWithResult:(didPop,_)async{if(!didPop){await const MethodChannel('plezyvision.remote/task').invokeMethod<void>('background');}},child:Scaffold(appBar:AppBar(title:const Text('PlezyVision Remote'),actions:[if(connected)IconButton(icon:const Icon(Icons.swap_horiz),tooltip:'Cambiar servidor',onPressed:busy?null:(){setState((){api=null;channels=[];recordings=[];programmes=[];tab=0;message='';});}),if(connected)IconButton(icon:const Icon(Icons.link_off),tooltip:'Desconectar',onPressed:busy?null:unlink)]),body:SafeArea(child:!connected?ListView(padding:const EdgeInsets.all(24),children:[
+  return PopScope(canPop:false,onPopInvokedWithResult:(didPop,_)async{if(!didPop){await const MethodChannel('plezyvision.remote/task').invokeMethod<void>('background');}},child:Scaffold(appBar:AppBar(title:const Text('PlezyVision Remote'),actions:[if(connected)IconButton(icon:const Icon(Icons.swap_horiz),tooltip:'Cambiar servidor',onPressed:busy?null:(){setState((){showPairing=true;message='';});}),if(connected)IconButton(icon:const Icon(Icons.link_off),tooltip:'Desconectar',onPressed:busy?null:unlink)]),body:SafeArea(child:!connected?ListView(padding:const EdgeInsets.all(24),children:[
    const Icon(Icons.tv,size:72,color:Colors.deepOrangeAccent),const SizedBox(height:20),Text('Conectar con tu Fire TV',style:Theme.of(context).textTheme.headlineSmall),const SizedBox(height:12),const Text('En TV en vivo → Ajustes IPTV → Grabaciones → PlezyVision Remote, activa el servidor. Mantén IPTV abierto durante esta primera prueba.'),const SizedBox(height:20),
    TextField(controller:host,decoration:const InputDecoration(labelText:'IP del Fire TV',hintText:'192.168.1.20',border:OutlineInputBorder()),keyboardType:TextInputType.url),const SizedBox(height:12),
    TextField(controller:secret,obscureText:hide,autocorrect:false,enableSuggestions:false,decoration:InputDecoration(labelText:'Clave de emparejamiento',border:const OutlineInputBorder(),suffixIcon:IconButton(onPressed:()=>setState(()=>hide=!hide),icon:Icon(hide?Icons.visibility:Icons.visibility_off)))),const SizedBox(height:16),
@@ -146,13 +197,14 @@ class _RemoteHomeState extends State<RemoteHome>{
    const SizedBox(height:16),
    FilledButton.icon(onPressed:busy?null:connect,icon:const Icon(Icons.link),label:const Text('Conectar')),OutlinedButton.icon(onPressed:busy?null:scan,icon:const Icon(Icons.qr_code_scanner),label:const Text('Escanear QR')),if(busy)const LinearProgressIndicator(),if(message.isNotEmpty)Padding(padding:const EdgeInsets.only(top:12),child:Text(message,style:TextStyle(color:Theme.of(context).colorScheme.error))),const SizedBox(height:20),const Text('Versión experimental · Solo red local de confianza. No abras el puerto en el router.'),
   ]):Column(children:[
-   ListTile(leading:const Icon(Icons.tv,color:Colors.greenAccent),title:Text('Fire TV · ${host.text}'),subtitle:Text('${channels.length} canales · ${api!.native?"Nativo (Kotlin) · 8766":"Original (Dart) · 8765"}')),
+   ListTile(leading:Icon(offline?Icons.wifi_off:Icons.tv,color:offline?Colors.orangeAccent:Colors.greenAccent),title:Text(offline?'Modo autónomo':'Fire TV · ${host.text}'),subtitle:Text(offline?'${channels.length} canales · copia ${time(lastSync?.millisecondsSinceEpoch)}':'${channels.length} canales · ${api!.native?"Nativo (Kotlin) · 8766":"Original (Dart) · 8765"}'),trailing:IconButton(icon:const Icon(Icons.sync),tooltip:'Sincronizar con Fire TV',onPressed:busy?null:()=>connect(automatic:true))),
+   if(offline)const Padding(padding:EdgeInsets.symmetric(horizontal:12,vertical:4),child:Text('Reproducción directa. No se pueden verificar las conexiones ocupadas en el Fire TV. Respeta los límites del proveedor.')),
    if(busy)const LinearProgressIndicator(),if(message.isNotEmpty)Padding(padding:const EdgeInsets.all(8),child:Text(message)),
    if(tab==0)...[
     Padding(padding:const EdgeInsets.all(12),child:TextField(controller:search,onChanged:(_)=>setState((){}),decoration:const InputDecoration(prefixIcon:Icon(Icons.search),labelText:'Buscar canales',border:OutlineInputBorder()))),
     Padding(padding:const EdgeInsets.symmetric(horizontal:12),child:Row(children:[FilterChip(label:const Text('Favoritos'),selected:favorites,onSelected:(v)=>setState((){favorites=v;source=null;group=null;})),const SizedBox(width:8),Expanded(child:DropdownButton<String>(isExpanded:true,value:source,hint:const Text('Todas las listas'),items:[const DropdownMenuItem<String>(value:null,child:Text('Todas las listas')),for(final e in sources.entries)DropdownMenuItem(value:e.key,child:Text(e.value,overflow:TextOverflow.ellipsis))],onChanged:favorites?null:(v)=>setState((){source=v;group=null;})))])),
     if(!favorites)Padding(padding:const EdgeInsets.symmetric(horizontal:12),child:DropdownButton<String>(isExpanded:true,value:group,hint:const Text('Todos los grupos'),items:[const DropdownMenuItem<String>(value:null,child:Text('Todos los grupos')),for(final e in groups.entries)DropdownMenuItem(value:e.key,child:Text(e.value,overflow:TextOverflow.ellipsis))],onChanged:(v)=>setState(()=>group=v))),
-    Expanded(child:ListView.builder(itemCount:visible.length,itemBuilder:(_,i){final c=visible[i];return ListTile(leading:logo(c),title:Text(c['name']?.toString()??''),subtitle:Text('${c['source']} · ${c['group']}'),trailing:Row(mainAxisSize:MainAxisSize.min,children:[if(api!.native)IconButton(icon:const Icon(Icons.play_circle_outline),tooltip:'Reproducir',onPressed:()=>playChannel(visible,i)),const Icon(Icons.chevron_right)]),onTap:()=>guide(c));})),
+    Expanded(child:ListView.builder(itemCount:visible.length,itemBuilder:(_,i){final c=visible[i];return ListTile(leading:logo(c),title:Text(c['name']?.toString()??''),subtitle:Text('${c['source']} · ${c['group']}'),trailing:Row(mainAxisSize:MainAxisSize.min,children:[if(api!.native)IconButton(icon:const Icon(Icons.play_circle_outline),tooltip:'Reproducir',onPressed:offline&&(c['offlineSources'] as List? ?? []).isEmpty?null:()=>playChannel(visible,i)),if(!offline)const Icon(Icons.chevron_right)]),onTap:offline?((c['offlineSources'] as List? ?? []).isEmpty?null:()=>playChannel(visible,i)):()=>guide(c));})),
    ]else if(tab==2)...[
     Padding(padding:const EdgeInsets.all(12),child:TextField(controller:programmeSearch,onSubmitted:(_)=>findProgrammes(),decoration:InputDecoration(labelText:'Buscar programas EPG',border:const OutlineInputBorder(),suffixIcon:IconButton(onPressed:busy?null:findProgrammes,icon:const Icon(Icons.search))))),
     Expanded(child:ListView.builder(itemCount:programmes.length,itemBuilder:(_,i){final p=programmes[i];return Card(child:ExpansionTile(leading:logo(p),title:EpgColorText((p['coloredTitle']??p['title']??'').toString()),subtitle:Text('${p['name']} · ${time(p['start'])}'),children:[ProgrammeDetails(programme:p),RecordingControl(client:api!,programme:p,channel:p['channel'].toString())]));})),
@@ -160,7 +212,7 @@ class _RemoteHomeState extends State<RemoteHome>{
     Align(alignment:Alignment.centerRight,child:TextButton.icon(onPressed:busy?null:loadRecordings,icon:const Icon(Icons.refresh),label:const Text('Actualizar'))),
     Expanded(child:ListView.builder(itemCount:recordings.length,itemBuilder:(_,i){final r=recordings[i];return RecordingSwipeRow(key:ValueKey(r['id']),recording:r,time:time(r['start']),onManage:()=>manageRecording(r),onDelete:()=>deleteRecording(r),onInfo:()=>recordingInfo(r));})),
    ],
-  ])),bottomNavigationBar:connected?NavigationBar(selectedIndex:tab,onDestinationSelected:(v){setState(()=>tab=v);if(v==1)loadRecordings();},destinations:const [NavigationDestination(icon:Icon(Icons.tv),label:'Canales y EPG'),NavigationDestination(icon:Icon(Icons.video_library),label:'Grabaciones'),NavigationDestination(icon:Icon(Icons.search),label:'Buscar EPG')]):null));
+  ])),bottomNavigationBar:connected?NavigationBar(selectedIndex:tab,onDestinationSelected:(v){if(offline&&v!=0){ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content:Text('Disponible cuando se conecte el Fire TV')));return;}setState(()=>tab=v);if(v==1)loadRecordings();},destinations:const [NavigationDestination(icon:Icon(Icons.tv),label:'Canales y EPG'),NavigationDestination(icon:Icon(Icons.video_library),label:'Grabaciones'),NavigationDestination(icon:Icon(Icons.search),label:'Buscar EPG')]):null));
  }
 }
 

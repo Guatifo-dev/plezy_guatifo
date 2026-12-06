@@ -359,6 +359,34 @@ class VisionRemoteProbeService : Service() {
             .put("sources",JSONArray(available.map{JSONObject().put("id",it.optString("id")).put("label",it.optString("label"))}))
     }
 
+    // Only unprotected sources are exported for independent playback. The
+    // existing authenticated transport and encrypted player envelope are reused.
+    private fun offlineChannel(c:JSONObject):JSONObject {
+        val result=publicChannel(c)
+        val raw=c.optJSONArray("playSources")?:JSONArray()
+        val primary=c.optJSONObject("playPrimary")
+        val sources=(0 until raw.length()).map{raw.getJSONObject(it)}.ifEmpty{listOfNotNull(primary)}
+        val available=JSONArray()
+        val key=MessageDigest.getInstance("SHA-256").digest(("vision-playback-v1:"+secret).toByteArray(Charsets.UTF_8))
+        for(item in sources){
+            if(item.optBoolean("protected")||item.optString("drm").isNotEmpty()||item.optString("localLicense").isNotEmpty()||item.optString("licenseUrl").isNotEmpty())continue
+            val url=item.optString("url")
+            val uri=android.net.Uri.parse(url)
+            if(uri.scheme !in listOf("http","https")||uri.host.isNullOrEmpty())continue
+            val lease=UUID.randomUUID().toString()
+            val iv=ByteArray(12).also{java.security.SecureRandom().nextBytes(it)}
+            val cipher=javax.crypto.Cipher.getInstance("AES/GCM/NoPadding")
+            cipher.init(javax.crypto.Cipher.ENCRYPT_MODE,javax.crypto.spec.SecretKeySpec(key,"AES"),javax.crypto.spec.GCMParameterSpec(128,iv))
+            cipher.updateAAD(lease.toByteArray(Charsets.UTF_8))
+            val payload=JSONObject().put("url",url).put("manifest",item.optString("manifest")).toString()
+            available.put(JSONObject().put("lease",lease).put("iv",android.util.Base64.encodeToString(iv,android.util.Base64.NO_WRAP))
+                .put("encrypted",android.util.Base64.encodeToString(cipher.doFinal(payload.toByteArray(Charsets.UTF_8)),android.util.Base64.NO_WRAP))
+                .put("source",item.optString("id")).put("sourceLabel",item.optString("label")))
+        }
+        return result.put("offlineSources",available).put("offlinePrimary",primary?.optString("id")?:"")
+            .put("failover",c.optBoolean("failover",true)).put("timeout",c.optInt("failoverSeconds",10).coerceIn(3,15)).put("notice",c.optBoolean("failoverNotice",true))
+    }
+
     private val nonces = mutableMapOf<String, Long>()
     private fun mac(message: String): String {
         val hmac = Mac.getInstance("HmacSHA256")
@@ -491,16 +519,16 @@ class VisionRemoteProbeService : Service() {
                 signed = true
                 try {
                     val path = target.substringBefore('?')
-                    if (method=="GET" && (path == "/v1/status" || path == "/v1/channels")) {
+                    if (method=="GET" && (path == "/v1/status" || path == "/v1/channels" || path == "/v1/offline-catalog")) {
                         val catalog = catalog()
                         statusCode = 200
                         body = if (path == "/v1/status") {
-                            JSONObject().put("version", 1).put("name", "Plezy Vision").put("channels", catalog.length()).toString()
+                            JSONObject().put("version", 1).put("name", "Plezy Vision").put("channels", catalog.length()).put("offlineCatalog",true).toString()
                         } else {
                             val offset = target.substringAfter('?', "").split('&')
                                 .firstOrNull { it.startsWith("offset=") }?.substringAfter('=')?.toIntOrNull()?.coerceIn(0, catalog.length()) ?: 0
                             val items = JSONArray()
-                            for (i in offset until minOf(offset + 200, catalog.length())) items.put(publicChannel(catalog.getJSONObject(i)))
+                            for (i in offset until minOf(offset + 200, catalog.length())) items.put(if(path=="/v1/offline-catalog")offlineChannel(catalog.getJSONObject(i)) else publicChannel(catalog.getJSONObject(i)))
                             JSONObject().put("total", catalog.length()).put("items", items).toString()
                         }
                     }
