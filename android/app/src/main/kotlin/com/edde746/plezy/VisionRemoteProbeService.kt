@@ -77,13 +77,18 @@ class VisionRemoteProbeService : Service() {
     private var cachedCatalog: JSONArray? = null
     private var cachedStamp = -1L
     private var cachedPath = ""
+    private var cachedSize = -1L
+    private var cachedRevision = ""
     @Synchronized private fun catalog(): JSONArray {
         val file = File(catalogPath)
         val stamp = file.lastModified()
-        if (cachedCatalog == null || cachedPath != catalogPath || cachedStamp != stamp) {
+        val size = file.length()
+        if (cachedCatalog == null || cachedPath != catalogPath || cachedStamp != stamp || cachedSize != size) {
             cachedCatalog = JSONArray(file.readText(Charsets.UTF_8))
             cachedPath = catalogPath
             cachedStamp = stamp
+            cachedSize = size
+            cachedRevision = java.util.UUID.randomUUID().toString()
         }
         return cachedCatalog!!
     }
@@ -520,16 +525,16 @@ class VisionRemoteProbeService : Service() {
                 try {
                     val path = target.substringBefore('?')
                     if (method=="GET" && (path == "/v1/status" || path == "/v1/channels" || path == "/v1/offline-catalog")) {
-                        val catalog = catalog()
+                        val (catalog, revision) = synchronized(this) { catalog() to cachedRevision }
                         statusCode = 200
                         body = if (path == "/v1/status") {
-                            JSONObject().put("version", 1).put("name", "Plezy Vision").put("channels", catalog.length()).put("offlineCatalog",true).toString()
+                            JSONObject().put("version", 1).put("name", "Plezy Vision").put("channels", catalog.length()).put("offlineCatalog",true).put("catalogRevision",revision).toString()
                         } else {
                             val offset = target.substringAfter('?', "").split('&')
                                 .firstOrNull { it.startsWith("offset=") }?.substringAfter('=')?.toIntOrNull()?.coerceIn(0, catalog.length()) ?: 0
                             val items = JSONArray()
                             for (i in offset until minOf(offset + 200, catalog.length())) items.put(if(path=="/v1/offline-catalog")offlineChannel(catalog.getJSONObject(i)) else publicChannel(catalog.getJSONObject(i)))
-                            JSONObject().put("total", catalog.length()).put("items", items).toString()
+                            JSONObject().put("total", catalog.length()).put("catalogRevision",revision).put("items", items).toString()
                         }
                     }
                     else if (method=="GET" && (path == "/v1/guide" || path == "/v1/search")) {

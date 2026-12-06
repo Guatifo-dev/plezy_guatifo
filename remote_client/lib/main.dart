@@ -61,6 +61,9 @@ class _RemoteHomeState extends State<RemoteHome>{
  Timer? connectionTimer;
  bool offline=false,connecting=false,showPairing=false;
  DateTime? lastSync;
+ String? catalogRevision;
+ bool checkingConnection=false;
+ static const modeKey='remote_autonomous_mode';
  String get cacheKey=>'remote_catalog_v1';
  bool busy=false,hide=true,favorites=false;
  int tab=0,port=8765;
@@ -78,54 +81,76 @@ class _RemoteHomeState extends State<RemoteHome>{
   final p=await SharedPreferences.getInstance();final key=await storage.read(key:'remote_secret');if(!mounted)return;
   port=p.getInt('remote_port')==8766?8766:8765;host.text=p.getString('host')??'';secret.text=key??'';
   if(host.text.isNotEmpty&&secret.text.isNotEmpty){
-   await loadCache();await connect(automatic:true);
+   final preferOffline=p.getBool(modeKey)??false;
+   if(preferOffline&&port==8766){
+    if(!await loadCache()) {if(mounted)setState(()=>message='No hay copia local. Conecta manualmente para sincronizar.');}
+   }else{
+    await connect(automatic:true);
+    if(mounted&&api==null&&await loadCache())await saveMode(true);
+   }
   }
  }catch(e){if(mounted)setState(()=>message=error(e));}}
- Future<void> loadCache()async{
+ Future<void> saveMode(bool autonomous)async{final p=await SharedPreferences.getInstance();await p.setBool(modeKey,autonomous);}
+ Future<bool> loadCache()async{
   try{
-   final p=await SharedPreferences.getInstance();final raw=p.getString(cacheKey);if(raw==null||port!=8766)return;
+   final p=await SharedPreferences.getInstance();final raw=p.getString(cacheKey);if(raw==null||port!=8766)return false;
    final doc=jsonDecode(raw) as Map;
-   if(doc['host']!=host.text.trim()||doc['fingerprint']!=sha256.convert(utf8.encode(secret.text.trim().toLowerCase())).toString())return;
-   final items=rows(doc['items']);if(!mounted||items.isEmpty)return;
-   setState((){channels=items;lastSync=DateTime.tryParse(doc['synced']?.toString()??'');offline=true;api=OfflineRemoteApi(host.text.trim(),secret.text.trim().toLowerCase(),items);tab=0;recordings=[];programmes=[];});
-  }catch(_){}
+   if(doc['host']!=host.text.trim()||doc['fingerprint']!=sha256.convert(utf8.encode(secret.text.trim().toLowerCase())).toString())return false;
+   final items=rows(doc['items']);if(!mounted)return false;
+   setState((){channels=items;lastSync=DateTime.tryParse(doc['synced']?.toString()??'');catalogRevision=doc['revision']?.toString();offline=true;api=OfflineRemoteApi(host.text.trim(),secret.text.trim().toLowerCase(),items);tab=0;recordings=[];programmes=[];if(source!=null&&!items.any((c)=>sourceKey(c)==source)){source=null;group=null;}if(group!=null&&!items.any((c)=>groupKey(c)==group))group=null;message='';});
+   return true;
+  }catch(_){return false;}
  }
  Future<void> checkConnection()async{
-  if(!mounted||busy||connecting||showPairing||host.text.isEmpty||secret.text.isEmpty)return;
-  if(offline){await connect(automatic:true);return;}
+  if(!mounted||busy||connecting||checkingConnection||offline||showPairing||host.text.isEmpty||secret.text.isEmpty)return;
   final client=api;if(client==null)return;
-  try{await client.call('/v1/status').timeout(const Duration(seconds:5));}
-  on TimeoutException{if(mounted&&identical(api,client))await loadCache();}
-  on http.ClientException{if(mounted&&identical(api,client))await loadCache();}
+  checkingConnection=true;
+  try{
+   final status=await client.call('/v1/status').timeout(const Duration(seconds:5));
+   final revision=status['catalogRevision']?.toString();
+   if(mounted&&!offline&&identical(api,client)&&revision!=null&&revision!=catalogRevision)await connect(automatic:true,refreshOnly:true);
+  }on TimeoutException{if(mounted&&!offline&&identical(api,client)&&await loadCache())await saveMode(true);}
+  on http.ClientException{if(mounted&&!offline&&identical(api,client)&&await loadCache())await saveMode(true);}
   catch(_){}
+  finally{checkingConnection=false;}
  }
- Future<void> unlink()async{await storage.delete(key:'remote_secret');final p=await SharedPreferences.getInstance();await p.remove('host');await p.remove('remote_port');await p.remove(cacheKey);if(mounted)setState((){api=null;offline=false;showPairing=false;lastSync=null;port=8765;channels=[];recordings=[];programmes=[];secret.clear();host.clear();message='';});}
+ Future<void> unlink()async{await storage.delete(key:'remote_secret');final p=await SharedPreferences.getInstance();await p.remove('host');await p.remove('remote_port');await p.remove(cacheKey);await p.remove(modeKey);if(mounted)setState((){api=null;offline=false;showPairing=false;lastSync=null;port=8765;channels=[];recordings=[];programmes=[];secret.clear();host.clear();message='';});}
  Future<void> scan()async{final raw=await Navigator.push<String>(context,MaterialPageRoute(builder:(_)=>const ScanPage()));if(raw==null||!mounted)return;try{final data=jsonDecode(raw) as Map;host.text=data['host'] as String;secret.text=data['secret'] as String;await connect();}catch(_){if(mounted)setState(()=>message='QR de emparejamiento no válido');}}
  @override void dispose(){recordingTimer?.cancel();connectionTimer?.cancel();host.dispose();secret.dispose();search.dispose();programmeSearch.dispose();super.dispose();}
  String error(Object e)=>e.toString().replaceFirst('Exception: ','');
- Future<void> connect({bool automatic=false})async{
-  if(connecting)return;
+ Future<void> chooseMode()async{
+  final selected=await showDialog<bool>(context:context,builder:(ctx)=>SimpleDialog(title:const Text('Modo de funcionamiento'),children:[SimpleDialogOption(onPressed:()=>Navigator.pop(ctx,false),child:Text(offline?'Conectado al servidor':'Conectado al servidor · Actual')),SimpleDialogOption(onPressed:port!=8766?null:()=>Navigator.pop(ctx,true),child:Text(offline?'Autónomo · Actual':'Autónomo'))]));
+  if(!mounted||selected==null||selected==offline)return;
+  if(selected){if(await loadCache()){await saveMode(true);}else if(mounted){setState(()=>message='No hay copia local. Sincroniza primero con el servidor.');}}
+  else{await connect(automatic:true);}
+ }
+ Future<void> connect({bool automatic=false,bool refreshOnly=false})async{
+  if(connecting||(refreshOnly&&offline))return;
   final ip=host.text.trim(),key=secret.text.trim().toLowerCase();
   final parts=ip.split('.').map(int.tryParse).toList();
   if(parts.length!=4||parts.any((p)=>p==null||p<0||p>255)||!(parts[0]==10||parts[0]==192&&parts[1]==168||parts[0]==172&&(parts[1]??0)>=16&&(parts[1]??0)<=31)||!RegExp(r'^[a-f0-9]{32}$').hasMatch(key)){setState(()=>message='Introduce la IP local y la clave de 32 caracteres que muestra el Fire TV.');return;}
   connecting=true;
-  if(!automatic||!offline)setState((){busy=true;message='';});
+  if(!refreshOnly)setState((){busy=true;message='';});
   try{
    final client=RemoteApi(ip,key,port:port);
    final status=await client.call('/v1/status').timeout(const Duration(seconds:5));
    final hybrid=client.native&&status['offlineCatalog']==true;
+   final revision=status['catalogRevision']?.toString();
    final result=<Map<String,dynamic>>[];
    for(var offset=0;;offset+=200){
     final response=await client.call(hybrid?'/v1/offline-catalog':'/v1/channels',query:{'offset':'$offset'});
+    if(revision!=null&&response['catalogRevision']?.toString()!=revision)throw Exception('El catálogo cambió durante la sincronización. Vuelve a sincronizar.');
     final page=rows(response['items']);result.addAll(page);
     if(page.isEmpty||result.length>=(response['total'] as num))break;
    }
+   if(!mounted||(refreshOnly&&offline))return;
    final prefs=await SharedPreferences.getInstance();await prefs.setString('host',ip);await prefs.setInt('remote_port',port);await storage.write(key:'remote_secret',value:key);
    final synced=DateTime.now();
-   if(hybrid)await prefs.setString(cacheKey,jsonEncode({'host':ip,'fingerprint':sha256.convert(utf8.encode(key)).toString(),'synced':synced.toIso8601String(),'items':result}));
-   if(mounted)setState((){api=client;offline=false;showPairing=false;lastSync=hybrid?synced:null;channels=result;recordings=[];programmes=[];tab=0;if(!automatic){group=null;source=null;favorites=false;}if(source!=null&&!result.any((c)=>sourceKey(c)==source)){source=null;group=null;}if(group!=null&&!result.any((c)=>groupKey(c)==group))group=null;message='';});
+   if(hybrid)await prefs.setString(cacheKey,jsonEncode({'host':ip,'fingerprint':sha256.convert(utf8.encode(key)).toString(),'synced':synced.toIso8601String(),'revision':revision,'items':result}));
+   if(!refreshOnly)await saveMode(false);
+   if(mounted&&(!refreshOnly||!offline))setState((){if(!refreshOnly){api=client;offline=false;showPairing=false;recordings=[];programmes=[];tab=0;}catalogRevision=revision;lastSync=hybrid?synced:null;channels=result;if(!automatic){group=null;source=null;favorites=false;}if(source!=null&&!result.any((c)=>sourceKey(c)==source)){source=null;group=null;}if(group!=null&&!result.any((c)=>groupKey(c)==group))group=null;message='';});
   }catch(e){
-   if(mounted&&!offline)setState(()=>message=error(e));
+   if(mounted&&!refreshOnly)setState(()=>message=error(e));
   }
   finally{connecting=false;if(mounted)setState(()=>busy=false);}
  }
@@ -188,8 +213,8 @@ class _RemoteHomeState extends State<RemoteHome>{
   final groups=<String,String>{for(final c in channels)if(source==null||sourceKey(c)==source)groupKey(c):source==null?"${c['source']} · ${c['group']}":c['group'].toString()};
   final visible=channels.where((c)=>(favorites?c['favorite']==true:(source==null||sourceKey(c)==source)&&(group==null||group==groupKey(c)))&&norm('${c['name']} ${c['source']}').contains(norm(search.text))).toList();
   if(favorites)visible.sort((a,b)=>(a['favoriteRank'] as num? ?? 999999).compareTo(b['favoriteRank'] as num? ?? 999999));
-  return PopScope(canPop:false,onPopInvokedWithResult:(didPop,_)async{if(!didPop){await const MethodChannel('plezyvision.remote/task').invokeMethod<void>('background');}},child:Scaffold(appBar:AppBar(title:const Text('PlezyVision Remote'),actions:[if(connected)IconButton(icon:const Icon(Icons.swap_horiz),tooltip:'Cambiar servidor',onPressed:busy?null:(){setState((){showPairing=true;message='';});}),if(connected)IconButton(icon:const Icon(Icons.link_off),tooltip:'Desconectar',onPressed:busy?null:unlink)]),body:SafeArea(child:!connected?ListView(padding:const EdgeInsets.all(24),children:[
-   const Icon(Icons.tv,size:72,color:Colors.deepOrangeAccent),const SizedBox(height:20),Text('Conectar con tu Fire TV',style:Theme.of(context).textTheme.headlineSmall),const SizedBox(height:12),const Text('En TV en vivo → Ajustes IPTV → Grabaciones → PlezyVision Remote, activa el servidor. Mantén IPTV abierto durante esta primera prueba.'),const SizedBox(height:20),
+  return PopScope(canPop:false,onPopInvokedWithResult:(didPop,_)async{if(!didPop){await const MethodChannel('plezyvision.remote/task').invokeMethod<void>('background');}},child:Scaffold(appBar:AppBar(title:const Text('PlezyVision Remote'),actions:[if(connected)IconButton(icon:const Icon(Icons.settings),tooltip:'Modo de funcionamiento',onPressed:busy||connecting?null:chooseMode),if(connected)IconButton(icon:const Icon(Icons.swap_horiz),tooltip:'Cambiar servidor',onPressed:busy?null:(){setState((){showPairing=true;message='';});}),if(connected)IconButton(icon:const Icon(Icons.link_off),tooltip:'Desconectar',onPressed:busy?null:unlink)]),body:SafeArea(child:!connected?ListView(padding:const EdgeInsets.all(24),children:[
+   const Icon(Icons.tv,size:72,color:Colors.deepOrangeAccent),const SizedBox(height:20),Text('Conectar con tu Fire TV',style:Theme.of(context).textTheme.headlineSmall),const SizedBox(height:12),const Text('En TV en vivo → Ajustes IPTV → PlezyVision Remote, activa el servidor. Mantén IPTV abierto durante esta primera prueba.'),const SizedBox(height:20),
    TextField(controller:host,decoration:const InputDecoration(labelText:'IP del Fire TV',hintText:'192.168.1.20',border:OutlineInputBorder()),keyboardType:TextInputType.url),const SizedBox(height:12),
    TextField(controller:secret,obscureText:hide,autocorrect:false,enableSuggestions:false,decoration:InputDecoration(labelText:'Clave de emparejamiento',border:const OutlineInputBorder(),suffixIcon:IconButton(onPressed:()=>setState(()=>hide=!hide),icon:Icon(hide?Icons.visibility:Icons.visibility_off)))),const SizedBox(height:16),
    DropdownButtonFormField<int>(initialValue:port,decoration:const InputDecoration(labelText:'Tipo de servidor',border:OutlineInputBorder()),items:const [DropdownMenuItem(value:8765,child:Text('Original (Dart) · 8765')),DropdownMenuItem(value:8766,child:Text('Nativo (Kotlin) · 8766'))],onChanged:busy?null:(v){if(v!=null)setState(()=>port=v);}),
@@ -197,7 +222,7 @@ class _RemoteHomeState extends State<RemoteHome>{
    const SizedBox(height:16),
    FilledButton.icon(onPressed:busy?null:connect,icon:const Icon(Icons.link),label:const Text('Conectar')),OutlinedButton.icon(onPressed:busy?null:scan,icon:const Icon(Icons.qr_code_scanner),label:const Text('Escanear QR')),if(busy)const LinearProgressIndicator(),if(message.isNotEmpty)Padding(padding:const EdgeInsets.only(top:12),child:Text(message,style:TextStyle(color:Theme.of(context).colorScheme.error))),const SizedBox(height:20),const Text('Versión experimental · Solo red local de confianza. No abras el puerto en el router.'),
   ]):Column(children:[
-   ListTile(leading:Icon(offline?Icons.wifi_off:Icons.tv,color:offline?Colors.orangeAccent:Colors.greenAccent),title:Text(offline?'Modo autónomo':'Fire TV · ${host.text}'),subtitle:Text(offline?'${channels.length} canales · copia ${time(lastSync?.millisecondsSinceEpoch)}':'${channels.length} canales · ${api!.native?"Nativo (Kotlin) · 8766":"Original (Dart) · 8765"}'),trailing:IconButton(icon:const Icon(Icons.sync),tooltip:'Sincronizar con Fire TV',onPressed:busy?null:()=>connect(automatic:true))),
+   ListTile(leading:Icon(offline?Icons.wifi_off:Icons.tv,color:offline?Colors.orangeAccent:Colors.greenAccent),title:Text(offline?'Modo autónomo':'Fire TV · ${host.text}'),subtitle:Text(offline?'${channels.length} canales · copia ${time(lastSync?.millisecondsSinceEpoch)}':'${channels.length} canales · ${api!.native?"Nativo (Kotlin) · 8766":"Original (Dart) · 8765"}'),trailing:IconButton(icon:const Icon(Icons.sync),tooltip:'Sincronizar con Fire TV',onPressed:busy||connecting?null:()=>connect(automatic:true))),
    if(offline)const Padding(padding:EdgeInsets.symmetric(horizontal:12,vertical:4),child:Text('Reproducción directa. No se pueden verificar las conexiones ocupadas en el Fire TV. Respeta los límites del proveedor.')),
    if(busy)const LinearProgressIndicator(),if(message.isNotEmpty)Padding(padding:const EdgeInsets.all(8),child:Text(message)),
    if(tab==0)...[
