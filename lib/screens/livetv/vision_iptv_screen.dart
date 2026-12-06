@@ -4513,12 +4513,12 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
     if (mounted) { _playerFocus.requestFocus(); _scheduleResize(); }
   }
 
-  bool _settingOpens(String key) => _settingsSections.contains(key) || const {'remote_setup','theme','ts_storage','ts_size','seek_seconds','rec_storage','rec_files','rec_diagnostics','rec_drm_probe','rec_total','rec_provider','rec_before','rec_after','rec_manage','reminder_minutes','reminders','lists','m3u','epg','smb_config'}.contains(key);
+  bool _settingOpens(String key) => _settingsSections.contains(key) || const {'failover','remote_setup','theme','ts_storage','ts_size','seek_seconds','rec_storage','rec_files','rec_diagnostics','rec_drm_probe','rec_total','rec_provider','rec_before','rec_after','rec_manage','reminder_minutes','reminders','lists','m3u','epg','smb_config'}.contains(key);
   Future<void> _activateSetting() async {
     final key = _settingKeys[_settingsIndex];
     if(key=='remote_setup'){await _remoteSetup();await _readNativeRemoteState();return;}
     if(key=='theme'){await _editPalette();return;}
-    if(key=='failover'){await _toggleFailover();return;}
+    if(key=='failover'){await _openFailoverSettings();return;}
 
     if(key=='seek_seconds'){
       final value=await _consultationDialog<int>(builder:(_)=>_VisionReminderMenu(title:'Salto de avance y retroceso',subtitle:'Grabaciones, Chase Play y Timeshift',rows:[for(final n in _visionSeekChoices)(n,n>=60?'${n~/60} min${n%60==0?'':' ${n%60} s'}':'$n s',n==_visionSeekSeconds?'Actual':'',Icons.fast_forward),(-1,'Volver','',Icons.arrow_back)]));
@@ -6428,6 +6428,33 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
     else if(_sourceOpening&&!_ready){_armSourceDeadline();}
     await _saveCustom();
   }
+  Future<void> _openFailoverSettings()async{
+    int selected=0;
+    while(mounted){
+      final choice=await _consultationDialog<int>(builder:(_)=>_VisionReminderMenu(
+        title:'Failover automático',subtitle:'Ajustes globales de fuentes alternativas',initialIndex:selected,rows:[
+        (0,'Conmutación automática',_failoverEnabled?'Sí':'No',Icons.swap_horiz),
+        (1,'Tiempo de espera','${_failoverSeconds} s',Icons.timer),
+        (2,'Última fuente válida',_preferLastSource?'Sí':'No',Icons.check_circle_outline),
+        (3,'Aviso de cambio',_failoverNotice?'Sí':'No',Icons.notifications),
+        (4,'Detectar pantalla negra',_blackDetect?'Sí':'No',Icons.monitor),
+        (5,'Tiempo pantalla negra','${_blackSeconds} s',Icons.timer),
+        (-1,'Volver','',Icons.arrow_back),
+      ]));
+      if(!mounted||choice==null||choice<0||choice>5)return;
+      selected=choice;
+      if(choice==0){await _toggleFailover();continue;}
+      setState((){
+        if(choice==1){const values=[3,5,10,15];widget.custom['failoverSeconds']=values[(values.indexOf(_failoverSeconds)+1)%values.length];}
+        if(choice==2)widget.custom['preferLastSource']=!_preferLastSource;
+        if(choice==3)widget.custom['failoverNotice']=!_failoverNotice;
+        if(choice==4){widget.custom['failoverBlackDetect']=!_blackDetect;_blackSince=null;}
+        if(choice==5){const values=[5,10,15,20,30];widget.custom['failoverBlackSeconds']=values[(values.indexOf(_blackSeconds)+1)%values.length];_blackSince=null;}
+      });
+      if(choice==1&&_sourceDeadline?.isActive==true)_armSourceDeadline();
+      await _saveCustom();
+    }
+  }
   bool get _blackDetect=>widget.custom['failoverBlackDetect']!=false;
   int get _blackSeconds {final v=widget.custom['failoverBlackSeconds'];return v is int&&[5,10,15,20,30].contains(v)?v:10;}
   int get _failoverSeconds {final value=widget.custom['failoverSeconds'];return value is int&&[3,5,10,15].contains(value)?value:10;}
@@ -6811,13 +6838,10 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
     final originalAnchor=_iptvAssociationPrincipals(widget.custom)[channel.favoriteId]??ids.first;
     final catalog={for(final c in widget.channels)c.favoriteId:c};
     String query=_name(channel).trim().split(RegExp(r'\s+')).take(3).join(' ');
-    bool enabled=_failoverEnabled, notice=_failoverNotice, prefer=_preferLastSource;
-    int seconds=_failoverSeconds,blackSeconds=_blackSeconds;
-    bool blackDetect=_blackDetect;
     bool? saved;
     try{saved=await _consultationDialog<bool>(builder:(ctx)=>_SourceAssociationDialog(
       channelName:_name(channel), channelLogo:_logo(channel), channelId:channel.favoriteId,
-      ids:ids, initialQuery:query, enabled:enabled, notice:notice, prefer:prefer, seconds:seconds,blackDetect:blackDetect,blackSeconds:blackSeconds,
+      ids:ids, initialQuery:query,
       editQuery:(q)=>_askListField('Buscar',q,isUrl:false),
       search:(q){
         final terms=_normalizeIptvSearch(q).trim().split(RegExp(r'\s+')).where((t)=>t.isNotEmpty).toList();
@@ -6827,7 +6851,6 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
       origin:(id)=>catalog[id]==null?'':'(${catalog[id]!.sourceName}/${catalog[id]!.group})',
       members:_associatedIds,
       preview:_associationPreview,onTest:(id){final c=catalog[id];if(c!=null)unawaited(_testAssociation(c));},blockRelease:(key)=>_blockedGuideOk=key,
-      onSave:(auto,wait,last,show,black,blackWait){enabled=auto;seconds=wait;prefer=last;notice=show;blackDetect=black;blackSeconds=blackWait;},
     ));}finally{await _finishAssociationPreview();}
     if(saved!=true||!mounted)return;
     final affected=ids.toSet()..addAll(originalIds);
@@ -6840,7 +6863,7 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
     final anchors=Map<String,dynamic>.from(widget.custom['sourceIdentityAnchors'] as Map? ?? {});
     anchors.removeWhere((key,value)=>!groups.any((g)=>g.first==key));
     if(ids.length>1)anchors[ids.first]=ids.contains(originalAnchor)?originalAnchor:ids.first;
-    setState((){widget.custom['sourceIdentityAnchors']=anchors;widget.custom['sourceAssociations']=groups;widget.custom['failoverEnabled']=enabled;widget.custom['failoverSeconds']=seconds;widget.custom['preferLastSource']=prefer;widget.custom['failoverNotice']=notice;widget.custom['failoverBlackDetect']=blackDetect;widget.custom['failoverBlackSeconds']=blackSeconds;});
+    setState((){widget.custom['sourceIdentityAnchors']=anchors;widget.custom['sourceAssociations']=groups;});
     await _saveCustom();
     await widget.onAssociationsChanged();
     visionDiscoverIptvChanged.value++;
@@ -8943,15 +8966,12 @@ class _ExistingSourceGroupPickerState extends State<_ExistingSourceGroupPicker> 
 }
 
 class _SourceAssociationDialog extends StatefulWidget {
-  const _SourceAssociationDialog({required this.channelName,required this.channelLogo,required this.channelId,required this.ids,required this.initialQuery,required this.enabled,required this.notice,required this.prefer,required this.seconds,required this.blackDetect,required this.blackSeconds,required this.search,required this.editQuery,required this.name,required this.origin,required this.members,required this.onSave,required this.preview,required this.onTest,required this.blockRelease});
+  const _SourceAssociationDialog({required this.channelName,required this.channelLogo,required this.channelId,required this.ids,required this.initialQuery,required this.search,required this.editQuery,required this.name,required this.origin,required this.members,required this.preview,required this.onTest,required this.blockRelease});
   final String channelName,channelLogo,channelId,initialQuery;
   final List<String> ids;
-  final bool enabled,notice,prefer,blackDetect;
-  final int seconds,blackSeconds;
   final List<String> Function(String) search,members;
   final Future<String?> Function(String) editQuery;
   final String Function(String) name,origin;
-  final void Function(bool,int,bool,bool,bool,int) onSave;
   final Widget Function(double) preview;
   final void Function(String) onTest;
   final void Function(PhysicalKeyboardKey) blockRelease;
@@ -8960,9 +8980,6 @@ class _SourceAssociationDialog extends StatefulWidget {
 class _SourceAssociationDialogState extends State<_SourceAssociationDialog> {
   late final _query=TextEditingController(text:widget.initialQuery);
   late List<String> _results=widget.search(widget.initialQuery);
-  late bool _auto=widget.enabled,_notice=widget.notice,_prefer=widget.prefer;
-  late int _seconds=widget.seconds,_blackSeconds=widget.blackSeconds;
-  late bool _blackDetect=widget.blackDetect;
   final _searchFocus=FocusNode(),_resultsFocus=FocusNode(),_sourcesFocus=FocusNode(),_settingsFocus=FocusNode();
   final _resultScroll=ScrollController(),_sourceScroll=ScrollController(),_settingsPanelScroll=ScrollController();
   int _result=0,_source=0,_setting=0;
@@ -8996,19 +9013,8 @@ class _SourceAssociationDialogState extends State<_SourceAssociationDialog> {
     _scroll(_sourceScroll,_source,54);
   }
   Future<void> _editSearch()async{if(_editing)return;setState(()=>_editing=true);final value=await widget.editQuery(_query.text);if(!mounted)return;setState((){_editing=false;if(value!=null){_query.text=value;_results=widget.search(value);_result=0;}});WidgetsBinding.instance.addPostFrameCallback((_){if(mounted)(_results.isEmpty?_searchFocus:_resultsFocus).requestFocus();});}
-  void _save(){widget.onSave(_auto,_seconds,_prefer,_notice,_blackDetect,_blackSeconds);Navigator.pop(context,true);}
-  void _settingAction(int i){
-    if(i==6){_save();return;}
-    if(i==7){Navigator.pop(context,false);return;}
-    setState((){
-      if(i==0)_auto=!_auto;
-      if(i==1){const values=[3,5,10,15];_seconds=values[(values.indexOf(_seconds)+1)%values.length];}
-      if(i==2)_prefer=!_prefer;
-      if(i==3)_notice=!_notice;
-      if(i==4)_blackDetect=!_blackDetect;
-      if(i==5){const values=[5,10,15,20,30];_blackSeconds=values[(values.indexOf(_blackSeconds)+1)%values.length];}
-    });
-  }
+  void _save()=>Navigator.pop(context,true);
+  void _settingAction(int i){if(i==0)_save();else Navigator.pop(context,false);}
   bool _isOk(LogicalKeyboardKey k)=>k==LogicalKeyboardKey.select||k==LogicalKeyboardKey.enter||k==LogicalKeyboardKey.numpadEnter||k==LogicalKeyboardKey.space;
   bool _isBack(LogicalKeyboardKey k)=>k==LogicalKeyboardKey.goBack||k==LogicalKeyboardKey.escape||k==LogicalKeyboardKey.browserBack;
   KeyEventResult _keys(int zone,KeyEvent e){
@@ -9047,10 +9053,10 @@ class _SourceAssociationDialogState extends State<_SourceAssociationDialog> {
         else if(_results.isNotEmpty){setState(()=>_result=(_result+delta).clamp(0,_results.length-1).toInt());_scroll(_resultScroll,_result,54);}
       }
       if(zone==2){
-        if(!_reorder&&delta>0&&_source==_ids.length-1){setState(()=>_setting=6);_settingsFocus.requestFocus();WidgetsBinding.instance.addPostFrameCallback((_){if(mounted)_scroll(_settingsPanelScroll,_setting,38);});}
+        if(!_reorder&&delta>0&&_source==_ids.length-1){setState(()=>_setting=0);_settingsFocus.requestFocus();WidgetsBinding.instance.addPostFrameCallback((_){if(mounted)_scroll(_settingsPanelScroll,_setting,38);});}
         else{_moveSource(delta);}
       }
-      if(zone==3){setState(()=>_setting=(_setting+delta).clamp(0,7).toInt());_scroll(_settingsPanelScroll,_setting,38);}
+      if(zone==3){setState(()=>_setting=(_setting+delta).clamp(0,1).toInt());_scroll(_settingsPanelScroll,_setting,38);}
     }else if(e is KeyDownEvent&&_isOk(k)){
       if(zone==0){setState(()=>_editing=true);}
       if(zone==1)_selectResult(_result);
@@ -9077,8 +9083,7 @@ class _SourceAssociationDialogState extends State<_SourceAssociationDialog> {
   ])));
   @override Widget build(BuildContext context){
     final screen=MediaQuery.sizeOf(context);
-    final settings=['Conmutación automática','Tiempo de espera','Última fuente válida','Aviso de cambio','Detectar pantalla negra','Tiempo pantalla negra','Guardar asociación','Cancelar'];
-    final values=[_auto?'Sí':'No','${_seconds}s',_prefer?'Sí':'No',_notice?'Sí':'No',_blackDetect?'Sí':'No','${_blackSeconds}s','',''];
+    final settings=['Guardar asociación','Cancelar'];
     return Dialog(backgroundColor:_iptvColors.panel,insetPadding:const EdgeInsets.all(14),shape:RoundedRectangleBorder(borderRadius:BorderRadius.circular(14)),
       child:SizedBox(width:screen.width-28,height:screen.height-28,child:Padding(padding:const EdgeInsets.all(12),child:Column(crossAxisAlignment:CrossAxisAlignment.stretch,children:[
         Row(children:[
@@ -9110,15 +9115,15 @@ class _SourceAssociationDialogState extends State<_SourceAssociationDialog> {
             ]),
           ])),
           SizedBox(width:10),
-          _panel('Vista previa y configuración',LayoutBuilder(builder:(context,box){
-            final rowHeight=((box.maxHeight-62)/8).clamp(24.0,38.0).toDouble();
-            final videoHeight=(box.maxHeight-8*rowHeight-22).clamp(0.0,box.maxWidth*9/16).toDouble();
+          _panel('Vista previa',LayoutBuilder(builder:(context,box){
+            final rowHeight=38.0;
+            final videoHeight=(box.maxHeight-2*rowHeight-22).clamp(0.0,box.maxWidth*9/16).toDouble();
             return Column(crossAxisAlignment:CrossAxisAlignment.stretch,children:[
               widget.preview(videoHeight),SizedBox(height:4),
               Expanded(child:_zone(_settingsFocus,3,ListView(controller:_settingsPanelScroll,itemExtent:rowHeight,padding:EdgeInsets.zero,physics:const ClampingScrollPhysics(),children:[
-                for(int i=0;i<8;i++)_tile(height:rowHeight-6,focused:_settingsFocus.hasFocus&&_setting==i,action:(){_settingsFocus.requestFocus();setState(()=>_setting=i);_settingAction(i);},child:Row(children:[
-                  Expanded(child:Text(settings[i],maxLines:1,overflow:TextOverflow.ellipsis,style:TextStyle(fontWeight:i==6?FontWeight.bold:FontWeight.normal))),
-                  if(i<6)Text(values[i],style:TextStyle(fontWeight:FontWeight.bold)),if(i==6)Icon(Icons.check),if(i==7)Icon(Icons.close),
+                for(int i=0;i<2;i++)_tile(height:rowHeight-6,focused:_settingsFocus.hasFocus&&_setting==i,action:(){_settingsFocus.requestFocus();setState(()=>_setting=i);_settingAction(i);},child:Row(children:[
+                  Expanded(child:Text(settings[i],maxLines:1,overflow:TextOverflow.ellipsis,style:TextStyle(fontWeight:i==0?FontWeight.bold:FontWeight.normal))),
+                  if(i==0)Icon(Icons.check),if(i==1)Icon(Icons.close),
                 ])),
               ]))),
             ]);
