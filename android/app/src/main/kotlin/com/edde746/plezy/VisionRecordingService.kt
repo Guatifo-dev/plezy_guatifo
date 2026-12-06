@@ -317,6 +317,51 @@ internal object VisionRecordingChannel {
         for(line in lines)Log.i("VisionDRM",line)
         return lines.joinToString("\n")
     }
+    @androidx.media3.common.util.UnstableApi
+    private fun offlineProbe(manifestUrl:String,licenseUrl:String,scheme:String):String {
+        val lines=mutableListOf<String>()
+        fun report(message:String){lines.add(message);Log.i("VisionDRM",message)}
+        val uuid=if(scheme=="clearkey") androidx.media3.common.C.CLEARKEY_UUID else androidx.media3.common.C.WIDEVINE_UUID
+        var helper:androidx.media3.exoplayer.drm.OfflineLicenseHelper?=null
+        var keySet:ByteArray?=null
+        var stage="Validación"
+        try{
+            require(Uri.parse(manifestUrl).scheme=="https" && Uri.parse(licenseUrl).scheme=="https")
+            require(scheme=="clearkey" || scheme=="widevine")
+            val factory=androidx.media3.datasource.DefaultHttpDataSource.Factory().setConnectTimeoutMs(10000).setReadTimeoutMs(15000)
+            stage="Manifiesto DASH"
+            val manifest=androidx.media3.exoplayer.dash.DashUtil.loadManifest(factory.createDataSource(),Uri.parse(manifestUrl))
+            require(!manifest.dynamic){"Use un recurso de ensayo VOD"}
+            val format=androidx.media3.exoplayer.dash.DashUtil.loadFormatWithDrmInitData(factory.createDataSource(),manifest.getPeriod(0))
+                ?: throw IllegalStateException("Sin formato DRM")
+            require(format.drmInitData!=null)
+            report("DASH: datos de inicialización DRM disponibles")
+            stage="Adquisición offline"
+            val manager=androidx.media3.exoplayer.drm.DefaultDrmSessionManager.Builder()
+                .setUuidAndExoMediaDrmProvider(uuid,androidx.media3.exoplayer.drm.FrameworkMediaDrm.DEFAULT_PROVIDER)
+                .build(androidx.media3.exoplayer.drm.HttpMediaDrmCallback(licenseUrl,true,factory))
+            val instance=androidx.media3.exoplayer.drm.OfflineLicenseHelper(manager,androidx.media3.exoplayer.drm.DrmSessionEventListener.EventDispatcher())
+            helper=instance
+            val acquired=instance.downloadLicense(format)
+            require(acquired.isNotEmpty())
+            keySet=acquired
+            report("Licencia offline: identificador válido recibido")
+            stage="Restauración"
+            val drm=androidx.media3.exoplayer.drm.FrameworkMediaDrm.newInstance(uuid)
+            try{
+                val session=drm.openSession()
+                try{drm.restoreKeys(session,acquired);report("Licencia offline: restaurada en nueva sesión")}
+                finally{drm.closeSession(session)}
+            }finally{drm.release()}
+        }catch(e:Exception){report("$stage: "+e.javaClass.simpleName+(e.cause?.let{" / "+it.javaClass.simpleName}?:""))}
+        finally{
+            try{keySet?.let{helper?.releaseLicense(it);report("Licencia de ensayo liberada")}}
+            catch(e:Exception){report("Liberación: "+e.javaClass.simpleName)}
+            finally{try{helper?.release()}catch(_:Exception){}}
+        }
+        report("Prueba de licencia; reproducción y grabación no comprobadas")
+        return lines.joinToString("\n")
+    }
     fun register(context: Context, messenger: BinaryMessenger) {
         val c=context.applicationContext
         MethodChannel(messenger,"plezy/vision_recording").setMethodCallHandler { call,result ->
@@ -335,6 +380,15 @@ internal object VisionRecordingChannel {
                     "recoverFile" -> {VisionRecordingStore.recoverFile(c,call.argument<String>("name")!!);result.success(VisionRecordingStore.reconcile(c).toString())}
                     "diagnostics" -> result.success(VisionRecordingStore.diagnostic(c))
                     "drmCapabilities" -> result.success(drmCapabilities())
+                    "drmOfflineProbe" -> {
+                        val manifest=call.argument<String>("manifest") ?: ""
+                        val license=call.argument<String>("license") ?: ""
+                        val scheme=call.argument<String>("scheme") ?: ""
+                        Thread {
+                            val report=offlineProbe(manifest,license,scheme)
+                            Handler(Looper.getMainLooper()).post{result.success(report)}
+                        }.start()
+                    }
                     "schedule" -> {
                         val job=JSONObject(call.argument<String>("job")!!)
                         VisionRecordingStore.schedule(c,call.argument<String>("key")!!,job)

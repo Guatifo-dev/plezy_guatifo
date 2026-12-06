@@ -5746,7 +5746,29 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
     }catch(_){report='No se pudo consultar MediaDrm';}
     if(!mounted)return;
     final lines=report.split('\n');
-    await _consultationDialog<int>(builder:(_)=>_VisionReminderMenu(title:'Diagnóstico DRM offline',subtitle:'Capacidades del dispositivo · sin solicitar licencias',rows:[for(var i=0;i<lines.length;i++)(i,lines[i],'',Icons.info_outline),(-1,'Volver','',Icons.arrow_back)]));
+    final choice=await _consultationDialog<int>(builder:(_)=>_VisionReminderMenu(title:'Diagnóstico DRM offline',subtitle:'Capacidades del dispositivo',rows:[(-2,'Probar licencia offline autorizada','Recurso DASH VOD de ensayo',Icons.play_arrow),for(var i=0;i<lines.length;i++)(i,lines[i],'',Icons.info_outline),(-1,'Volver','',Icons.arrow_back)]));
+    if(choice==-2&&mounted)await _runOfflineDrmProbe();
+  }
+  Future<void> _runOfflineDrmProbe() async {
+    final scheme=await _consultationDialog<int>(builder:(_)=>_VisionReminderMenu(title:'DRM del recurso de ensayo',subtitle:'Utiliza un servidor que autorice licencias offline',rows:const [(0,'ClearKey','',Icons.info_outline),(1,'Widevine','',Icons.info_outline),(-1,'Volver','',Icons.arrow_back)]));
+    if(!mounted||scheme==null||scheme<0)return;
+    final manifest=await _askListField('URL HTTPS del manifiesto DASH VOD','',isUrl:true);
+    if(!mounted||manifest==null||manifest.trim().isEmpty)return;
+    final license=await _askListField('URL HTTPS del servidor de licencias offline','',isUrl:true,secret:true);
+    if(!mounted||license==null||license.trim().isEmpty)return;
+    final done=ValueNotifier<bool>(false);
+    String report='Sin resultado';
+    final task=(()async{
+      try{report=await const MethodChannel('plezy/vision_recording').invokeMethod<String>('drmOfflineProbe',{'manifest':manifest.trim(),'license':license.trim(),'scheme':scheme==0?'clearkey':'widevine'})??'Sin resultado';}
+      catch(_){report='No se pudo ejecutar la prueba';}
+      finally{done.value=true;}
+    })();
+    await showDialog<void>(context:context,barrierDismissible:false,builder:(ctx)=>ValueListenableBuilder<bool>(valueListenable:done,builder:(_,finished,__)=>PopScope(canPop:finished,child:AlertDialog(title:Text('Prueba de licencia offline'),content:Text(finished?'Prueba terminada':'Solicitando licencia de ensayo…'),actions:[if(finished)TextButton(onPressed:()=>Navigator.pop(ctx),child:Text('Ver resultado'))]))));
+    await task;
+    done.dispose();
+    if(!mounted)return;
+    final lines=report.split('\n');
+    await _consultationDialog<int>(builder:(_)=>_VisionReminderMenu(title:'Resultado licencia offline',rows:[for(var i=0;i<lines.length;i++)(i,lines[i],'',Icons.info_outline),(-1,'Volver','',Icons.arrow_back)]));
   }
   Future<void> _showRecordingDiagnostics() async {
     try{
