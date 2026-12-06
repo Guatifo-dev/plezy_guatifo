@@ -305,6 +305,20 @@ class VisionRemoteProbeService : Service() {
         // The mobile uses a separate upstream connection even for the same URL.
         return occupied.size<limit
     }
+    // The same compatibility rules apply to both playback modes. License servers
+    // and MediaDrm still enforce authorization; a network license is not an offline license.
+    private fun drmSupported(item:JSONObject):Boolean {
+        val drm=item.optString("drm").lowercase(Locale.ROOT)
+        val local=item.optString("localLicense")
+        val license=android.net.Uri.parse(item.optString("licenseUrl"))
+        if(!item.optBoolean("protected")&&drm.isEmpty()&&local.isEmpty()&&item.optString("licenseUrl").isEmpty())return true
+        if(drm in listOf("clearkey","org.w3.clearkey")&&local.isNotEmpty())return true
+        return drm in listOf("clearkey","org.w3.clearkey","widevine","com.widevine.alpha")&&license.scheme in listOf("http","https")&&!license.host.isNullOrEmpty()
+    }
+    private fun playbackPayload(item:JSONObject):String = JSONObject()
+        .put("url",item.optString("url")).put("manifest",item.optString("manifest"))
+        .put("drm",item.optString("drm")).put("licenseUrl",item.optString("licenseUrl"))
+        .put("localLicense",item.optString("localLicense")).toString()
     private fun playback(path:String,data:JSONObject):JSONObject = synchronized(recordingWrites) {
         val now=android.os.SystemClock.elapsedRealtime()
         val existing=playbackLease?.takeIf{it.until>now}
@@ -334,13 +348,6 @@ class VisionRemoteProbeService : Service() {
         val available=(0 until sources.length()).map{sources.getJSONObject(it)}.ifEmpty{listOf(primary)}
         val candidates=if(requested.isNotEmpty())available.filter{it.optString("id")==requested}
             else if(auto)available else listOf(primary)
-        fun drmSupported(item:JSONObject):Boolean {
-            if(!item.optBoolean("protected"))return true
-            val drm=item.optString("drm").lowercase(Locale.ROOT)
-            val license=android.net.Uri.parse(item.optString("licenseUrl"))
-            if(drm in listOf("clearkey","org.w3.clearkey")&&item.optString("localLicense").isNotEmpty())return true
-            return drm in listOf("clearkey","org.w3.clearkey","widevine","com.widevine.alpha")&&license.scheme in listOf("http","https")&&!license.host.isNullOrEmpty()
-        }
         val compatible=candidates.filter{it.optString("id") !in skip&&drmSupported(it)}
         val chosen=compatible.firstOrNull{
             val uri=android.net.Uri.parse(it.optString("url"))
@@ -354,7 +361,7 @@ class VisionRemoteProbeService : Service() {
         val iv=ByteArray(12).also{java.security.SecureRandom().nextBytes(it)}
         cipher.init(javax.crypto.Cipher.ENCRYPT_MODE,javax.crypto.spec.SecretKeySpec(key,"AES"),javax.crypto.spec.GCMParameterSpec(128,iv))
         cipher.updateAAD(lease.toByteArray(Charsets.UTF_8))
-        val payload=JSONObject().put("url",url).put("manifest",chosen.optString("manifest")).put("drm",chosen.optString("drm")).put("licenseUrl",chosen.optString("licenseUrl")).put("localLicense",chosen.optString("localLicense")).toString()
+        val payload=playbackPayload(chosen)
         val encrypted=cipher.doFinal(payload.toByteArray(Charsets.UTF_8))
         playbackLease=PlaybackLease(lease,url,source,now+20000)
         JSONObject().put("lease",lease).put("iv",android.util.Base64.encodeToString(iv,android.util.Base64.NO_WRAP))
@@ -364,8 +371,8 @@ class VisionRemoteProbeService : Service() {
             .put("sources",JSONArray(available.map{JSONObject().put("id",it.optString("id")).put("label",it.optString("label"))}))
     }
 
-    // Only unprotected sources are exported for independent playback. The
-    // existing authenticated transport and encrypted player envelope are reused.
+    // Reuse the authenticated transport and encrypted player envelope for
+    // authorized, configured sources. MediaDrm performs the actual license checks.
     private fun offlineChannel(c:JSONObject):JSONObject {
         val result=publicChannel(c)
         val raw=c.optJSONArray("playSources")?:JSONArray()
@@ -374,7 +381,7 @@ class VisionRemoteProbeService : Service() {
         val available=JSONArray()
         val key=MessageDigest.getInstance("SHA-256").digest(("vision-playback-v1:"+secret).toByteArray(Charsets.UTF_8))
         for(item in sources){
-            if(item.optBoolean("protected")||item.optString("drm").isNotEmpty()||item.optString("localLicense").isNotEmpty()||item.optString("licenseUrl").isNotEmpty())continue
+            if(!drmSupported(item))continue
             val url=item.optString("url")
             val uri=android.net.Uri.parse(url)
             if(uri.scheme !in listOf("http","https")||uri.host.isNullOrEmpty())continue
@@ -383,7 +390,7 @@ class VisionRemoteProbeService : Service() {
             val cipher=javax.crypto.Cipher.getInstance("AES/GCM/NoPadding")
             cipher.init(javax.crypto.Cipher.ENCRYPT_MODE,javax.crypto.spec.SecretKeySpec(key,"AES"),javax.crypto.spec.GCMParameterSpec(128,iv))
             cipher.updateAAD(lease.toByteArray(Charsets.UTF_8))
-            val payload=JSONObject().put("url",url).put("manifest",item.optString("manifest")).toString()
+            val payload=playbackPayload(item)
             available.put(JSONObject().put("lease",lease).put("iv",android.util.Base64.encodeToString(iv,android.util.Base64.NO_WRAP))
                 .put("encrypted",android.util.Base64.encodeToString(cipher.doFinal(payload.toByteArray(Charsets.UTF_8)),android.util.Base64.NO_WRAP))
                 .put("source",item.optString("id")).put("sourceLabel",item.optString("label")))
