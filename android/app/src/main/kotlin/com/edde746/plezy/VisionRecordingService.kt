@@ -362,6 +362,45 @@ internal object VisionRecordingChannel {
         report("Prueba de licencia; reproducción y grabación no comprobadas")
         return lines.joinToString("\n")
     }
+    @androidx.media3.common.util.UnstableApi
+    private fun channelDrmProbe(manifestUrl:String,licenseUrl:String?):String {
+        val lines=mutableListOf<String>()
+        fun report(message:String){lines.add(message);Log.i("VisionDRM",message)}
+        var stage="Manifiesto"
+        try{
+            val uri=Uri.parse(manifestUrl)
+            require(uri.scheme=="https" || uri.scheme=="http")
+            val factory=androidx.media3.datasource.DefaultHttpDataSource.Factory().setConnectTimeoutMs(10000).setReadTimeoutMs(15000)
+            val manifest=androidx.media3.exoplayer.dash.DashUtil.loadManifest(factory.createDataSource(),uri)
+            report(if(manifest.dynamic)"DASH: emisión en directo" else "DASH: VOD")
+            stage="Inicialización DRM"
+            val format=androidx.media3.exoplayer.dash.DashUtil.loadFormatWithDrmInitData(factory.createDataSource(),manifest.getPeriod(manifest.periodCount-1))
+            val init=format?.drmInitData ?: throw IllegalStateException("Sin datos DRM")
+            val uuid=androidx.media3.common.C.CLEARKEY_UUID
+            val data=(0 until init.schemeDataCount).map{init[it]}.filter{it.hasData() && (it.matches(uuid)||it.matches(androidx.media3.common.C.COMMON_PSSH_UUID))}
+            require(data.isNotEmpty())
+            report("ClearKey: inicialización disponible")
+            stage="Solicitud offline"
+            val drm=androidx.media3.exoplayer.drm.FrameworkMediaDrm.newInstance(uuid)
+            try{
+                val session=drm.openSession()
+                try{
+                    val request=drm.getKeyRequest(session,data,android.media.MediaDrm.KEY_TYPE_OFFLINE,HashMap<String,String>())
+                    report(if(request.data.isNotEmpty())"ClearKey: solicitud offline generada" else "ClearKey: solicitud offline vacía")
+                }finally{drm.closeSession(session)}
+            }finally{drm.release()}
+            if(licenseUrl==null){
+                report("Lista: licencia local; no consta autorización persistente")
+                report("No se convierte una licencia temporal en persistente")
+            }else{
+                report("Lista: servidor de licencias configurado")
+                if(manifest.dynamic)report("Adquisición offline para directo no comprobada")
+                else report(offlineProbe(manifestUrl,licenseUrl,"clearkey"))
+            }
+        }catch(e:Exception){report("$stage: "+e.javaClass.simpleName+(e.cause?.let{" / "+it.javaClass.simpleName}?:""))}
+        report("No se ha grabado ni descifrado contenido")
+        return lines.joinToString("\n")
+    }
     fun register(context: Context, messenger: BinaryMessenger) {
         val c=context.applicationContext
         MethodChannel(messenger,"plezy/vision_recording").setMethodCallHandler { call,result ->
@@ -380,6 +419,14 @@ internal object VisionRecordingChannel {
                     "recoverFile" -> {VisionRecordingStore.recoverFile(c,call.argument<String>("name")!!);result.success(VisionRecordingStore.reconcile(c).toString())}
                     "diagnostics" -> result.success(VisionRecordingStore.diagnostic(c))
                     "drmCapabilities" -> result.success(drmCapabilities())
+                    "drmChannelProbe" -> {
+                        val manifest=call.argument<String>("manifest") ?: ""
+                        val license=call.argument<String>("licenseUrl")
+                        Thread {
+                            val report=channelDrmProbe(manifest,license)
+                            Handler(Looper.getMainLooper()).post{result.success(report)}
+                        }.start()
+                    }
                     "drmOfflineProbe" -> {
                         val manifest=call.argument<String>("manifest") ?: ""
                         val license=call.argument<String>("license") ?: ""
