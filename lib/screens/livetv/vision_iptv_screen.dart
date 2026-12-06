@@ -3099,6 +3099,11 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
         final visible=channels.where((c)=>!widget.isIndividuallyHidden(c)&&(!widget.isHidden(c)||ranks.containsKey(c.favoriteId)));
         final byId={for(final c in channels)c.favoriteId:c};
         final associations={for(final g in _sourceAssociations)for(final id in g)id:g};
+        final principals=_iptvAssociationPrincipals(widget.custom);
+        _Channel identity(_Channel c)=>byId[principals[c.favoriteId]]??c;
+        String displayName(_Channel c){final p=identity(c);return _applyIptvNameRules(_baseChannelName(p),p,widget.custom);}
+        String displayLogo(_Channel c){final p=identity(c);final choice=(widget.custom['logos'] as Map?)?[p.favoriteId] as String? ?? _logoSource;final epg=widget.epgLogos()[widget.epgId(p)]??'';return choice=='m3u'?(p.logo.isNotEmpty?p.logo:epg):(epg.isNotEmpty?epg:p.logo);}
+        List<_Channel> candidates(_Channel c)=>[for(final id in associations[c.favoriteId]??[c.favoriteId])if(byId.containsKey(id)&&_visionRecorder.supported(byId[id]!))byId[id]!];
         Map<String,dynamic> remoteSource(_Channel c){
           final license=c.drmLicense?.trim()??'';
           final uri=Uri.tryParse(license);
@@ -3116,7 +3121,16 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
         final dir=await getApplicationSupportDirectory();
         final file=File('${dir.path}/vision_remote_channels.json');
         final temp=File('${file.path}.tmp');
-        await temp.writeAsString(jsonEncode([for(final c in visible){'id':_remoteChannelId(c),'name':_name(c),'group':c.group,'source':c.sourceName,'sourceId':c.source,'logo':_logo(c),'favorite':ranks.containsKey(c.favoriteId),'favoriteRank':ranks[c.favoriteId],'recordable':_visionRecorder.supported(c),'epgKey':widget.epgId(c),'recordUrl':c.url,'favoriteId':c.favoriteId,'playManifest':c.manifestType??'','playDrm':(c.drmType??'').isNotEmpty||(c.drmLicense??'').isNotEmpty,'recordCandidates':[for(final item in _recordingCandidates(c)) {'id':item.favoriteId,'url':item.url,'sourceId':item.source,'sourceLabel':'Fuente: ${item.sourceName} / ${item.group}'}],'playSources':remoteSources(c),'playPrimary':remoteSource(c),'failover':_failoverEnabled,'failoverSeconds':_failoverSeconds,'failoverNotice':_failoverNotice}]),flush:true);
+        final sink=temp.openWrite();
+        try{
+          sink.write('[');var count=0;
+          for(final c in visible){
+            if(count>0)sink.write(',');
+            sink.write(jsonEncode({'id':_remoteChannelId(c),'name':displayName(c),'group':c.group,'source':c.sourceName,'sourceId':c.source,'logo':displayLogo(c),'favorite':ranks.containsKey(c.favoriteId),'favoriteRank':ranks[c.favoriteId],'recordable':_visionRecorder.supported(c),'epgKey':widget.epgId(c),'recordUrl':c.url,'favoriteId':c.favoriteId,'playManifest':c.manifestType??'','playDrm':(c.drmType??'').isNotEmpty||(c.drmLicense??'').isNotEmpty,'recordCandidates':[for(final item in candidates(c)) {'id':item.favoriteId,'url':item.url,'sourceId':item.source,'sourceLabel':'Fuente: ${item.sourceName} / ${item.group}'}],'playSources':remoteSources(c),'playPrimary':remoteSource(c),'failover':_failoverEnabled,'failoverSeconds':_failoverSeconds,'failoverNotice':_failoverNotice}));
+            if(++count%100==0){await sink.flush();await Future<void>.delayed(Duration.zero);}
+          }
+          sink.write(']');await sink.flush();
+        }finally{await sink.close();}
         await temp.rename(file.path);
 
     return file.path;
@@ -3142,7 +3156,7 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
         final secret=prefs.getString('vision_remote_secret')??_remoteSecret;
         if(secret.isEmpty)throw StateError('Activa Remote para generar la clave');
         final path=await _writeRemoteCatalog(List<_Channel>.of(widget.channels));
-        if(await _nativeRemote.invokeMethod<bool>('start',{'secret':secret,'catalog':path})!=true)throw StateError('Servidor no disponible');
+        if(await _nativeRemote.invokeMethod<String>('status')!='running'&&await _nativeRemote.invokeMethod<bool>('start',{'secret':secret,'catalog':path})!=true)throw StateError('Servidor no disponible');
       }else{
         await _nativeRemote.invokeMethod<bool>('stop');
       }
