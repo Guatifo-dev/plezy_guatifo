@@ -8,6 +8,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:mobile_scanner/mobile_scanner.dart';
+import 'package:sqflite/sqflite.dart';
 
 Future<void> main() async {WidgetsFlutterBinding.ensureInitialized();await SystemChrome.setPreferredOrientations([DeviceOrientation.portraitUp]);runApp(const RemoteApp());}
 class RemoteApp extends StatelessWidget{
@@ -36,11 +37,76 @@ class RemoteApi{
  }
 }
 // The server supplies encrypted player envelopes, not plaintext stream URLs.
+class LocalEpg {
+ LocalEpg(this.scope);
+ final String scope;
+ static String normalize(String s)=>s.toLowerCase().replaceAll(RegExp(r'\[/?color[^\]]*\]',caseSensitive:false),'').replaceAll(RegExp('[áàäâ]'),'a').replaceAll(RegExp('[éèëê]'),'e').replaceAll(RegExp('[íìïî]'),'i').replaceAll(RegExp('[óòöô]'),'o').replaceAll(RegExp('[úùüû]'),'u');
+ Future<Database> db()async=>openDatabase((await getDatabasesPath())+'/vision_epg_v1.sqlite',version:1,onCreate:(d,_)async{
+  await d.execute('CREATE TABLE programmes(scope TEXT, generation TEXT, source TEXT, channel TEXT, start INTEGER, stop INTEGER, title TEXT, payload TEXT, PRIMARY KEY(scope,generation,source,channel,start,stop))');
+  await d.execute('CREATE INDEX epg_lookup ON programmes(scope,generation,source,channel,stop,start)');
+  await d.execute('CREATE TABLE snapshots(scope TEXT PRIMARY KEY, generation TEXT, revision TEXT, synced INTEGER)');
+ });
+ Future<Map<String,dynamic>?> snapshot()async{final d=await db();final rows=await d.query('snapshots',where:'scope=?',whereArgs:[scope]);return rows.isEmpty?null:rows.first;}
+ Future<void> sync(RemoteApi client)async{
+  final d=await db();
+  final meta=await client.call('/v1/epg-export');
+  final revision=meta['revision'].toString(),previous=await snapshot();
+  final now=DateTime.now().millisecondsSinceEpoch;
+  if(previous?['revision']==revision&&now-(previous?['synced'] as int? ?? 0)<6*3600000)return;
+  final generation=now.toString();
+  try{
+   for(final source in (meta['sources'] as List? ?? [])){
+    var after=0;
+    while(true){
+     final page=await client.call('/v1/epg-export',query:{'source':source.toString(),'after':after.toString(),'since':now.toString(),'revision':revision});
+     if(page['revision']!=revision)throw Exception('La EPG cambió durante la descarga');
+     final batch=d.batch();
+     for(final raw in (page['items'] as List? ?? [])){
+      final p=Map<String,dynamic>.from(raw as Map);
+      batch.insert('programmes',{'scope':scope,'generation':generation,'source':p['epgSource'],'channel':p['epgId'],'start':p['start'],'stop':p['stop'],'title':normalize(p['title']?.toString()??''),'payload':jsonEncode(p)},conflictAlgorithm:ConflictAlgorithm.replace);
+     }
+     await batch.commit(noResult:true);
+     if(page['done']==true)break;
+     final next=(page['after'] as num).toInt();if(next<=after)throw Exception('Página EPG incompleta');after=next;
+    }
+   }
+   await d.transaction((tx)async{
+    await tx.insert('snapshots',{'scope':scope,'generation':generation,'revision':revision,'synced':now},conflictAlgorithm:ConflictAlgorithm.replace);
+    await tx.delete('programmes',where:'scope=? AND generation<>?',whereArgs:[scope,generation]);
+   });
+  }catch(_){await d.delete('programmes',where:'scope=? AND generation=?',whereArgs:[scope,generation]);rethrow;}
+ }
+ Future<List<Map<String,dynamic>>> query(List<Map<String,dynamic>> channels,{String? channel,String? q})async{
+  final meta=await snapshot();if(meta==null)throw Exception('Sin EPG local. Sincroniza con el Fire TV.');
+  final d=await db(),now=DateTime.now().millisecondsSinceEpoch;
+  final byKey=<String,Map<String,dynamic>>{};
+  for(final c in channels){if(c['epgSource']==null||c['epgId']==null)continue;if(channel!=null&&c['id']!=channel)continue;byKey.putIfAbsent(jsonEncode([c['epgSource'],c['epgId']]),()=>c);}
+  if(byKey.isEmpty)return [];
+  final terms=normalize(q??'').split(RegExp(r'\s+')).where((s)=>s.isNotEmpty).toList();
+  final args=<Object?>[scope,meta['generation'],now];
+  var where='scope=? AND generation=? AND stop>?';
+  if(channel!=null){final c=byKey.values.first;where+=' AND source=? AND channel=?';args.addAll([c['epgSource'],c['epgId']]);}
+  for(final term in terms){where+=' AND instr(title,?)>0';args.add(term);}
+  final result=<Map<String,dynamic>>[];
+  for(var offset=0;;offset+=500){
+   final page=await d.query('programmes',where:where,whereArgs:args,orderBy:'start',limit:500,offset:offset);
+   for(final row in page){
+    final c=byKey[jsonEncode([row['source'],row['channel']])];if(c==null)continue;
+    final p=Map<String,dynamic>.from(jsonDecode(row['payload'] as String) as Map);
+    result.add({...p,'channel':c['id'],'name':c['name'],'logo':c['logo'],'source':c['source'],'group':c['group'],'recordable':false});
+    if(result.length>=(channel==null?300:100))return result;
+   }
+   if(page.length<500)return result;
+  }
+ }
+}
 class OfflineRemoteApi extends RemoteApi{
  OfflineRemoteApi(super.host,super.secret,this.channels):super(port:8766);
+ LocalEpg get epg=>LocalEpg(sha256.convert(utf8.encode('$host:$secret')).toString());
  final List<Map<String,dynamic>> channels;
  @override Future<Map<String,dynamic>> call(String path,{Map<String,String>? query,Map<String,dynamic>? data})async{
   if(path=='/v1/playback/release'||path=='/v1/playback/renew')return {'ok':true};
+  if(path=='/v1/guide'||path=='/v1/search')return {'items':await epg.query(channels,channel:path=='/v1/guide'?query?['channel']:null,q:query?['q'])};
   if(path!='/v1/playback')throw Exception('Función disponible solo con el Fire TV conectado');
   final channel=channels.firstWhere((c)=>c['id']==data?['channel'],orElse:()=>throw Exception('Canal no sincronizado'));
   final all=(channel['offlineSources'] as List? ?? []).whereType<Map>().map((e)=>Map<String,dynamic>.from(e)).toList();
@@ -62,7 +128,17 @@ class _RemoteHomeState extends State<RemoteHome>{
  bool offline=false,connecting=false,showPairing=false;
  DateTime? lastSync;
  String? catalogRevision;
- bool checkingConnection=false;
+ bool checkingConnection=false,epgSyncing=false;
+ DateTime? lastEpgCheck;
+ String epgStatus='';
+ Future<void> syncEpg(RemoteApi client,{bool force=false})async{
+  if(epgSyncing||offline||!client.native)return;
+  if(!force&&lastEpgCheck!=null&&DateTime.now().difference(lastEpgCheck!).inMinutes<15)return;
+  epgSyncing=true;lastEpgCheck=DateTime.now();if(mounted)setState(()=>epgStatus='Sincronizando EPG…');
+  try{await LocalEpg(sha256.convert(utf8.encode('${client.host}:${client.secret}')).toString()).sync(client);if(mounted)setState(()=>epgStatus='EPG local actualizada');}
+  catch(_){if(mounted)setState(()=>epgStatus='No se pudo actualizar EPG; se conserva la copia anterior');}
+  finally{epgSyncing=false;}
+ }
  static const modeKey='remote_autonomous_mode';
  String get cacheKey=>'remote_catalog_v1';
  bool busy=false,hide=true,favorites=false;
@@ -109,6 +185,7 @@ class _RemoteHomeState extends State<RemoteHome>{
    final status=await client.call('/v1/status').timeout(const Duration(seconds:5));
    final revision=status['catalogRevision']?.toString();
    if(mounted&&!offline&&identical(api,client)&&revision!=null&&revision!=catalogRevision)await connect(automatic:true,refreshOnly:true);
+   if(mounted&&!offline&&identical(api,client))unawaited(syncEpg(client));
   }on TimeoutException{if(mounted&&!offline&&identical(api,client)&&await loadCache())await saveMode(true);}
   on http.ClientException{if(mounted&&!offline&&identical(api,client)&&await loadCache())await saveMode(true);}
   catch(_){}
@@ -149,6 +226,7 @@ class _RemoteHomeState extends State<RemoteHome>{
    if(hybrid)await prefs.setString(cacheKey,jsonEncode({'host':ip,'fingerprint':sha256.convert(utf8.encode(key)).toString(),'synced':synced.toIso8601String(),'revision':revision,'items':result}));
    if(!refreshOnly)await saveMode(false);
    if(mounted&&(!refreshOnly||!offline))setState((){if(!refreshOnly){api=client;offline=false;showPairing=false;recordings=[];programmes=[];tab=0;}catalogRevision=revision;lastSync=hybrid?synced:null;channels=result;if(!automatic){group=null;source=null;favorites=false;}if(source!=null&&!result.any((c)=>sourceKey(c)==source)){source=null;group=null;}if(group!=null&&!result.any((c)=>groupKey(c)==group))group=null;message='';});
+   if(hybrid&&mounted&&!offline)unawaited(syncEpg(api??client,force:!refreshOnly));
   }catch(e){
    if(mounted&&!refreshOnly)setState(()=>message=error(e));
   }
@@ -186,7 +264,7 @@ class _RemoteHomeState extends State<RemoteHome>{
  }
  String time(dynamic ms){if(ms is! num)return '';final d=DateTime.fromMillisecondsSinceEpoch(ms.toInt());return '${d.day}/${d.month} · ${d.hour.toString().padLeft(2,'0')}:${d.minute.toString().padLeft(2,'0')}';}
  Future<void> guide(Map<String,dynamic> channel)async{
-  final client=api;if(client==null||offline)return;
+  final client=api;if(client==null)return;
   await Navigator.push(context,MaterialPageRoute(builder:(_)=>GuidePage(client:client,channel:channel)));
  }
  Future<void> findProgrammes()async{
@@ -224,20 +302,21 @@ class _RemoteHomeState extends State<RemoteHome>{
   ]):Column(children:[
    ListTile(leading:Icon(offline?Icons.wifi_off:Icons.tv,color:offline?Colors.orangeAccent:Colors.greenAccent),title:Text(offline?'Modo autónomo':'Fire TV · ${host.text}'),subtitle:Text(offline?'${channels.length} canales · copia ${time(lastSync?.millisecondsSinceEpoch)}':'${channels.length} canales · ${api!.native?"Nativo (Kotlin) · 8766":"Original (Dart) · 8765"}'),trailing:IconButton(icon:const Icon(Icons.sync),tooltip:'Sincronizar con Fire TV',onPressed:busy||connecting?null:()=>connect(automatic:true))),
    if(offline)const Padding(padding:EdgeInsets.symmetric(horizontal:12,vertical:4),child:Text('Reproducción directa. No se pueden verificar las conexiones ocupadas en el Fire TV. Respeta los límites del proveedor.')),
+   if(epgSyncing)const LinearProgressIndicator(),if(epgStatus.isNotEmpty)Padding(padding:const EdgeInsets.symmetric(horizontal:12,vertical:2),child:Text(epgStatus,style:const TextStyle(fontSize:12))),
    if(busy)const LinearProgressIndicator(),if(message.isNotEmpty)Padding(padding:const EdgeInsets.all(8),child:Text(message)),
    if(tab==0)...[
     Padding(padding:const EdgeInsets.all(12),child:TextField(controller:search,onChanged:(_)=>setState((){}),decoration:const InputDecoration(prefixIcon:Icon(Icons.search),labelText:'Buscar canales',border:OutlineInputBorder()))),
     Padding(padding:const EdgeInsets.symmetric(horizontal:12),child:Row(children:[FilterChip(label:const Text('Favoritos'),selected:favorites,onSelected:(v)=>setState((){favorites=v;source=null;group=null;})),const SizedBox(width:8),Expanded(child:DropdownButton<String>(isExpanded:true,value:source,hint:const Text('Todas las listas'),items:[const DropdownMenuItem<String>(value:null,child:Text('Todas las listas')),for(final e in sources.entries)DropdownMenuItem(value:e.key,child:Text(e.value,overflow:TextOverflow.ellipsis))],onChanged:favorites?null:(v)=>setState((){source=v;group=null;})))])),
     if(!favorites)Padding(padding:const EdgeInsets.symmetric(horizontal:12),child:DropdownButton<String>(isExpanded:true,value:group,hint:const Text('Todos los grupos'),items:[const DropdownMenuItem<String>(value:null,child:Text('Todos los grupos')),for(final e in groups.entries)DropdownMenuItem(value:e.key,child:Text(e.value,overflow:TextOverflow.ellipsis))],onChanged:(v)=>setState(()=>group=v))),
-    Expanded(child:ListView.builder(itemCount:visible.length,itemBuilder:(_,i){final c=visible[i];return ListTile(leading:logo(c),title:Text(c['name']?.toString()??''),subtitle:Text('${c['source']} · ${c['group']}'),trailing:Row(mainAxisSize:MainAxisSize.min,children:[if(api!.native)IconButton(icon:const Icon(Icons.play_circle_outline),tooltip:'Reproducir',onPressed:offline&&(c['offlineSources'] as List? ?? []).isEmpty?null:()=>playChannel(visible,i)),if(!offline)const Icon(Icons.chevron_right)]),onTap:offline?((c['offlineSources'] as List? ?? []).isEmpty?null:()=>playChannel(visible,i)):()=>guide(c));})),
+    Expanded(child:ListView.builder(itemCount:visible.length,itemBuilder:(_,i){final c=visible[i];return ListTile(leading:logo(c),title:Text(c['name']?.toString()??''),subtitle:Text('${c['source']} · ${c['group']}'),trailing:Row(mainAxisSize:MainAxisSize.min,children:[if(api!.native)IconButton(icon:const Icon(Icons.play_circle_outline),tooltip:'Reproducir',onPressed:offline&&(c['offlineSources'] as List? ?? []).isEmpty?null:()=>playChannel(visible,i)),const Icon(Icons.chevron_right)]),onTap:()=>guide(c));})),
    ]else if(tab==2)...[
     Padding(padding:const EdgeInsets.all(12),child:TextField(controller:programmeSearch,onSubmitted:(_)=>findProgrammes(),decoration:InputDecoration(labelText:'Buscar programas EPG',border:const OutlineInputBorder(),suffixIcon:IconButton(onPressed:busy?null:findProgrammes,icon:const Icon(Icons.search))))),
-    Expanded(child:ListView.builder(itemCount:programmes.length,itemBuilder:(_,i){final p=programmes[i];return Card(child:ExpansionTile(leading:logo(p),title:EpgColorText((p['coloredTitle']??p['title']??'').toString()),subtitle:Text('${p['name']} · ${time(p['start'])}'),children:[ProgrammeDetails(programme:p),RecordingControl(client:api!,programme:p,channel:p['channel'].toString())]));})),
+    Expanded(child:ListView.builder(itemCount:programmes.length,itemBuilder:(_,i){final p=programmes[i];return Card(child:ExpansionTile(leading:logo(p),title:EpgColorText((p['coloredTitle']??p['title']??'').toString()),subtitle:Text('${p['name']} · ${time(p['start'])}'),children:[ProgrammeDetails(programme:p),if(!offline)RecordingControl(client:api!,programme:p,channel:p['channel'].toString())]));})),
    ]else...[
     Align(alignment:Alignment.centerRight,child:TextButton.icon(onPressed:busy?null:loadRecordings,icon:const Icon(Icons.refresh),label:const Text('Actualizar'))),
     Expanded(child:ListView.builder(itemCount:recordings.length,itemBuilder:(_,i){final r=recordings[i];return RecordingSwipeRow(key:ValueKey(r['id']),recording:r,time:time(r['start']),onManage:()=>manageRecording(r),onDelete:()=>deleteRecording(r),onInfo:()=>recordingInfo(r));})),
    ],
-  ])),bottomNavigationBar:connected?NavigationBar(selectedIndex:tab,onDestinationSelected:(v){if(offline&&v!=0){ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content:Text('Disponible cuando se conecte el Fire TV')));return;}setState(()=>tab=v);if(v==1)loadRecordings();},destinations:const [NavigationDestination(icon:Icon(Icons.tv),label:'Canales y EPG'),NavigationDestination(icon:Icon(Icons.video_library),label:'Grabaciones'),NavigationDestination(icon:Icon(Icons.search),label:'Buscar EPG')]):null));
+  ])),bottomNavigationBar:connected?NavigationBar(selectedIndex:tab,onDestinationSelected:(v){if(offline&&v==1){ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content:Text('Disponible cuando se conecte el Fire TV')));return;}setState(()=>tab=v);if(v==1)loadRecordings();},destinations:const [NavigationDestination(icon:Icon(Icons.tv),label:'Canales y EPG'),NavigationDestination(icon:Icon(Icons.video_library),label:'Grabaciones'),NavigationDestination(icon:Icon(Icons.search),label:'Buscar EPG')]):null));
  }
 }
 
@@ -422,7 +501,7 @@ class _GuidePageState extends State<GuidePage>{
   try{await widget.client.call('/v1/schedule',data:{'channel':widget.channel['id'],'start':p['start'],'stop':p['stop']});if(mounted)ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content:Text('Grabación confirmada por el Fire TV')));}
   catch(e){if(mounted)ScaffoldMessenger.of(context).showSnackBar(SnackBar(content:Text(e.toString().replaceFirst('Exception: ',''))));}finally{if(mounted)setState(()=>busy=false);}
  }
- @override Widget build(BuildContext context)=>Scaffold(appBar:AppBar(title:Text(widget.channel['name']?.toString()??'EPG')),body:Column(children:[if(busy)const LinearProgressIndicator(),if(message.isNotEmpty)Text(message),if(!busy&&items.isEmpty)const Padding(padding:EdgeInsets.all(24),child:Text('No hay programación disponible.')),Expanded(child:ListView.builder(itemCount:items.length,itemBuilder:(_,i){final p=items[i];return Card(child:ExpansionTile(title:EpgColorText((p['coloredTitle']??p['title']??'').toString()),subtitle:Text('${time(p['start'])} – ${time(p['stop'])}'),children:[ProgrammeDetails(programme:p),RecordingControl(client:widget.client,programme:p,channel:widget.channel['id'].toString())]));}))]));
+ @override Widget build(BuildContext context)=>Scaffold(appBar:AppBar(title:Text(widget.channel['name']?.toString()??'EPG')),body:Column(children:[if(busy)const LinearProgressIndicator(),if(message.isNotEmpty)Text(message),if(!busy&&items.isEmpty)const Padding(padding:EdgeInsets.all(24),child:Text('No hay programación disponible.')),Expanded(child:ListView.builder(itemCount:items.length,itemBuilder:(_,i){final p=items[i];return Card(child:ExpansionTile(title:EpgColorText((p['coloredTitle']??p['title']??'').toString()),subtitle:Text('${time(p['start'])} – ${time(p['stop'])}'),children:[ProgrammeDetails(programme:p),if(widget.client is! OfflineRemoteApi)RecordingControl(client:widget.client,programme:p,channel:widget.channel['id'].toString())]));}))]));
 }
 
 class ScanPage extends StatefulWidget{const ScanPage({super.key});@override State<ScanPage> createState()=>_ScanPageState();}

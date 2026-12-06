@@ -35,7 +35,7 @@ jobs:
           flutter create --platforms=android --org com.guatifo --project-name plezyremote "$RUNNER_TEMP/plezyremote"
           cd "$RUNNER_TEMP/plezyremote"
           cp "$GITHUB_WORKSPACE/remote_client/lib/main.dart" lib/main.dart
-          flutter pub add http crypto shared_preferences flutter_secure_storage mobile_scanner
+          flutter pub add http crypto shared_preferences flutter_secure_storage mobile_scanner sqflite
           test -n "$PLEZY_KEYSTORE_BASE64" && test -n "$PLEZY_KEYSTORE_PASSWORD"
           umask 077
           printf '%s' "$PLEZY_KEYSTORE_BASE64" | base64 --decode > android/app/remote-release.jks
