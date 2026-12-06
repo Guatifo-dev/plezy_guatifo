@@ -106,7 +106,7 @@ class OfflineRemoteApi extends RemoteApi{
  final List<Map<String,dynamic>> channels;
  @override Future<Map<String,dynamic>> call(String path,{Map<String,String>? query,Map<String,dynamic>? data})async{
   if(path=='/v1/playback/release'||path=='/v1/playback/renew')return {'ok':true};
-  if(path=='/v1/guide'||path=='/v1/search')return {'items':await epg.query(channels,channel:path=='/v1/guide'?query?['channel']:null,q:query?['q'])};
+  if(path=='/v1/guide'||path=='/v1/search')return {'items':await epg.query(channels,channel:path=='/v1/guide'?(query?['channel']):null,q:query?['q'])};
   if(path!='/v1/playback')throw Exception('Función disponible solo con el Fire TV conectado');
   final channel=channels.firstWhere((c)=>c['id']==data?['channel'],orElse:()=>throw Exception('Canal no sincronizado'));
   final all=(channel['offlineSources'] as List? ?? []).whereType<Map>().map((e)=>Map<String,dynamic>.from(e)).toList();
