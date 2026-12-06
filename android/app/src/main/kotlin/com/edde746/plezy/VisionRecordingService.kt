@@ -271,8 +271,10 @@ class VisionRecordingAlarm : BroadcastReceiver() {
     }
 }
 
+@androidx.media3.common.util.UnstableApi
 internal object VisionRecordingChannel {
     // Read-only capability probe. No keys, channel URLs or license requests.
+    @androidx.media3.common.util.UnstableApi
     private fun drmCapabilities(): String {
         val lines=mutableListOf("Android API: "+Build.VERSION.SDK_INT)
         val schemes=listOf("ClearKey" to UUID.fromString("e2719d58-a985-b3c9-781a-b030af78d30e"),"Widevine" to UUID.fromString("edef8ba9-79d6-4ace-a3c8-27dcd51d21ed"))
@@ -293,6 +295,23 @@ internal object VisionRecordingChannel {
                 }else lines.add("$name: consulta offline no disponible en esta API")
             }catch(e:Exception){lines.add("$name: "+e.javaClass.simpleName)}
             finally{try{drm?.release()}catch(_:Exception){}}
+        }
+        for((name,uuid) in schemes){
+            var framework:androidx.media3.exoplayer.drm.FrameworkMediaDrm?=null
+            var session:ByteArray?=null
+            try{
+                val instance=androidx.media3.exoplayer.drm.FrameworkMediaDrm.newInstance(uuid)
+                framework=instance
+                lines.add("$name Media3: módulo inicializado")
+                session=instance.openSession()
+                lines.add("$name Media3: sesión DRM abierta")
+                lines.add("$name Media3: licencia persistente no comprobada")
+            }catch(e:Exception){
+                lines.add("$name Media3: "+e.javaClass.simpleName+(e.cause?.let{" / "+it.javaClass.simpleName}?:""))
+            }finally{
+                try{session?.let{framework?.closeSession(it)}}catch(_:Exception){}
+                try{framework?.release()}catch(_:Exception){}
+            }
         }
         lines.add("No verifica permiso de grabación ni adquisición de licencia")
         for(line in lines)Log.i("VisionDRM",line)
