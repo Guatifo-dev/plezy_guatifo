@@ -187,54 +187,6 @@ class VisionRemoteProbeService : Service() {
     }
 
 
-    private fun epgSnapshot(): Pair<String,Map<String,Map<String,JSONObject>>> {
-        val (catalog, revision)=synchronized(this){catalog() to cachedRevision}
-        val groups=linkedMapOf<String,MutableMap<String,JSONObject>>()
-        for(i in 0 until catalog.length()){
-            val c=catalog.getJSONObject(i)
-            val key=epgKey(c)?:continue
-            groups.getOrPut(key.first){linkedMapOf()}.putIfAbsent(key.second,c)
-        }
-        val stamp=buildString{
-            append(revision)
-            for(hash in groups.keys.sorted()){
-                val file=File(cacheDir,"vision_epg_"+hash+".sqlite")
-                append(':').append(hash).append(':').append(file.lastModified()).append(':').append(file.length())
-            }
-        }
-        val fingerprint=MessageDigest.getInstance("SHA-256").digest(stamp.toByteArray(Charsets.UTF_8)).joinToString(""){"%02x".format(it.toInt() and 255)}
-        return fingerprint to groups
-    }
-    private fun exportEpg(target:String):JSONObject{
-        val (revision,groups)=epgSnapshot()
-        val sources=groups.keys.sorted().filter{File(cacheDir,"vision_epg_"+it+".sqlite").isFile}
-        if(queryParam(target,"source").isEmpty())return JSONObject().put("revision",revision).put("sources",JSONArray(sources))
-        if(queryParam(target,"revision")!=revision)fail(409,"EPG actualizada durante la descarga")
-        val hash=queryParam(target,"source")
-        if(hash !in sources)fail(404,"Fuente EPG no disponible")
-        val mapped=groups.getValue(hash)
-        val after=queryParam(target,"after").toLongOrNull()?:0L
-        val since=queryParam(target,"since").toLongOrNull()?:System.currentTimeMillis()
-        val until=since+7L*24*60*60*1000
-        val items=JSONArray()
-        var cursor=after
-        var scanned=0
-        SQLiteDatabase.openDatabase(File(cacheDir,"vision_epg_"+hash+".sqlite").path,null,SQLiteDatabase.OPEN_READONLY).use{db->
-            val columns=mutableSetOf<String>()
-            db.rawQuery("PRAGMA table_info(programmes)",null).use{r->while(r.moveToNext())columns.add(r.getString(1))}
-            val subtitle=if("subtitle" in columns)"subtitle" else "''"
-            val year=if("year" in columns)"year" else "NULL"
-            db.rawQuery("SELECT channel,start,stop,title,description,poster,$"+"subtitle,$"+"year,rowid FROM programmes WHERE rowid>? AND stop>? AND start<? ORDER BY rowid LIMIT 500",arrayOf(after.toString(),since.toString(),until.toString())).use{rows->
-                while(rows.moveToNext()){
-                    cursor=rows.getLong(8);scanned++
-                    val c=mapped[rows.getString(0)]?:continue
-                    items.put(programme(rows,c).put("epgSource",hash).put("epgId",rows.getString(0)))
-                }
-            }
-        }
-        return JSONObject().put("revision",revision).put("items",items).put("after",cursor).put("done",scanned<500)
-    }
-
     private class RemoteError(val status:Int, message:String):Exception(message)
     private fun fail(status:Int,message:String):Nothing = throw RemoteError(status,message)
     private fun records():JSONObject {
@@ -444,7 +396,11 @@ class VisionRemoteProbeService : Service() {
                 .put("source",item.optString("id")).put("sourceLabel",item.optString("label")))
         }
         val epg=epgKey(c)
-        if(epg!=null)result.put("epgSource",epg.first).put("epgId",epg.second)
+        if(epg!=null){
+            val url=try{JSONArray(c.optString("epgKey")).getString(0)}catch(_:Exception){""}
+            val uri=android.net.Uri.parse(url)
+            if(uri.scheme in listOf("http","https")&&!uri.host.isNullOrEmpty())result.put("epgSource",epg.first).put("epgId",epg.second).put("epgUrl",url)
+        }
         return result.put("offlineSources",available).put("offlinePrimary",primary?.optString("id")?:"")
             .put("failover",c.optBoolean("failover",true)).put("timeout",c.optInt("failoverSeconds",10).coerceIn(3,15)).put("notice",c.optBoolean("failoverNotice",true))
     }
@@ -593,9 +549,6 @@ class VisionRemoteProbeService : Service() {
                             for (i in offset until minOf(offset + 200, catalog.length())) items.put(if(path=="/v1/offline-catalog")offlineChannel(catalog.getJSONObject(i)) else publicChannel(catalog.getJSONObject(i)))
                             JSONObject().put("total", catalog.length()).put("catalogRevision",revision).put("items", items).toString()
                         }
-                    }
-                    else if(method=="GET" && path=="/v1/epg-export"){
-                        body=exportEpg(target).toString();statusCode=200
                     }
                     else if (method=="GET" && (path == "/v1/guide" || path == "/v1/search")) {
                         val q = queryParam(target,"q").trim()

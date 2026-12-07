@@ -6222,6 +6222,7 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
       builder: (_) => _EpgChannelPicker(title: _name(c), ids: ids, names: names, selectedId: widget.rawEpgId(c)));
     if (!mounted || selected == null) return;
     await widget.onAssignEpg(c, selected.isEmpty ? null : selected);
+    _remoteCatalogSignature=null;_queueRemoteCatalog();
     if (mounted) setState(() { final at = _guideAnchor ?? DateTime.now(); _programmeIndex = _programmes(_highlightIndex).indexWhere((p) => !at.isBefore(p.start) && at.isBefore(p.stop)); });
   }
 
@@ -6327,9 +6328,10 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
     final all=<int>[for(var i=0;i<widget.channels.length;i++)if(i!=_channelIndex&&(!widget.isHidden(widget.channels[i])||widget.isFavorite(widget.channels[i]))&&!widget.isIndividuallyHidden(widget.channels[i]))i];
     if(all.isEmpty)return;
     final groups=<String,List<int>>{};
-    final favorites=all.where((i)=>widget.isFavorite(widget.channels[i])).toList();
+    final allowed=all.toSet();
+    final favorites=[for(final id in widget.favoriteOrder())if(_channelIndices.containsKey(id)&&allowed.contains(_channelIndices[id]))_channelIndices[id]!];
     if(favorites.isNotEmpty)groups['Favoritos']=favorites;
-    for(final i in all){final c=widget.channels[i];groups.putIfAbsent(c.sourceName+' / '+c.group,()=>[]).add(i);}
+    for(final source in _sourceLabels.keys){for(final group in _sourceGroups[source]??const <String>[]){final rows=(_groupRows[_groupKey(source,group)]??const <int>[]).where(allowed.contains).toList();if(rows.isNotEmpty)groups[(_sourceLabels[source]??source)+' / '+group]=rows;}}
     final names=groups.keys.toList();
     await _pipVisible(false);
     try{
