@@ -1,7 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
-import 'dart:isolate';
+import 'package:xml/xml_events.dart';
 import 'package:xml/xml.dart';
 import 'dart:math';
 import 'package:crypto/crypto.dart';
@@ -59,11 +59,12 @@ class LocalEpg {
   final offset=zone==null||zone=='Z'?0:(zone.startsWith('-')?-1:1)*(int.parse(zone.substring(1,3))*60+int.parse(zone.substring(3,5)));
   return date.subtract(Duration(minutes:offset)).millisecondsSinceEpoch;
  }
- static List<Map<String,dynamic>> parseFeed(List<int> bytes,Set<String> ids,int now){
-  final input=bytes.length>=2&&bytes[0]==31&&bytes[1]==139?gzip.decode(bytes):bytes;
-  final xml=XmlDocument.parse(utf8.decode(input,allowMalformed:true));
-  final result=<Map<String,dynamic>>[];
-  for(final p in xml.findAllElements('programme')){
+ static Stream<Map<String,dynamic>> parseFeed(File file,Set<String> ids,int now)async*{
+  final signature=await file.openRead(0,2).expand((x)=>x).toList();
+  Stream<List<int>> bytes=file.openRead();
+  if(signature.length==2&&signature[0]==31&&signature[1]==139)bytes=gzip.decoder.bind(bytes);
+  await for(final nodes in bytes.transform(const Utf8Decoder(allowMalformed:true)).toXmlEvents().selectSubtreeEvents((event)=>event.name=='programme').toXmlNodes()){
+   for(final p in nodes.whereType<XmlElement>()){
    final id=p.getAttribute('channel')??'';if(!ids.contains(id))continue;
    final start=xmlTime(p.getAttribute('start')??''),stop=xmlTime(p.getAttribute('stop')??'');
    if(start==null||stop==null||stop<=now||start>=now+7*86400000)continue;
@@ -71,38 +72,71 @@ class LocalEpg {
    final title=field('title'),desc=field('desc'),subtitle=field('sub-title');
    final date=field('date');final year=date.length>=4?int.tryParse(date.substring(0,4)):null;
    final episode=field('episode-num');
-   result.add({'epgId':id,'start':start,'stop':stop,'title':title.replaceAll(RegExp(r'\[/?COLOR[^\]]*\]',caseSensitive:false),''),'coloredTitle':title,'description':desc,'coloredDescription':desc,'poster':p.getElement('icon')?.getAttribute('src')??'','subtitle':subtitle,'year':year,'episode':episode,'recordable':false});
+   yield {'epgId':id,'start':start,'stop':stop,'title':title.replaceAll(RegExp(r'\[/?COLOR[^\]]*\]',caseSensitive:false),''),'coloredTitle':title,'description':desc,'coloredDescription':desc,'poster':p.getElement('icon')?.getAttribute('src')??'','subtitle':subtitle,'year':year,'episode':episode,'recordable':false};
+   }
   }
-  return result;
  }
- Future<void> sync(List<Map<String,dynamic>> channels,{bool force=false})async{
+ Future<String> sync(List<Map<String,dynamic>> channels,{bool force=false,void Function(String)? progress})async{
   final d=await db();
   final sources=<String,Set<String>>{},urls=<String,String>{};
-  for(final c in channels){final source=c['epgSource']?.toString(),id=c['epgId']?.toString(),url=c['epgUrl']?.toString();if(source==null||id==null||id.isEmpty||url==null||url.isEmpty)continue;urls[source]=url;(sources[source]??=<String>{}).add(id);}
-  if(sources.isEmpty)throw Exception('No hay fuentes EPG sincronizadas. Conecta al Fire TV.');
+  var assigned=0;
+  for(final c in channels){final source=c['epgSource']?.toString(),id=c['epgId']?.toString(),url=c['epgUrl']?.toString();if(source==null||id==null||id.isEmpty||url==null||url.isEmpty)continue;assigned++;urls[source]=url;(sources[source]??=<String>{}).add(id);}
+  if(sources.isEmpty)throw Exception('Catálogo: 0 fuentes y 0 asignaciones EPG de ${channels.length} canales. Sincroniza el catálogo con el Fire TV.');
+  final summary='${sources.length} fuentes · $assigned asignaciones EPG';
+  progress?.call(summary);
   final revision=sha256.convert(utf8.encode(jsonEncode([for(final key in (sources.keys.toList()..sort()))[key,...(sources[key]!.toList()..sort())]]))).toString();
   final previous=await snapshot(),now=DateTime.now().millisecondsSinceEpoch;
-  if(!force&&previous?['revision']==revision&&now-(previous?['synced'] as int? ?? 0)<12*3600000)return;
-  final generation=now.toString();
-  try{
-   for(final source in sources.keys){
-    final response=await http.get(Uri.parse(urls[source]!)).timeout(const Duration(minutes:3));
-    if(response.statusCode!=200)throw Exception('HTTP '+response.statusCode.toString());
-    final bytes=response.bodyBytes,ids=sources[source]!;
-    final items=await Isolate.run(()=>parseFeed(bytes,ids,now));
-    for(var offset=0;offset<items.length;offset+=500){
-     final batch=d.batch();
-     for(final p in items.skip(offset).take(500)){
-      batch.insert('programmes',{'scope':scope,'generation':generation,'source':source,'channel':p['epgId'],'start':p['start'],'stop':p['stop'],'title':normalize(p['title']?.toString()??''),'payload':jsonEncode(p)},conflictAlgorithm:ConflictAlgorithm.replace);
-     }
-     await batch.commit(noResult:true);
+  if(!force&&previous?['revision']==revision&&now-(previous?['synced'] as int? ?? 0)<12*3600000)return '$summary · EPG local al día';
+  final generation=previous?['generation']?.toString()??now.toString();
+  final staging='staging_$now';
+  final reports=<String>[];
+  var successes=0,total=0,index=0;
+  for(final source in sources.keys){
+   index++;
+   final uri=Uri.parse(urls[source]!);
+   final label='Fuente $index (${uri.host})';
+   var stage='Descarga HTTP',count=0;
+   Directory? temporary;
+   final matched=<String>{};
+   final client=http.Client();
+   try{
+    progress?.call('$summary · $label: descargando');
+    temporary=await Directory.systemTemp.createTemp('remote_epg_');
+    final file=File('${temporary.path}/feed');
+    final response=await client.send(http.Request('GET',uri)).timeout(const Duration(minutes:2));
+    if(response.statusCode!=200)throw StateError('HTTP ${response.statusCode}');
+    await response.stream.timeout(const Duration(seconds:60)).pipe(file.openWrite());
+    stage='XML/GZ';
+    progress?.call('$summary · $label: procesando');
+    var batch=d.batch(),pending=0;
+    await for(final p in parseFeed(file,sources[source]!,now)){
+     matched.add(p['epgId'].toString());
+     batch.insert('programmes',{'scope':scope,'generation':staging,'source':source,'channel':p['epgId'],'start':p['start'],'stop':p['stop'],'title':normalize(p['title']?.toString()??''),'payload':jsonEncode(p)},conflictAlgorithm:ConflictAlgorithm.replace);
+     count++;pending++;
+     if(pending>=500){stage='SQLite';await batch.commit(noResult:true);batch=d.batch();pending=0;stage='XML/GZ';}
     }
-   }
+    stage='SQLite';
+    if(pending>0)await batch.commit(noResult:true);
+    if(count==0){stage='Asignaciones';throw StateError('0 programas coincidentes de ${sources[source]!.length} identificadores');}
+    await d.transaction((tx)async{
+     await tx.delete('programmes',where:'scope=? AND source=? AND generation=?',whereArgs:[scope,source,generation]);
+     await tx.update('programmes',{'generation':generation},where:'scope=? AND source=? AND generation=?',whereArgs:[scope,source,staging]);
+     await tx.insert('snapshots',{'scope':scope,'generation':generation,'revision':'','synced':0},conflictAlgorithm:ConflictAlgorithm.replace);
+    });
+    successes++;total+=count;reports.add('$label: $count programas · ${matched.length}/${sources[source]!.length} IDs');
+   }catch(e){
+    await d.delete('programmes',where:'scope=? AND source=? AND generation=?',whereArgs:[scope,source,staging]);
+    final detail=e.toString().replaceAll(RegExp(r'https?://[^\s]+'),'[URL]').replaceAll(RegExp(r'[\r\n]+'),' ');
+    reports.add('$label: $stage · ${detail.length>180?detail.substring(0,180):detail}');
+   }finally{client.close();try{await temporary?.delete(recursive:true);}catch(_){}}
+  }
+  if(successes==sources.length){
    await d.transaction((tx)async{
-    await tx.insert('snapshots',{'scope':scope,'generation':generation,'revision':revision,'synced':now},conflictAlgorithm:ConflictAlgorithm.replace);
     await tx.delete('programmes',where:'scope=? AND generation<>?',whereArgs:[scope,generation]);
+    await tx.insert('snapshots',{'scope':scope,'generation':generation,'revision':revision,'synced':now},conflictAlgorithm:ConflictAlgorithm.replace);
    });
-  }catch(_){await d.delete('programmes',where:'scope=? AND generation=?',whereArgs:[scope,generation]);rethrow;}
+  }
+  return '$summary · $successes/${sources.length} actualizadas · $total programas\n${reports.join('\n')}';
  }
  Future<Map<String,String>> currentTitles()async{
   final meta=await snapshot();if(meta==null)return {};
@@ -174,8 +208,8 @@ class _RemoteHomeState extends State<RemoteHome>{
   if(epgSyncing||!client.native)return;
   if(!force&&lastEpgCheck!=null&&DateTime.now().difference(lastEpgCheck!).inMinutes<15)return;
   epgSyncing=true;lastEpgCheck=DateTime.now();if(mounted)setState(()=>epgStatus='Sincronizando EPG…');
-  try{await LocalEpg(sha256.convert(utf8.encode('${client.host}:${client.secret}')).toString()).sync(List.of(channels),force:force);await refreshCurrentTitles();if(mounted)setState(()=>epgStatus='EPG local actualizada');}
-  catch(_){if(mounted)setState(()=>epgStatus='No se pudo actualizar EPG; se conserva la copia anterior');}
+  try{final report=await LocalEpg(sha256.convert(utf8.encode('${client.host}:${client.secret}')).toString()).sync(List.of(channels),force:force,progress:(value){if(mounted)setState(()=>epgStatus=value);});await refreshCurrentTitles();if(mounted)setState(()=>epgStatus=report);}
+  catch(e){if(mounted)setState(()=>epgStatus='EPG: '+e.toString().replaceAll(RegExp(r'https?://[^\s]+'),'[URL]'));}
   finally{epgSyncing=false;if(mounted)setState((){});}
  }
  static const modeKey='remote_autonomous_mode';
