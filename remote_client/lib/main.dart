@@ -201,15 +201,35 @@ class _RemoteHomeState extends State<RemoteHome>{
  bool checkingConnection=false,epgSyncing=false;
  Map<String,String> currentTitles={};
  Future<void> refreshCurrentTitles()async{final client=api;if(client==null||!client.native)return;try{final titles=await LocalEpg(sha256.convert(utf8.encode('${client.host}:${client.secret}')).toString()).currentTitles();if(mounted&&identical(api,client))setState(()=>currentTitles=titles);}catch(_){}}
- Widget channelSubtitle(Map<String,dynamic> c){final title=currentTitles[jsonEncode([c['epgSource'],c['epgId']])];return title==null||title.isEmpty?Text('${c['source']} · ${c['group']}'):EpgColorText(title);}
+ Widget channelSubtitle(Map<String,dynamic> c){final title=currentTitles[jsonEncode([c['epgSource'],c['epgId']])];return title==null||title.isEmpty?Text('${c['source']} · ${c['group']}'):EpgColorText(channelProgrammeTitle(title),maxLines:1,overflow:TextOverflow.ellipsis);}
+ String channelProgrammeTitle(String title){
+  final plain=epgPlainText(title);
+  final suffix=RegExp(r'\s*(?:[-–—·:]\s*)?\(?\s*(?:T\s*\d+\s*(?:E|Ep\.?)\s*\d+|S\s*\d+\s*E\s*\d+|Temporada\s*\d+(?:\s*[,·–-]?\s*(?:Episodio|Cap[ií]tulo)\s*\d+)?|(?:Episodio|Cap[ií]tulo)\s*\d+|\d+\s*x\s*\d+)\s*\)?\s*$',caseSensitive:false).firstMatch(plain);
+  if(suffix==null)return title;
+  final end=suffix.start;var visible=0,offset=0;final out=StringBuffer();
+  for(final tag in _epgColorTag.allMatches(title)){
+   final part=title.substring(offset,tag.start);final remaining=end-visible;
+   if(remaining<=0)return out.toString().trimRight();
+   if(part.length>=remaining){out.write(part.substring(0,remaining));return out.toString().trimRight();}
+   out.write(part);out.write(tag.group(0));visible+=part.length;offset=tag.end;
+  }
+  if(end>visible)out.write(title.substring(offset,offset+end-visible));return out.toString().trimRight();
+ }
  DateTime? lastEpgCheck;
- String epgStatus='';
+ String epgStatus='',epgDiagnostic='';
+ Timer? epgNoticeTimer;
+ void finishEpgNotice(String report,String notice){
+  if(!mounted)return;
+  epgNoticeTimer?.cancel();
+  setState((){epgDiagnostic=report;epgStatus=notice;});
+  epgNoticeTimer=Timer(const Duration(seconds:3),(){if(mounted)setState(()=>epgStatus='');});
+ }
  Future<void> syncEpg(RemoteApi client,{bool force=false})async{
   if(epgSyncing||!client.native)return;
   if(!force&&lastEpgCheck!=null&&DateTime.now().difference(lastEpgCheck!).inMinutes<15)return;
-  epgSyncing=true;lastEpgCheck=DateTime.now();if(mounted)setState(()=>epgStatus='Sincronizando EPG…');
-  try{final report=await LocalEpg(sha256.convert(utf8.encode('${client.host}:${client.secret}')).toString()).sync(List.of(channels),force:force,progress:(value){if(mounted)setState(()=>epgStatus=value);});await refreshCurrentTitles();if(mounted)setState(()=>epgStatus=report);}
-  catch(e){if(mounted)setState(()=>epgStatus='EPG: '+e.toString().replaceAll(RegExp(r'https?://[^\s]+'),'[URL]'));}
+  epgNoticeTimer?.cancel();epgSyncing=true;lastEpgCheck=DateTime.now();if(mounted)setState(()=>epgStatus='Sincronizando EPG…');
+  try{final report=await LocalEpg(sha256.convert(utf8.encode('${client.host}:${client.secret}')).toString()).sync(List.of(channels),force:force,progress:(value){if(mounted)setState(()=>epgDiagnostic=value);});await refreshCurrentTitles();final counts=RegExp(r'(\d+)/(\d+) actualizadas').firstMatch(report);final ok=counts==null||counts.group(1)==counts.group(2);finishEpgNotice(report,ok?'EPG actualizada':'EPG incompleta · Consulta el diagnóstico');}
+  catch(e){finishEpgNotice('EPG: '+e.toString().replaceAll(RegExp(r'https?://[^\s]+'),'[URL]'),'Error EPG · Se conserva la copia anterior');}
   finally{epgSyncing=false;if(mounted)setState((){});}
  }
  static const modeKey='remote_autonomous_mode';
@@ -267,11 +287,12 @@ class _RemoteHomeState extends State<RemoteHome>{
  }
  Future<void> unlink()async{await storage.delete(key:'remote_secret');final p=await SharedPreferences.getInstance();await p.remove('host');await p.remove('remote_port');await p.remove(cacheKey);await p.remove(modeKey);if(mounted)setState((){api=null;offline=false;showPairing=false;lastSync=null;port=8765;channels=[];recordings=[];programmes=[];secret.clear();host.clear();message='';});}
  Future<void> scan()async{final raw=await Navigator.push<String>(context,MaterialPageRoute(builder:(_)=>const ScanPage()));if(raw==null||!mounted)return;try{final data=jsonDecode(raw) as Map;host.text=data['host'] as String;secret.text=data['secret'] as String;await connect();}catch(_){if(mounted)setState(()=>message='QR de emparejamiento no válido');}}
- @override void dispose(){recordingTimer?.cancel();connectionTimer?.cancel();host.dispose();secret.dispose();search.dispose();programmeSearch.dispose();super.dispose();}
+ @override void dispose(){recordingTimer?.cancel();connectionTimer?.cancel();epgNoticeTimer?.cancel();host.dispose();secret.dispose();search.dispose();programmeSearch.dispose();super.dispose();}
  String error(Object e)=>e.toString().replaceFirst('Exception: ','');
  Future<void> chooseMode()async{
-  final selected=await showDialog<int>(context:context,builder:(ctx)=>SimpleDialog(title:const Text('Ajustes de Remote'),children:[SimpleDialogOption(onPressed:()=>Navigator.pop(ctx,0),child:Text(offline?'Conectado al servidor':'Conectado al servidor · Actual')),SimpleDialogOption(onPressed:port!=8766?null:()=>Navigator.pop(ctx,1),child:Text(offline?'Autónomo · Actual':'Autónomo')),SimpleDialogOption(onPressed:port!=8766||epgSyncing?null:()=>Navigator.pop(ctx,2),child:const Text('Actualizar EPG'))]));
+  final selected=await showDialog<int>(context:context,builder:(ctx)=>SimpleDialog(title:const Text('Ajustes de Remote'),children:[SimpleDialogOption(onPressed:()=>Navigator.pop(ctx,0),child:Text(offline?'Conectado al servidor':'Conectado al servidor · Actual')),SimpleDialogOption(onPressed:port!=8766?null:()=>Navigator.pop(ctx,1),child:Text(offline?'Autónomo · Actual':'Autónomo')),SimpleDialogOption(onPressed:port!=8766||epgSyncing?null:()=>Navigator.pop(ctx,2),child:const Text('Actualizar EPG')),SimpleDialogOption(onPressed:()=>Navigator.pop(ctx,3),child:const Text('Diagnóstico EPG')),if(offline)const Padding(padding:EdgeInsets.symmetric(horizontal:24,vertical:8),child:Text('Reproducción directa: respeta los límites de conexiones del proveedor. No se pueden verificar las conexiones ocupadas en el Fire TV.'))]));
   if(!mounted||selected==null)return;
+  if(selected==3){await showDialog<void>(context:context,builder:(ctx)=>AlertDialog(title:const Text('Diagnóstico EPG'),content:SingleChildScrollView(child:SelectableText(epgDiagnostic.isEmpty?'Todavía no hay diagnóstico. Actualiza la EPG.':epgDiagnostic)),actions:[TextButton(onPressed:()=>Navigator.pop(ctx),child:const Text('Cerrar'))]));return;}
   if(selected==2){final client=api;if(client!=null)await syncEpg(client,force:true);return;}
   if((selected==1)==offline)return;
   if(selected==1){if(await loadCache()){await saveMode(true);}else if(mounted){setState(()=>message='No hay copia local. Sincroniza primero con el servidor.');}}
@@ -377,7 +398,6 @@ class _RemoteHomeState extends State<RemoteHome>{
    FilledButton.icon(onPressed:busy?null:connect,icon:const Icon(Icons.link),label:const Text('Conectar')),OutlinedButton.icon(onPressed:busy?null:scan,icon:const Icon(Icons.qr_code_scanner),label:const Text('Escanear QR')),if(busy)const LinearProgressIndicator(),if(message.isNotEmpty)Padding(padding:const EdgeInsets.only(top:12),child:Text(message,style:TextStyle(color:Theme.of(context).colorScheme.error))),const SizedBox(height:20),const Text('Versión experimental · Solo red local de confianza. No abras el puerto en el router.'),
   ]):Column(children:[
    ListTile(leading:Icon(offline?Icons.wifi_off:Icons.tv,color:offline?Colors.orangeAccent:Colors.greenAccent),title:Text(offline?'Modo autónomo':'Fire TV · ${host.text}'),subtitle:Text(offline?'${channels.length} canales · copia ${time(lastSync?.millisecondsSinceEpoch)}':'${channels.length} canales · ${api!.native?"Nativo (Kotlin) · 8766":"Original (Dart) · 8765"}'),trailing:IconButton(icon:const Icon(Icons.sync),tooltip:'Sincronizar con Fire TV',onPressed:busy||connecting?null:()=>connect(automatic:true))),
-   if(offline)const Padding(padding:EdgeInsets.symmetric(horizontal:12,vertical:4),child:Text('Reproducción directa. No se pueden verificar las conexiones ocupadas en el Fire TV. Respeta los límites del proveedor.')),
    if(epgSyncing)const LinearProgressIndicator(),if(epgStatus.isNotEmpty)Padding(padding:const EdgeInsets.symmetric(horizontal:12,vertical:2),child:Text(epgStatus,style:const TextStyle(fontSize:12))),
    if(busy)const LinearProgressIndicator(),if(message.isNotEmpty)Padding(padding:const EdgeInsets.all(8),child:Text(message)),
    if(tab==0)...[
