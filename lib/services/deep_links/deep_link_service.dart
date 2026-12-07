@@ -88,6 +88,12 @@ class DeepLinkService {
   /// picker must not ask over it.
   bool get selectsProfile => _switching || (_pending?.awaitsProfile ?? false);
 
+  /// Inspect the unconsumed IPTV launch link before the initial tab mounts.
+  bool get requestsIptvStartup {
+    final link = _pending?.link;
+    return link is OpenLink && link.iptv && link.profile == null;
+  }
+
   Future<dynamic> _handleMethodCall(MethodCall call) async {
     if (call.method != 'onLink') throw MissingPluginException('${call.method} is not a deep link method');
     final args = call.arguments;

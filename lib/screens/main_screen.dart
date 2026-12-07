@@ -568,17 +568,27 @@ class _MainScreenState extends State<MainScreen>
     // mid-session; the catalog-sources listener covers source changes.
     _showExploreTabListenable = SettingsService.instanceOrNull?.listenable(SettingsService.showExploreTab);
     _showExploreTabListenable?.addListener(_handleCatalogSourcesChanged);
-    _currentTab = _defaultTabForMode(_isOffline);
+    final startIptv = PlatformDetector.isTV() && (DeepLinkService.instance.requestsIptvStartup ||
+        SettingsService.instanceOrNull?.read(SettingsService.startupSection) == NavigationTabId.liveTv);
+    _currentTab = startIptv ? NavigationTabId.liveTv : _defaultTabForMode(_isOffline);
     _lastOnlineTabId = _isOffline ? null : NavigationTabId.discover;
     _autoSwitchedToDownloads = _isOffline && _currentTab == NavigationTabId.downloads;
     // If the preferred startup section isn't visible yet (e.g. Live TV before
     // servers finish binding), remember it and switch once it becomes available.
-    final preferredStartup = SettingsService.instanceOrNull?.read(SettingsService.startupSection);
+    final preferredStartup = startIptv ? NavigationTabId.liveTv : SettingsService.instanceOrNull?.read(SettingsService.startupSection);
     _pendingStartupTab = (!_isOffline && preferredStartup != null && preferredStartup != _currentTab)
         ? preferredStartup
         : null;
     _mountedTabs.add(_currentTab);
     _screens = _buildScreens(_isOffline);
+    // Launch the IPTV entry as soon as the first frame is ready. Do not wait
+    // for account preferences or Plex services when setup handled the profile.
+    if (startIptv && widget.initialPromptHandled) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted || _currentTab != NavigationTabId.liveTv || _isShowingProfileSelection) return;
+        _onScreen<FocusableTab>(NavigationTabId.liveTv, (screen) => screen.focusActiveTabIfReady());
+      });
+    }
 
     // Warm the TV keyboard's text-layout caches off the first real open
     // (measured ~315ms first-open frame on low-end boxes, mostly cold font
@@ -654,7 +664,7 @@ class _MainScreenState extends State<MainScreen>
 
       // A cold start directly on IPTV never passes through _selectTab.
       // Use the same entry hook once the profile and first route are ready.
-      if (_currentTab == NavigationTabId.liveTv && !_isShowingProfileSelection) {
+      if (_currentTab == NavigationTabId.liveTv && !_isShowingProfileSelection && !(startIptv && widget.initialPromptHandled)) {
         _onScreen<FocusableTab>(NavigationTabId.liveTv, (screen) => screen.focusActiveTabIfReady());
       }
       _updateTvosMenuPassthrough();
@@ -1246,7 +1256,7 @@ class _MainScreenState extends State<MainScreen>
         onLibraryOrderChanged: _onLibraryOrderChanged,
         onLibrarySelected: _handleLibrariesScreenSelected,
       ),
-      NavigationTabId.liveTv => VisionIptvScreen(key: _screenKeys[tab], onExit: () { if (mounted && _currentTab == NavigationTabId.liveTv) _selectTab(NavigationTabId.discover); }),
+      NavigationTabId.liveTv => VisionIptvScreen(key: _screenKeys[tab], onExit: () { if (mounted && _currentTab == NavigationTabId.liveTv) _selectTab(_isOffline ? NavigationTabId.downloads : NavigationTabId.discover); }),
       NavigationTabId.search => SearchScreen(key: _screenKeys[tab]),
       NavigationTabId.downloads => DownloadsScreen(key: _screenKeys[tab]),
       NavigationTabId.settings => SettingsScreen(key: _screenKeys[tab]),
@@ -1950,7 +1960,12 @@ class _MainScreenState extends State<MainScreen>
   bool get _hasLiveTv => true;
 
   List<NavigationTab> _getVisibleTabs(bool isOffline) {
-    return NavigationTab.getVisibleTabs(isOffline: isOffline, hasLiveTv: _hasLiveTv, hasExplore: _lastHasExplore);
+    final tabs = NavigationTab.getVisibleTabs(isOffline: isOffline, hasLiveTv: _hasLiveTv, hasExplore: _lastHasExplore);
+    // Vision IPTV is independent of Plex, even while Plex is offline.
+    if (isOffline && PlatformDetector.isTV() && _hasLiveTv && !tabs.any((t) => t.id == NavigationTabId.liveTv)) {
+      return [allNavigationTabs.firstWhere((t) => t.id == NavigationTabId.liveTv), ...tabs];
+    }
+    return tabs;
   }
 
   List<NavigationTab> _getBottomNavigationTabs(BuildContext context) {

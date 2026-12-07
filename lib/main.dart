@@ -2143,6 +2143,7 @@ class SetupScreen extends StatefulWidget {
 class _SetupScreenState extends State<SetupScreen> with MountedSetStateMixin {
   String _statusMessage = '';
   bool _enteringOffline = false;
+  bool _startingIptv = false;
 
   // Per-server connection status: serverId -> (name, connected?)
   final Map<String, (String name, bool? connected)> _serverStatus = {};
@@ -2201,6 +2202,10 @@ class _SetupScreenState extends State<SetupScreen> with MountedSetStateMixin {
       return;
     }
 
+    await DeepLinkService.instance.fetchInitialLink();
+    if (!mounted) return;
+    _startingIptv = Platform.isAndroid && (DeepLinkService.instance.requestsIptvStartup ||
+        SettingsService.instanceOrNull?.read(SettingsService.startupSection) == NavigationTabId.liveTv);
     _setStatus(t.common.checkingNetwork);
 
     final storage = await StorageService.getInstance();
@@ -2374,6 +2379,15 @@ class _SetupScreenState extends State<SetupScreen> with MountedSetStateMixin {
       final shouldPrompt =
           !linkApplied && (linkSwitches || hasNoActive || activeProfile.requiresSelectionOnOpen(settings));
 
+      // IPTV uses its own saved lists, not the Plex connection. Preserve
+      // profile selection / PIN handling; only skip the media-server wait
+      // for an existing active profile that does not require a prompt.
+      if (_startingIptv && !shouldPrompt && !linkSwitches && activeProfile.active != null && !deepLinks.selectsProfile) {
+        AndroidExitDiagnostics.markStartupPhase(AndroidStartupPhase.mainScreen);
+        unawaited(Navigator.pushReplacement(context, fadeRoute(const ProfileSessionScreen(initialPromptHandled: true))));
+        return;
+      }
+
       var bindingSucceeded = activeProfile.lastBindingSucceeded;
       if (shouldPrompt) {
         await Navigator.of(
@@ -2516,7 +2530,7 @@ class _SetupScreenState extends State<SetupScreen> with MountedSetStateMixin {
 
   @override
   Widget build(BuildContext context) {
-    if (!_enteringOffline && SettingsService.instanceOrNull?.read(SettingsService.startupSection) == NavigationTabId.liveTv) {
+    if (!_enteringOffline && (_startingIptv || SettingsService.instanceOrNull?.read(SettingsService.startupSection) == NavigationTabId.liveTv)) {
       return const ColoredBox(
         color: Colors.black,
         child: Center(child: Text('Cargando TV en vivo…', style: TextStyle(color: Colors.white, fontSize: 22, fontWeight: FontWeight.w600))),
