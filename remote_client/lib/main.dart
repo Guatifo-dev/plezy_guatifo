@@ -19,13 +19,11 @@ class RemoteApp extends StatelessWidget{
  @override Widget build(BuildContext context)=>MaterialApp(title:'PlezyVision Remote',debugShowCheckedModeBanner:false,theme:ThemeData.dark(useMaterial3:true).copyWith(colorScheme:ColorScheme.fromSeed(seedColor:Colors.deepOrange,brightness:Brightness.dark)),home:const RemoteHome());
 }
 class RemoteApi{
- RemoteApi(this.host,this.secret,{this.port=8765});
- final int port;
- bool get native=>port==8766;
+ RemoteApi(this.host,this.secret);
  final String host,secret;
  String mac(String value)=>Hmac(sha256,utf8.encode(secret)).convert(utf8.encode(value)).toString();
  Future<Map<String,dynamic>> call(String path,{Map<String,String>? query,Map<String,dynamic>? data})async{
-  final uri=Uri.http('$host:$port',path,query);
+  final uri=Uri.http('$host:8766',path,query);
   final method=data==null?'GET':'POST',raw=data==null?'':jsonEncode(data),stamp=DateTime.now().millisecondsSinceEpoch;
   final random=Random.secure(),nonce=List.generate(16,(_)=>random.nextInt(256).toRadixString(16).padLeft(2,'0')).join();
   final target=uri.path+(uri.hasQuery?'?${uri.query}':'');
@@ -171,7 +169,7 @@ class LocalEpg {
  }
 }
 class OfflineRemoteApi extends RemoteApi{
- OfflineRemoteApi(super.host,super.secret,this.channels):super(port:8766);
+ OfflineRemoteApi(super.host,super.secret,this.channels);
  LocalEpg get epg=>LocalEpg(sha256.convert(utf8.encode('$host:$secret')).toString());
  final List<Map<String,dynamic>> channels;
  @override Future<Map<String,dynamic>> call(String path,{Map<String,String>? query,Map<String,dynamic>? data})async{
@@ -200,7 +198,7 @@ class _RemoteHomeState extends State<RemoteHome>{
  String? catalogRevision;
  bool checkingConnection=false,epgSyncing=false;
  Map<String,String> currentTitles={};
- Future<void> refreshCurrentTitles()async{final client=api;if(client==null||!client.native)return;try{final titles=await LocalEpg(sha256.convert(utf8.encode('${client.host}:${client.secret}')).toString()).currentTitles();if(mounted&&identical(api,client))setState(()=>currentTitles=titles);}catch(_){}}
+ Future<void> refreshCurrentTitles()async{final client=api;if(client==null)return;try{final titles=await LocalEpg(sha256.convert(utf8.encode('${client.host}:${client.secret}')).toString()).currentTitles();if(mounted&&identical(api,client))setState(()=>currentTitles=titles);}catch(_){}}
  Widget channelSubtitle(Map<String,dynamic> c){final title=currentTitles[jsonEncode([c['epgSource'],c['epgId']])];return title==null||title.isEmpty?Text('${c['source']} · ${c['group']}'):EpgColorText(channelProgrammeTitle(title),maxLines:1,overflow:TextOverflow.ellipsis);}
  String channelProgrammeTitle(String title){
   final plain=epgPlainText(title);
@@ -225,7 +223,7 @@ class _RemoteHomeState extends State<RemoteHome>{
   epgNoticeTimer=Timer(const Duration(seconds:3),(){if(mounted)setState(()=>epgStatus='');});
  }
  Future<void> syncEpg(RemoteApi client,{bool force=false})async{
-  if(epgSyncing||!client.native)return;
+  if(epgSyncing)return;
   if(!force&&lastEpgCheck!=null&&DateTime.now().difference(lastEpgCheck!).inMinutes<15)return;
   epgNoticeTimer?.cancel();epgSyncing=true;lastEpgCheck=DateTime.now();if(mounted)setState(()=>epgStatus='Sincronizando EPG…');
   try{final report=await LocalEpg(sha256.convert(utf8.encode('${client.host}:${client.secret}')).toString()).sync(List.of(channels),force:force,progress:(value){if(mounted)setState(()=>epgDiagnostic=value);});await refreshCurrentTitles();final counts=RegExp(r'(\d+)/(\d+) actualizadas').firstMatch(report);final ok=counts==null||counts.group(1)==counts.group(2);finishEpgNotice(report,ok?'EPG actualizada':'EPG incompleta · Consulta el diagnóstico');}
@@ -235,7 +233,7 @@ class _RemoteHomeState extends State<RemoteHome>{
  static const modeKey='remote_autonomous_mode';
  String get cacheKey=>'remote_catalog_v1';
  bool busy=false,hide=true,favorites=false;
- int tab=0,port=8765;
+ int tab=0;
  String message='';String? group,source;
  final storage=const FlutterSecureStorage();
  final programmeSearch=TextEditingController();
@@ -248,10 +246,10 @@ class _RemoteHomeState extends State<RemoteHome>{
  @override void initState(){super.initState();restore();recordingTimer=Timer.periodic(const Duration(seconds:5),(_){if(tab==1&&!offline)unawaited(refreshRecordings());});connectionTimer=Timer.periodic(const Duration(seconds:20),(_){unawaited(checkConnection());unawaited(refreshCurrentTitles());final client=api;if(client!=null)unawaited(syncEpg(client));});}
  Future<void> restore()async{try{
   final p=await SharedPreferences.getInstance();final key=await storage.read(key:'remote_secret');if(!mounted)return;
-  port=p.getInt('remote_port')==8766?8766:8765;host.text=p.getString('host')??'';secret.text=key??'';
+  await p.remove('remote_port');host.text=p.getString('host')??'';secret.text=key??'';
   if(host.text.isNotEmpty&&secret.text.isNotEmpty){
    final preferOffline=p.getBool(modeKey)??false;
-   if(preferOffline&&port==8766){
+   if(preferOffline){
     if(!await loadCache()) {if(mounted)setState(()=>message='No hay copia local. Conecta manualmente para sincronizar.');}
    }else{
     await connect(automatic:true);
@@ -262,7 +260,7 @@ class _RemoteHomeState extends State<RemoteHome>{
  Future<void> saveMode(bool autonomous)async{final p=await SharedPreferences.getInstance();await p.setBool(modeKey,autonomous);}
  Future<bool> loadCache()async{
   try{
-   final p=await SharedPreferences.getInstance();final raw=p.getString(cacheKey);if(raw==null||port!=8766)return false;
+   final p=await SharedPreferences.getInstance();final raw=p.getString(cacheKey);if(raw==null)return false;
    final doc=jsonDecode(raw) as Map;
    if(doc['host']!=host.text.trim()||doc['fingerprint']!=sha256.convert(utf8.encode(secret.text.trim().toLowerCase())).toString())return false;
    final items=rows(doc['items']);if(!mounted)return false;
@@ -285,12 +283,12 @@ class _RemoteHomeState extends State<RemoteHome>{
   catch(_){}
   finally{checkingConnection=false;}
  }
- Future<void> unlink()async{await storage.delete(key:'remote_secret');final p=await SharedPreferences.getInstance();await p.remove('host');await p.remove('remote_port');await p.remove(cacheKey);await p.remove(modeKey);if(mounted)setState((){api=null;offline=false;showPairing=false;lastSync=null;port=8765;channels=[];recordings=[];programmes=[];secret.clear();host.clear();message='';});}
+ Future<void> unlink()async{await storage.delete(key:'remote_secret');final p=await SharedPreferences.getInstance();await p.remove('host');await p.remove('remote_port');await p.remove(cacheKey);await p.remove(modeKey);if(mounted)setState((){api=null;offline=false;showPairing=false;lastSync=null;channels=[];recordings=[];programmes=[];secret.clear();host.clear();message='';});}
  Future<void> scan()async{final raw=await Navigator.push<String>(context,MaterialPageRoute(builder:(_)=>const ScanPage()));if(raw==null||!mounted)return;try{final data=jsonDecode(raw) as Map;host.text=data['host'] as String;secret.text=data['secret'] as String;await connect();}catch(_){if(mounted)setState(()=>message='QR de emparejamiento no válido');}}
  @override void dispose(){recordingTimer?.cancel();connectionTimer?.cancel();epgNoticeTimer?.cancel();host.dispose();secret.dispose();search.dispose();programmeSearch.dispose();super.dispose();}
  String error(Object e)=>e.toString().replaceFirst('Exception: ','');
  Future<void> chooseMode()async{
-  final selected=await showDialog<int>(context:context,builder:(ctx)=>SimpleDialog(title:const Text('Ajustes de Remote'),children:[SimpleDialogOption(onPressed:()=>Navigator.pop(ctx,0),child:Text(offline?'Conectado al servidor':'Conectado al servidor · Actual')),SimpleDialogOption(onPressed:port!=8766?null:()=>Navigator.pop(ctx,1),child:Text(offline?'Autónomo · Actual':'Autónomo')),SimpleDialogOption(onPressed:port!=8766||epgSyncing?null:()=>Navigator.pop(ctx,2),child:const Text('Actualizar EPG')),SimpleDialogOption(onPressed:()=>Navigator.pop(ctx,3),child:const Text('Diagnóstico EPG')),if(offline)const Padding(padding:EdgeInsets.symmetric(horizontal:24,vertical:8),child:Text('Reproducción directa: respeta los límites de conexiones del proveedor. No se pueden verificar las conexiones ocupadas en el Fire TV.'))]));
+  final selected=await showDialog<int>(context:context,builder:(ctx)=>SimpleDialog(title:const Text('Ajustes de Remote'),children:[SimpleDialogOption(onPressed:()=>Navigator.pop(ctx,0),child:Text(offline?'Conectado al servidor':'Conectado al servidor · Actual')),SimpleDialogOption(onPressed:()=>Navigator.pop(ctx,1),child:Text(offline?'Autónomo · Actual':'Autónomo')),SimpleDialogOption(onPressed:epgSyncing?null:()=>Navigator.pop(ctx,2),child:const Text('Actualizar EPG')),SimpleDialogOption(onPressed:()=>Navigator.pop(ctx,3),child:const Text('Diagnóstico EPG')),if(offline)const Padding(padding:EdgeInsets.symmetric(horizontal:24,vertical:8),child:Text('Reproducción directa: respeta los límites de conexiones del proveedor. No se pueden verificar las conexiones ocupadas en el Fire TV.'))]));
   if(!mounted||selected==null)return;
   if(selected==3){await showDialog<void>(context:context,builder:(ctx)=>AlertDialog(title:const Text('Diagnóstico EPG'),content:SingleChildScrollView(child:SelectableText(epgDiagnostic.isEmpty?'Todavía no hay diagnóstico. Actualiza la EPG.':epgDiagnostic)),actions:[TextButton(onPressed:()=>Navigator.pop(ctx),child:const Text('Cerrar'))]));return;}
   if(selected==2){final client=api;if(client!=null)await syncEpg(client,force:true);return;}
@@ -306,9 +304,9 @@ class _RemoteHomeState extends State<RemoteHome>{
   connecting=true;
   if(!refreshOnly)setState((){busy=true;message='';});
   try{
-   final client=RemoteApi(ip,key,port:port);
+   final client=RemoteApi(ip,key);
    final status=await client.call('/v1/status').timeout(const Duration(seconds:5));
-   final hybrid=client.native&&status['offlineCatalog']==true;
+   final hybrid=status['offlineCatalog']==true;
    final revision=status['catalogRevision']?.toString();
    final result=<Map<String,dynamic>>[];
    for(var offset=0;;offset+=200){
@@ -318,7 +316,7 @@ class _RemoteHomeState extends State<RemoteHome>{
     if(page.isEmpty||result.length>=(response['total'] as num))break;
    }
    if(!mounted||(refreshOnly&&offline))return;
-   final prefs=await SharedPreferences.getInstance();await prefs.setString('host',ip);await prefs.setInt('remote_port',port);await storage.write(key:'remote_secret',value:key);
+   final prefs=await SharedPreferences.getInstance();await prefs.setString('host',ip);await storage.write(key:'remote_secret',value:key);
    final synced=DateTime.now();
    if(hybrid)await prefs.setString(cacheKey,jsonEncode({'host':ip,'fingerprint':sha256.convert(utf8.encode(key)).toString(),'synced':synced.toIso8601String(),'revision':revision,'items':result}));
    if(!refreshOnly)await saveMode(false);
@@ -378,7 +376,7 @@ class _RemoteHomeState extends State<RemoteHome>{
   catch(e){if(mounted)setState(()=>message=error(e));}finally{if(mounted)setState(()=>busy=false);}
  }
  Future<void> playChannel(List<Map<String,dynamic>> list,int index)async{
-  final client=api;if(client==null||!client.native)return;
+  final client=api;if(client==null)return;
   await Navigator.push(context,MaterialPageRoute(builder:(_)=>RemotePlayerPage(client:client,channels:List.of(list),initial:index)));
  }
  Widget logo(Map<String,dynamic> c){final url=c['logo']?.toString()??'';return SizedBox(width:48,height:40,child:url.startsWith('http://')||url.startsWith('https://')?Image.network(url,fit:BoxFit.contain,errorBuilder:(_,__,___)=>const Icon(Icons.tv)):const Icon(Icons.tv));}
@@ -389,22 +387,20 @@ class _RemoteHomeState extends State<RemoteHome>{
   final visible=channels.where((c)=>(favorites?c['favorite']==true:(source==null||sourceKey(c)==source)&&(group==null||group==groupKey(c)))&&norm('${c['name']} ${c['source']}').contains(norm(search.text))).toList();
   if(favorites)visible.sort((a,b)=>(a['favoriteRank'] as num? ?? 999999).compareTo(b['favoriteRank'] as num? ?? 999999));
   return PopScope(canPop:false,onPopInvokedWithResult:(didPop,_)async{if(!didPop){await const MethodChannel('plezyvision.remote/task').invokeMethod<void>('background');}},child:Scaffold(appBar:AppBar(title:const Text('PlezyVision Remote'),actions:[if(connected)IconButton(icon:const Icon(Icons.settings),tooltip:'Modo de funcionamiento',onPressed:busy||connecting?null:chooseMode),if(connected)IconButton(icon:const Icon(Icons.swap_horiz),tooltip:'Cambiar servidor',onPressed:busy?null:(){setState((){showPairing=true;message='';});}),if(connected)IconButton(icon:const Icon(Icons.link_off),tooltip:'Desconectar',onPressed:busy?null:unlink)]),body:SafeArea(child:!connected?ListView(padding:const EdgeInsets.all(24),children:[
-   const Icon(Icons.tv,size:72,color:Colors.deepOrangeAccent),const SizedBox(height:20),Text('Conectar con tu Fire TV',style:Theme.of(context).textTheme.headlineSmall),const SizedBox(height:12),const Text('En TV en vivo → Ajustes IPTV → PlezyVision Remote, activa el servidor. Mantén IPTV abierto durante esta primera prueba.'),const SizedBox(height:20),
+   const Icon(Icons.tv,size:72,color:Colors.deepOrangeAccent),const SizedBox(height:20),Text('Conectar con tu Fire TV',style:Theme.of(context).textTheme.headlineSmall),const SizedBox(height:12),const Text('En TV en vivo → Ajustes IPTV → PlezyVision Remote, activa el servidor. '),const SizedBox(height:20),
    TextField(controller:host,decoration:const InputDecoration(labelText:'IP del Fire TV',hintText:'192.168.1.20',border:OutlineInputBorder()),keyboardType:TextInputType.url),const SizedBox(height:12),
    TextField(controller:secret,obscureText:hide,autocorrect:false,enableSuggestions:false,decoration:InputDecoration(labelText:'Clave de emparejamiento',border:const OutlineInputBorder(),suffixIcon:IconButton(onPressed:()=>setState(()=>hide=!hide),icon:Icon(hide?Icons.visibility:Icons.visibility_off)))),const SizedBox(height:16),
-   DropdownButtonFormField<int>(initialValue:port,decoration:const InputDecoration(labelText:'Tipo de servidor',border:OutlineInputBorder()),items:const [DropdownMenuItem(value:8765,child:Text('Original (Dart) · 8765')),DropdownMenuItem(value:8766,child:Text('Nativo (Kotlin) · 8766'))],onChanged:busy?null:(v){if(v!=null)setState(()=>port=v);}),
-   if(port==8766)const Padding(padding:EdgeInsets.symmetric(vertical:8),child:Text('Experimental: activa la prueba nativa en el Fire TV. Canales, EPG y grabaciones disponibles.')),
    const SizedBox(height:16),
-   FilledButton.icon(onPressed:busy?null:connect,icon:const Icon(Icons.link),label:const Text('Conectar')),OutlinedButton.icon(onPressed:busy?null:scan,icon:const Icon(Icons.qr_code_scanner),label:const Text('Escanear QR')),if(busy)const LinearProgressIndicator(),if(message.isNotEmpty)Padding(padding:const EdgeInsets.only(top:12),child:Text(message,style:TextStyle(color:Theme.of(context).colorScheme.error))),const SizedBox(height:20),const Text('Versión experimental · Solo red local de confianza. No abras el puerto en el router.'),
+   FilledButton.icon(onPressed:busy?null:connect,icon:const Icon(Icons.link),label:const Text('Conectar')),OutlinedButton.icon(onPressed:busy?null:scan,icon:const Icon(Icons.qr_code_scanner),label:const Text('Escanear QR')),if(busy)const LinearProgressIndicator(),if(message.isNotEmpty)Padding(padding:const EdgeInsets.only(top:12),child:Text(message,style:TextStyle(color:Theme.of(context).colorScheme.error))),const SizedBox(height:20),const Text('Solo red local de confianza. No abras el puerto en el router.'),
   ]):Column(children:[
-   ListTile(leading:Icon(offline?Icons.wifi_off:Icons.tv,color:offline?Colors.orangeAccent:Colors.greenAccent),title:Text(offline?'Modo autónomo':'Fire TV · ${host.text}'),subtitle:Text(offline?'${channels.length} canales · copia ${time(lastSync?.millisecondsSinceEpoch)}':'${channels.length} canales · ${api!.native?"Nativo (Kotlin) · 8766":"Original (Dart) · 8765"}'),trailing:IconButton(icon:const Icon(Icons.sync),tooltip:'Sincronizar con Fire TV',onPressed:busy||connecting?null:()=>connect(automatic:true))),
+   ListTile(leading:Icon(offline?Icons.wifi_off:Icons.tv,color:offline?Colors.orangeAccent:Colors.greenAccent),title:Text(offline?'Modo autónomo':'Fire TV · ${host.text}'),subtitle:Text(offline?'${channels.length} canales · copia ${time(lastSync?.millisecondsSinceEpoch)}':'${channels.length} canales · Puerto 8766'),trailing:IconButton(icon:const Icon(Icons.sync),tooltip:'Sincronizar con Fire TV',onPressed:busy||connecting?null:()=>connect(automatic:true))),
    if(epgSyncing)const LinearProgressIndicator(),if(epgStatus.isNotEmpty)Padding(padding:const EdgeInsets.symmetric(horizontal:12,vertical:2),child:Text(epgStatus,style:const TextStyle(fontSize:12))),
    if(busy)const LinearProgressIndicator(),if(message.isNotEmpty)Padding(padding:const EdgeInsets.all(8),child:Text(message)),
    if(tab==0)...[
     Padding(padding:const EdgeInsets.all(12),child:TextField(controller:search,onChanged:(_)=>setState((){}),decoration:const InputDecoration(prefixIcon:Icon(Icons.search),labelText:'Buscar canales',border:OutlineInputBorder()))),
     Padding(padding:const EdgeInsets.symmetric(horizontal:12),child:Row(children:[FilterChip(label:const Text('Favoritos'),selected:favorites,onSelected:(v)=>setState((){favorites=v;source=null;group=null;})),const SizedBox(width:8),Expanded(child:DropdownButton<String>(isExpanded:true,value:source,hint:const Text('Todas las listas'),items:[const DropdownMenuItem<String>(value:null,child:Text('Todas las listas')),for(final e in sources.entries)DropdownMenuItem(value:e.key,child:Text(e.value,overflow:TextOverflow.ellipsis))],onChanged:favorites?null:(v)=>setState((){source=v;group=null;})))])),
     if(!favorites)Padding(padding:const EdgeInsets.symmetric(horizontal:12),child:DropdownButton<String>(isExpanded:true,value:group,hint:const Text('Todos los grupos'),items:[const DropdownMenuItem<String>(value:null,child:Text('Todos los grupos')),for(final e in groups.entries)DropdownMenuItem(value:e.key,child:Text(e.value,overflow:TextOverflow.ellipsis))],onChanged:(v)=>setState(()=>group=v))),
-    Expanded(child:ListView.builder(itemCount:visible.length,itemBuilder:(_,i){final c=visible[i];return ListTile(leading:logo(c),title:Text(c['name']?.toString()??''),subtitle:channelSubtitle(c),trailing:Row(mainAxisSize:MainAxisSize.min,children:[if(api!.native)IconButton(icon:const Icon(Icons.play_circle_outline),tooltip:'Reproducir',onPressed:offline&&(c['offlineSources'] as List? ?? []).isEmpty?null:()=>playChannel(visible,i)),const Icon(Icons.chevron_right)]),onTap:()=>guide(c));})),
+    Expanded(child:ListView.builder(itemCount:visible.length,itemBuilder:(_,i){final c=visible[i];return ListTile(leading:logo(c),title:Text(c['name']?.toString()??''),subtitle:channelSubtitle(c),trailing:Row(mainAxisSize:MainAxisSize.min,children:[IconButton(icon:const Icon(Icons.play_circle_outline),tooltip:'Reproducir',onPressed:offline&&(c['offlineSources'] as List? ?? []).isEmpty?null:()=>playChannel(visible,i)),const Icon(Icons.chevron_right)]),onTap:()=>guide(c));})),
    ]else if(tab==2)...[
     Padding(padding:const EdgeInsets.all(12),child:TextField(controller:programmeSearch,onSubmitted:(_)=>findProgrammes(),decoration:InputDecoration(labelText:'Buscar programas EPG',border:const OutlineInputBorder(),suffixIcon:IconButton(onPressed:busy?null:findProgrammes,icon:const Icon(Icons.search))))),
     Expanded(child:ListView.builder(itemCount:programmes.length,itemBuilder:(_,i){final p=programmes[i];return Card(child:ExpansionTile(leading:logo(p),title:EpgColorText((p['coloredTitle']??p['title']??'').toString()),subtitle:Text('${p['name']} · ${time(p['start'])}'),children:[ProgrammeDetails(programme:p),if(!offline)RecordingControl(client:api!,programme:p,channel:p['channel'].toString())]));})),
