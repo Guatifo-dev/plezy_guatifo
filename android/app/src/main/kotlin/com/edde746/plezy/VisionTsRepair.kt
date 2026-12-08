@@ -22,11 +22,51 @@ internal object VisionTsRepair {
     private val cancelled=java.util.concurrent.atomic.AtomicBoolean(false)
     @Volatile private var status:Map<String,Any> = mapOf("phase" to "idle")
     fun progress():Map<String,Any> = status
-    fun cancel(){if(busy.get())cancelled.set(true)}
+    @Volatile private var automaticKey:String?=null
+    fun isBusy()=busy.get()
+    fun cancel(){if(busy.get()&&automaticKey==null)cancelled.set(true)}
+    fun cancelAutomatic(key:String){if(automaticKey==key)cancelled.set(true)}
+    private var yieldForCapture:(()->Boolean)?=null
+    private var onProgress:((Long,Long)->Unit)?=null
+    private fun yieldToCapture(){
+        while(yieldForCapture?.invoke()==true){
+            checkCancelled()
+            Thread.sleep(500)
+        }
+    }
+    // Read-only detector on successfully written aligned packets.
+    class Detector {
+        private var pid=-1
+        private var last=-1L
+        var jumps=0
+            private set
+        fun observe(b:ByteArray,count:Int){
+            var i=0
+            while(i+P<=count){
+                if(u(b,i)==0x47&&(u(b,i+1) and 128)==0){
+                    val afc=(u(b,i+3) shr 4) and 3
+                    if((afc==2||afc==3)&&u(b,i+4) in 7..183&&(u(b,i+5) and 16)!=0){
+                        val p=pid(b,i)
+                        if(pid<0)pid=p
+                        if(p==pid){
+                            val t=pcr(b,i+6)
+                            if(last>=0){
+                                val d=delta(last,t)
+                                if(d< -HZ||d>5*HZ)jumps++
+                            }
+                            last=t
+                        }
+                    }
+                }
+                i+=P
+            }
+        }
+    }
     private fun checkCancelled(){if(cancelled.get())throw IOException("Cancelado")}
     private fun progress(bytes:Long,size:Long,start:Long){
         val elapsed=(android.os.SystemClock.elapsedRealtime()-start).coerceAtLeast(1)
         status=mapOf("phase" to "copy","bytes" to bytes,"total" to size,"mbps" to bytes.toDouble()*1000/elapsed/1000000)
+        onProgress?.invoke(bytes,size)
     }
     private fun u(b:ByteArray,i:Int)=b[i].toInt() and 255
     private fun norm(x:Long)=((x%WRAP)+WRAP)%WRAP
@@ -127,6 +167,7 @@ internal object VisionTsRepair {
         progress(0,size,start)
         while(readOffset<size){
             checkCancelled()
+            yieldToCapture()
             val want=minOf(CHUNK.toLong(),size-readOffset).toInt()
             // The existing SMB adapter takes a destination buffer offset of zero.
             val incoming=ByteArray(want)
@@ -176,6 +217,7 @@ internal object VisionTsRepair {
             i=0
             while(i<flush){rewritePacket(written+i,buffer,i);i+=P}
             checkCancelled()
+            yieldToCapture()
             if(flush>0)write(written,buffer,flush)
             written+=flush
             held=length-flush
@@ -187,11 +229,17 @@ internal object VisionTsRepair {
         checkCancelled()
         return "Saltos corregidos: $jumps\nPCR: $pcrCount · PTS: $ptsCount · DTS: $dtsCount\nDuración PCR estimada: "+((corrected-first)/HZ)+" s\nBytes conservados: $size"
     }
-    fun repair(c:Context,j:JSONObject):String{
+    fun repair(c:Context,j:JSONObject,key:String?=null,shouldYield:(()->Boolean)?=null,progressCallback:((Long,Long)->Unit)?=null):String{
         require(busy.compareAndSet(false,true)){"Ya hay una reparación en curso"}
         cancelled.set(false)
+        automaticKey=key
+        yieldForCapture=shouldYield
+        onProgress=progressCallback
         status=mapOf("phase" to "opening")
-        try{return repairCopy(c,j)}finally{status=mapOf("phase" to "idle");busy.set(false)}
+        try{return repairCopy(c,j)}finally{
+            onProgress=null;yieldForCapture=null;automaticKey=null
+            status=mapOf("phase" to "idle");busy.set(false)
+        }
     }
     private fun repairCopy(c:Context,j:JSONObject):String{
         require(j.optString("state") !in listOf("recording","stopping","scheduled"))

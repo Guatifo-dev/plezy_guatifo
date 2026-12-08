@@ -55,6 +55,8 @@ internal object VisionRecordingStore {
     }
     fun diagnostic(c:Context):String=try{File(c.filesDir,"vision_recording_diagnostics.log").readLines().takeLast(500).joinToString("\n")}catch(_:Exception){"Sin registros"}
     private fun prefs(c: Context) = c.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+    fun autoRepair(c:Context)=prefs(c).getBoolean("autoRepairTs",false)
+    fun setAutoRepair(c:Context,value:Boolean){prefs(c).edit().putBoolean("autoRepairTs",value).apply()}
     @Synchronized fun read(c: Context): JSONObject = JSONObject(prefs(c).getString("jobs", "{}") ?: "{}")
     @Synchronized private fun write(c: Context, jobs: JSONObject) {
         check(prefs(c).edit().putString("jobs", jobs.toString()).commit()) { "Cannot persist recordings" }
@@ -432,6 +434,16 @@ internal object VisionRecordingChannel {
                             }
                         }.start()
                     }
+                    "autoRepairTs" -> {
+                        call.argument<Boolean>("enabled")?.let{VisionRecordingStore.setAutoRepair(c,it)}
+                        result.success(VisionRecordingStore.autoRepair(c))
+                    }
+                    "cancelAutoRepairTs" -> {
+                        val key=call.argument<String>("key")!!
+                        VisionRecordingStore.patch(c,key){if(it.optString("tsRepairState") in listOf("queued","running"))it.put("tsRepairState","cancelled")}
+                        VisionTsRepair.cancelAutomatic(key)
+                        result.success(null)
+                    }
                     "repairTsProgress" -> result.success(VisionTsRepair.progress())
                     "repairTsCancel" -> {VisionTsRepair.cancel();result.success(null)}
                     "repairTs" -> {
@@ -488,6 +500,40 @@ internal object VisionRecordingChannel {
 class VisionRecordingService : Service() {
     private val handler=Handler(Looper.getMainLooper())
     private val workers=Executors.newFixedThreadPool(4)
+    private val repairWorker=Executors.newSingleThreadExecutor()
+    @Volatile private var repairingKey:String?=null
+    private fun queueRepair(key:String,job:JSONObject){
+        if(repairingKey!=null||VisionTsRepair.isBusy())return
+        repairingKey=key
+        repairWorker.execute{
+            android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND)
+            var lastUpdate=0L
+            try{
+                if(VisionRecordingStore.read(this).optJSONObject(key)?.optString("tsRepairState")!="queued")return@execute
+                VisionRecordingStore.patch(this,key){it.put("tsRepairState","running");it.put("tsRepairPercent",0)}
+                val report=VisionTsRepair.repair(this,job,key,{active.isNotEmpty()&&!destroyed}){bytes,total->
+                    if(destroyed||VisionRecordingStore.read(this).optJSONObject(key)?.optString("tsRepairState")=="cancelled")VisionTsRepair.cancelAutomatic(key)
+                    val now=android.os.SystemClock.elapsedRealtime()
+                    if(now-lastUpdate>=3000){
+                        lastUpdate=now
+                        VisionRecordingStore.patch(this,key){if(it.optString("tsRepairState")=="running")it.put("tsRepairPercent",(bytes*100/total).toInt())}
+                    }
+                }
+                VisionRecordingStore.patch(this,key){if(it.optString("tsRepairState")=="running"){it.put("tsRepairState","ready");it.put("tsRepairPercent",100)}}
+                VisionRecordingStore.event(this,"Automatic TS repair finished job="+key.hashCode()+" "+report.substringBefore("\n"))
+                try{
+                    val nm=getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+                    val channel="vision_ts_repair"
+                    if(Build.VERSION.SDK_INT>=26)nm.createNotificationChannel(NotificationChannel(channel,"Reparación de grabaciones",NotificationManager.IMPORTANCE_LOW))
+                    val builder=if(Build.VERSION.SDK_INT>=26)Notification.Builder(this,channel) else Notification.Builder(this)
+                    nm.notify(4318,builder.setSmallIcon(android.R.drawable.ic_media_play).setContentTitle("Plezy Vision").setContentText("Índice temporal reparado").setAutoCancel(true).build())
+                }catch(_:Exception){}
+            }catch(e:Exception){
+                VisionRecordingStore.patch(this,key){if(it.optString("tsRepairState")=="running")it.put("tsRepairState",if(destroyed)"queued" else "error")}
+                VisionRecordingStore.event(this,"Automatic TS repair not completed job="+key.hashCode()+" "+e.javaClass.simpleName)
+            }finally{repairingKey=null}
+        }
+    }
     private val deadlines=Executors.newScheduledThreadPool(1)
     private val active=ConcurrentHashMap<String,Capture>()
     private var wake:PowerManager.WakeLock?=null
@@ -505,6 +551,7 @@ class VisionRecordingService : Service() {
         @Volatile var bytesWritten=0L
         @Volatile var phase="starting"
         @Volatile var gap=false
+        val tsDetector=VisionTsRepair.Detector()
         fun stop(end:Boolean,closers:java.util.concurrent.ExecutorService){if(end)completed=true else stopped=true;if(closing.compareAndSet(false,true)){stopAt=System.currentTimeMillis();try{closers.execute{try{connection?.disconnect()}catch(_:Exception){}}}catch(_:Exception){}}}
     }
     override fun onBind(intent:Intent?):IBinder?=null
@@ -512,6 +559,7 @@ class VisionRecordingService : Service() {
         super.onCreate()
         VisionRecordingStore.running=true
         VisionRecordingStore.reconcile(this)
+        for((key,j) in VisionRecordingStore.entries(VisionRecordingStore.read(this)))if(j.optString("tsRepairState")=="running")VisionRecordingStore.patch(this,key){it.put("tsRepairState","queued")}
         VisionRecordingStore.event(this,"Service created")
     }
     private fun notification():Notification {
@@ -565,7 +613,15 @@ class VisionRecordingService : Service() {
                     VisionRecordingStore.event(this@VisionRecordingService,"Capture scheduled to worker job="+key.hashCode()+" storage="+job.optString("storage")+" end="+job.optLong("stop"))
                     workers.execute{record(key,capture)}
                 }
-                if(active.isEmpty()){
+                if(active.isEmpty()&&repairingKey==null&&VisionRecordingStore.autoRepair(this@VisionRecordingService)){
+                    val next=VisionRecordingStore.entries(VisionRecordingStore.read(this@VisionRecordingService)).firstOrNull{(_,j)->j.optString("tsRepairState")=="queued"&&j.optString("state") !in listOf("scheduled","recording","stopping")}
+                    if(next!=null){
+                        queueRepair(next.first,next.second)
+                        handler.postDelayed(this,1000)
+                        return
+                    }
+                }
+                if(active.isEmpty()&&repairingKey==null){
                     VisionRecordingStore.event(this@VisionRecordingService,"Service idle")
                     VisionRecordingStore.arm(this@VisionRecordingService)
                     stopSelf()
@@ -616,6 +672,7 @@ class VisionRecordingService : Service() {
                     if(aligned>0&&continuing(c,end)){
                         c.phase="writing"
                         write(buffer,aligned)
+                        c.tsDetector.observe(buffer,aligned)
                         pending-=aligned
                         if(pending>0)System.arraycopy(buffer,aligned,buffer,0,pending)
                     }
@@ -710,6 +767,9 @@ class VisionRecordingService : Service() {
             try{VisionRecordingStore.patch(this,key){
                 it.put("writing",false);it.put("captureEnd",System.currentTimeMillis());it.put("bytes",bytes)
                 if(finalPath!=null){it.put("path",finalPath);it.remove("partial")}
+                val jumps=it.optInt("tsClockJumps")+capture.tsDetector.jumps
+                it.put("tsClockJumps",jumps)
+                if(!resume&&finalPath!=null&&jumps>0&&VisionRecordingStore.autoRepair(this))it.put("tsRepairState","queued")
                 it.put("state",when{resume->"scheduled";capture.stopped->"stopped";bytes==0L->"failed";failure||capture.gap->"interrupted";capture.completed||System.currentTimeMillis()>=end->"completed";else->"interrupted"})
                 if(reason.isNotEmpty())it.put("reason",reason) else if(capture.gap)it.put("reason","Grabación recuperada tras interrupciones")
                 if(resume)it.put("hadGap",true)
@@ -825,6 +885,9 @@ class VisionRecordingService : Service() {
             try{VisionRecordingStore.patch(this,key){
                 it.put("writing",false);it.put("captureEnd",System.currentTimeMillis());it.put("bytes",capture.bytesWritten)
                 it.put("state",when{resume->"scheduled";capture.stopped->"stopped";capture.bytesWritten==0L->"failed";failure||capture.gap||!published->"interrupted";capture.completed||System.currentTimeMillis()>=end->"completed";else->"interrupted"})
+                val jumps=it.optInt("tsClockJumps")+capture.tsDetector.jumps
+                it.put("tsClockJumps",jumps)
+                if(!resume&&published&&jumps>0&&VisionRecordingStore.autoRepair(this))it.put("tsRepairState","queued")
                 if(reason.isNotEmpty())it.put("reason",reason) else if(capture.gap)it.put("reason","Grabación recuperada tras interrupciones")
                 if(resume)it.put("hadGap",true)
             }}catch(e:Exception){VisionRecordingStore.event(this,"SMB final state write failed: "+e.javaClass.simpleName)}
@@ -836,7 +899,8 @@ class VisionRecordingService : Service() {
     override fun onDestroy(){
         destroyed=true;handler.removeCallbacksAndMessages(null)
         active.values.forEach{c->try{closers.execute{try{c.connection?.disconnect()}catch(_:Exception){}}}catch(_:Exception){}}
-        workers.shutdown();deadlines.shutdownNow();closers.shutdown()
+        repairingKey?.let{VisionTsRepair.cancelAutomatic(it)}
+        repairWorker.shutdown();workers.shutdown();deadlines.shutdownNow();closers.shutdown()
         VisionRecordingStore.running=false
         VisionRecordingStore.event(this,"Service destroyed")
         if(wake?.isHeld==true)wake?.release()
