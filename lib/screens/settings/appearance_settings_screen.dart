@@ -23,6 +23,13 @@ import '../../widgets/focusable_list_tile.dart';
 import 'settings_utils.dart';
 import 'theme_settings_screen.dart';
 
+String _seriesAmbienceLabel(SeriesAmbience mode) => switch(mode){
+  SeriesAmbience.trailer=>'Solo tráiler',
+  SeriesAmbience.music=>'Solo música',
+  SeriesAmbience.both=>'Tráiler y música',
+  SeriesAmbience.off=>'Desactivado',
+};
+
 int _trailerDelaySeconds(TrailerPreviewDelay value) => switch (value) {
   TrailerPreviewDelay.s1 => 1,
   TrailerPreviewDelay.s2 => 2,
@@ -128,6 +135,22 @@ class AppearanceSettingsScreen extends StatelessWidget {
                 icon: Symbols.picture_in_picture_alt_rounded,
                 title: t.settings.tvCornerSpotlightBackdrop,
                 subtitle: t.settings.tvCornerSpotlightBackdropDescription,
+              ),
+            if (PlatformDetector.isTV() && Platform.isAndroid)
+              SettingSelectionTile<SeriesAmbience>(
+                pref: SettingsService.seriesAmbience,
+                icon: Symbols.music_note_rounded,
+                title: 'Ambientación de series',
+                subtitleBuilder: _seriesAmbienceLabel,
+                options: [for(final mode in SeriesAmbience.values) DialogOption(value:mode,title:_seriesAmbienceLabel(mode))],
+              ),
+            if (PlatformDetector.isTV() && Platform.isAndroid)
+              SettingSelectionTile<SeriesThemeVolume>(
+                pref: SettingsService.seriesThemeVolume,
+                icon: Symbols.volume_up_rounded,
+                title: 'Volumen música de series',
+                subtitleBuilder: (v)=>'${(v.index+1)*10} %',
+                options: [for(final v in SeriesThemeVolume.values) DialogOption(value:v,title:'${(v.index+1)*10} %')],
               ),
             if (PlatformDetector.isTV() && Platform.isAndroid)
               SettingSwitchTile(

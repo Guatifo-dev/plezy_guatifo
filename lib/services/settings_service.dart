@@ -106,6 +106,8 @@ enum EpisodePosterMode { seriesPoster, seasonPoster, episodeThumbnail }
 
 /// Order for the two complete Discover library shelves.
 enum TrailerPreviewDelay { s1, s2, s3, s4, s5, s7, s10, s15 }
+enum SeriesAmbience { trailer, music, both, off }
+enum SeriesThemeVolume { v10, v20, v30, v40, v50, v60, v70, v80, v90, v100 }
 
 enum ContinueWatchingCycleDelay { s3, s5, s7, s10, s15 }
 
@@ -1033,6 +1035,8 @@ class SettingsService extends BaseSharedPreferencesService {
   static const tvCornerSpotlightBackdrop = BoolPref('tv_corner_spotlight_backdrop', defaultValue: true);
   static const continueWatchingAutoCycle = BoolPref('continue_watching_auto_cycle', defaultValue: true);
   static const continueWatchingCycleDelay = EnumPref<ContinueWatchingCycleDelay>('continue_watching_cycle_delay', values: ContinueWatchingCycleDelay.values, defaultValue: ContinueWatchingCycleDelay.s5);
+  static const seriesAmbience = EnumPref<SeriesAmbience>('vision_series_ambience', values: SeriesAmbience.values, defaultValue: SeriesAmbience.trailer);
+  static const seriesThemeVolume = EnumPref<SeriesThemeVolume>('vision_series_theme_volume', values: SeriesThemeVolume.values, defaultValue: SeriesThemeVolume.v30);
   static const plexTrailerPreview = BoolPref('plex_trailer_preview', defaultValue: true);
   static const plexTrailerPreviewAudio = BoolPref('plex_trailer_preview_audio', defaultValue: true);
   static const plexTrailerPreviewDelay = EnumPref<TrailerPreviewDelay>('plex_trailer_preview_delay', values: TrailerPreviewDelay.values, defaultValue: TrailerPreviewDelay.s3);
@@ -1616,6 +1620,8 @@ class SettingsService extends BaseSharedPreferencesService {
   static final List<Pref<Object?>> _portableOnlyPrefs = [
     rewindOnResume,
     tvFullCardLayout,
+    seriesAmbience,
+    seriesThemeVolume,
     plexTrailerPreview,
     plexTrailerPreviewAudio,
     plexTrailerPreviewDelay,

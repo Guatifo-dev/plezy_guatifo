@@ -1804,6 +1804,17 @@ class PlexClient
         [];
   }
 
+  // Theme music is provided by PMS, never by an external song search.
+  Future<String?> fetchSeriesThemeUrl(String showId) async {
+    try {
+      final response = await _http.get('/library/metadata/${Uri.encodeComponent(showId)}');
+      final rows = _getMetadataJsonList(response);
+      final path = rows.isEmpty ? null : rows.first['theme'];
+      if(path is! String || !path.startsWith('/library/metadata/')) return null;
+      return _http.buildUri(path).toString().withPlexToken(config.token);
+    } catch (_) { return null; }
+  }
+
   String getThumbnailUrl(String? thumbPath) {
     if (thumbPath == null || thumbPath.isEmpty) return '';
     return _http.buildUri(thumbPath).toString().withPlexToken(config.token);

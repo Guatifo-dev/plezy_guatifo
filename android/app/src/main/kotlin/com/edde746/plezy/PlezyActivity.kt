@@ -635,6 +635,7 @@ class PlezyActivity : FlutterActivity() {
     visionIptvPip?.close();visionIptvPip=null
     // Final safety net: a retained Media3 preview must never outlive the app.
     TrailerPreviewPlayerManager.stop()
+    VisionSeriesTheme.stop()
     externalPlayerChannel.dispose()
     systemBarsInsetsHost?.setOnApplyWindowInsetsListener(null)
     systemBarsInsetsHost = null
@@ -759,6 +760,7 @@ class PlezyActivity : FlutterActivity() {
     // Stop preview audio as soon as Plezy is no longer foregrounded (Home,
     // app switch, or exit), even if Flutter keeps the engine and widget tree.
     TrailerPreviewPlayerManager.stop()
+    VisionSeriesTheme.stop()
     activityStarted = false
     VisionAutoStart.visible = false
     publishVisionScreenState()
@@ -955,6 +957,7 @@ class PlezyActivity : FlutterActivity() {
     }
     VisionSmbChannel.register(this, flutterEngine.dartExecutor.binaryMessenger)
     VisionRecordingChannel.register(this, flutterEngine.dartExecutor.binaryMessenger)
+    VisionSeriesTheme.register(flutterEngine.dartExecutor.binaryMessenger)
     flutterEngine.plugins.add(MpvPlayerPlugin())
     flutterEngine.plugins.add(ExoPlayerPlugin())
     flutterEngine.plugins.add(MpvAudioPlayerPlugin())
