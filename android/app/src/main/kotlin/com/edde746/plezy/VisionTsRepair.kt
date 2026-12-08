@@ -16,7 +16,18 @@ internal object VisionTsRepair {
     private const val P=188
     private const val WRAP=8589934592L
     private const val HZ=90000L
-    private const val CHUNK=P*320
+    private const val CHUNK=P*11155 // 2 MiB, packet aligned
+    private const val LOOK=P*8192
+    private val busy=java.util.concurrent.atomic.AtomicBoolean(false)
+    private val cancelled=java.util.concurrent.atomic.AtomicBoolean(false)
+    @Volatile private var status:Map<String,Any> = mapOf("phase" to "idle")
+    fun progress():Map<String,Any> = status
+    fun cancel(){if(busy.get())cancelled.set(true)}
+    private fun checkCancelled(){if(cancelled.get())throw IOException("Cancelado")}
+    private fun progress(bytes:Long,size:Long,start:Long){
+        val elapsed=(android.os.SystemClock.elapsedRealtime()-start).coerceAtLeast(1)
+        status=mapOf("phase" to "copy","bytes" to bytes,"total" to size,"mbps" to bytes.toDouble()*1000/elapsed/1000000)
+    }
     private fun u(b:ByteArray,i:Int)=b[i].toInt() and 255
     private fun norm(x:Long)=((x%WRAP)+WRAP)%WRAP
     private fun delta(a:Long,b:Long):Long{
@@ -38,26 +49,6 @@ internal object VisionTsRepair {
         b[i+3]=(t shr 7).toByte();b[i+4]=(((t shl 1).toInt() and 254) or 1).toByte()
     }
     private data class Epoch(val pos:Long,val raw:Long,val corrected:Long,val shift:Long)
-    private data class Plan(val pid:Int,val epochs:List<Epoch>,val span:Long)
-    private fun walk(size:Long,read:(Long,ByteArray,Int)->Int,visit:(Long,ByteArray,Int)->Unit,write:((Long,ByteArray,Int)->Unit)?=null){
-        require(size>=P*3&&size%P==0L){"TS no alineado a 188 bytes"}
-        val b=ByteArray(CHUNK)
-        var off=0L
-        while(off<size){
-            val want=minOf(CHUNK.toLong(),size-off).toInt()
-            val n=read(off,b,want)
-            if(n<=0||n%P!=0)throw IOException("Lectura TS incompleta")
-            var i=0
-            while(i<n){
-                require(u(b,i)==0x47){"Sincronía TS inválida"}
-                require((u(b,i+1) and 128)==0){"Error de transporte"}
-                visit(off+i,b,i)
-                i+=P
-            }
-            write?.invoke(off,b,n)
-            off+=n
-        }
-    }
     private fun adaptation(b:ByteArray,i:Int):Int{
         val afc=(u(b,i+3) shr 4) and 3
         require(afc!=0){"Paquete TS inválido"}
@@ -67,72 +58,46 @@ internal object VisionTsRepair {
         return len
     }
     private fun pid(b:ByteArray,i:Int)=((u(b,i+1) and 31) shl 8) or u(b,i+2)
-    private fun plan(size:Long,read:(Long,ByteArray,Int)->Int):Plan{
+    private fun rewrite(size:Long,read:(Long,ByteArray,Int)->Int,write:(Long,ByteArray,Int)->Unit):String{
+        require(size>=P*3&&size%P==0L){"TS no alineado a 188 bytes"}
+        val start=android.os.SystemClock.elapsedRealtime()
+        val epochs=java.util.ArrayDeque<Epoch>()
         var clockPid=-1
         var last=-1L;var corrected=0L;var first=-1L;var step=HZ/25
-        val epochs=mutableListOf<Epoch>()
-        walk(size,read,{pos,b,i->
-            val len=adaptation(b,i)
-            if(len>=7&&(u(b,i+5) and 16)!=0){
-                val p=pid(b,i)
-                require(clockPid<0||clockPid==p){"Varios relojes PCR: reparación no compatible"}
-                clockPid=p
-                val raw=pcr(b,i+6)
-                if(last<0){
-                    first=raw;corrected=raw
-                    epochs.add(Epoch(pos,raw,corrected,0))
-                }else{
-                    val d=delta(last,raw)
-                    if(d< -HZ||d>5*HZ){
-                        corrected+=step.coerceIn(1L,HZ)
-                        epochs.add(Epoch(pos,raw,corrected,norm(corrected-raw)))
-                        require(epochs.size<=10000){"Demasiadas discontinuidades"}
-                    }else{
-                        corrected+=d
-                        if(d>0&&d<=HZ)step=d
-                    }
-                }
-                last=raw
-            }
-        })
-        require(clockPid>=0&&last>=0){"No se encontró PCR"}
-        return Plan(clockPid,epochs,corrected-first)
-    }
-    private fun rewrite(size:Long,read:(Long,ByteArray,Int)->Int,write:(Long,ByteArray,Int)->Unit):String{
-        val plan=plan(size,read)
-        require(plan.epochs.size>1){"No se detectaron saltos PCR superiores al umbral"}
-        var index=0
+        var active=Epoch(0,0,0,0)
+        var previous:Epoch?=null
+        var jumps=0
         var pcrCount=0L;var ptsCount=0L;var dtsCount=0L
         fun shiftFor(t:Long,pos:Long):Long{
-            // At a splice PES can precede its first new PCR. Select the nearer
-            // clock domain close to the observed boundary, preserving A/V lead.
-            val current=plan.epochs[index]
-            val next=plan.epochs.getOrNull(index+1)
-            if(next!=null&&next.pos-pos in 0L..(P*8192L)){
-                val previousRaw=norm(next.corrected-current.shift)
+            val next=epochs.peekFirst()
+            if(next!=null&&next.pos-pos in 0L..LOOK.toLong()){
+                val previousRaw=norm(next.corrected-active.shift)
                 if(abs(delta(next.raw,t))+HZ<abs(delta(previousRaw,t)))return next.shift
             }
-            val prev=plan.epochs.getOrNull(index-1)
-            if(prev!=null&&pos-current.pos in 0L..(P*8192L)){
-                val previousRaw=norm(current.corrected-prev.shift)
-                if(abs(delta(previousRaw,t))+HZ<abs(delta(current.raw,t)))return prev.shift
+            val prev=previous
+            if(prev!=null&&pos-active.pos in 0L..LOOK.toLong()){
+                val previousRaw=norm(active.corrected-prev.shift)
+                if(abs(delta(previousRaw,t))+HZ<abs(delta(active.raw,t)))return prev.shift
             }
-            return current.shift
+            return active.shift
         }
-        walk(size,read,{pos,b,i->
-            while(index+1<plan.epochs.size&&pos>=plan.epochs[index+1].pos)index++
+        fun rewritePacket(pos:Long,b:ByteArray,i:Int){
+            while(epochs.isNotEmpty()&&epochs.peekFirst().pos<=pos){
+                previous=active
+                active=epochs.removeFirst()
+            }
             val len=adaptation(b,i)
             val afc=(u(b,i+3) shr 4) and 3
             if(len>=1){
                 val flags=u(b,i+5)
                 var k=i+6
                 if((flags and 16)!=0){
-                    require(len>=7&&pid(b,i)==plan.pid)
-                    setPcr(b,k,norm(pcr(b,k)+plan.epochs[index].shift));pcrCount++;k+=6
+                    require(len>=7&&pid(b,i)==clockPid)
+                    setPcr(b,k,norm(pcr(b,k)+active.shift));pcrCount++;k+=6
                 }
                 if((flags and 8)!=0){
                     require(k+6<=i+5+len)
-                    setPcr(b,k,norm(pcr(b,k)+plan.epochs[index].shift))
+                    setPcr(b,k,norm(pcr(b,k)+active.shift))
                 }
             }
             val q=if(afc==1)i+4 else i+5+len
@@ -152,10 +117,83 @@ internal object VisionTsRepair {
                     }
                 }
             }
-        },write)
-        return "Saltos corregidos: "+(plan.epochs.size-1)+"\nPCR: $pcrCount · PTS: $ptsCount · DTS: $dtsCount\nDuración PCR estimada: "+(plan.span/HZ)+" s\nBytes conservados: $size"
+        }
+        // Keep a rolling look-ahead so timestamps immediately preceding a new
+        // PCR can be assigned to the new epoch, including across chunk boundaries.
+        val buffer=ByteArray(CHUNK+LOOK)
+        var readOffset=0L
+        var written=0L
+        var held=0
+        progress(0,size,start)
+        while(readOffset<size){
+            checkCancelled()
+            val want=minOf(CHUNK.toLong(),size-readOffset).toInt()
+            // The existing SMB adapter takes a destination buffer offset of zero.
+            val incoming=ByteArray(want)
+            var filled=0
+            while(filled<want){
+                checkCancelled()
+                val remaining=want-filled
+                val chunk=if(filled==0)incoming else ByteArray(remaining)
+                val n=read(readOffset+filled,chunk,remaining)
+                if(n<=0||n>remaining)throw IOException("Lectura TS incompleta")
+                if(filled!=0)System.arraycopy(chunk,0,incoming,filled,n)
+                filled+=n
+            }
+            System.arraycopy(incoming,0,buffer,held,want)
+            val length=held+want
+            var i=held
+            while(i<length){
+                require(u(buffer,i)==0x47){"Sincronía TS inválida"}
+                require((u(buffer,i+1) and 128)==0){"Error de transporte"}
+                val len=adaptation(buffer,i)
+                if(len>=7&&(u(buffer,i+5) and 16)!=0){
+                    val p=pid(buffer,i)
+                    require(clockPid<0||clockPid==p){"Varios relojes PCR: reparación no compatible"}
+                    clockPid=p
+                    val raw=pcr(buffer,i+6)
+                    if(last<0){
+                        first=raw;corrected=raw
+                        epochs.add(Epoch(written+i,raw,corrected,0))
+                    }else{
+                        val d=delta(last,raw)
+                        if(d< -HZ||d>5*HZ){
+                            corrected+=step.coerceIn(1L,HZ)
+                            epochs.add(Epoch(written+i,raw,corrected,norm(corrected-raw)))
+                            jumps++
+                            require(jumps<=10000){"Demasiadas discontinuidades"}
+                        }else{
+                            corrected+=d
+                            if(d>0&&d<=HZ)step=d
+                        }
+                    }
+                    last=raw
+                }
+                i+=P
+            }
+            readOffset+=want
+            val flush=if(readOffset==size)length else (length-LOOK).coerceAtLeast(0)
+            i=0
+            while(i<flush){rewritePacket(written+i,buffer,i);i+=P}
+            checkCancelled()
+            if(flush>0)write(written,buffer,flush)
+            written+=flush
+            held=length-flush
+            if(held>0)System.arraycopy(buffer,flush,buffer,0,held)
+            progress(written,size,start)
+        }
+        require(clockPid>=0){"No se encontró PCR"}
+        require(jumps>0){"No se detectaron saltos PCR superiores al umbral"}
+        checkCancelled()
+        return "Saltos corregidos: $jumps\nPCR: $pcrCount · PTS: $ptsCount · DTS: $dtsCount\nDuración PCR estimada: "+((corrected-first)/HZ)+" s\nBytes conservados: $size"
     }
     fun repair(c:Context,j:JSONObject):String{
+        require(busy.compareAndSet(false,true)){"Ya hay una reparación en curso"}
+        cancelled.set(false)
+        status=mapOf("phase" to "opening")
+        try{return repairCopy(c,j)}finally{status=mapOf("phase" to "idle");busy.set(false)}
+    }
+    private fun repairCopy(c:Context,j:JSONObject):String{
         require(j.optString("state") !in listOf("recording","stopping","scheduled"))
         if(j.optString("storage")=="smb"){
             val name=j.optString("smbFile")
@@ -180,6 +218,7 @@ internal object VisionTsRepair {
                             })
                         }
                     }
+                    checkCancelled()
                     disk.openFile(temp,EnumSet.of(AccessMask.DELETE),null,SMB2ShareAccess.ALL,SMB2CreateDisposition.FILE_OPEN,null).use{it.rename(dest,false)}
                     report+"\nCopia: $output"
                 }finally{if(created&&disk.fileExists(temp))disk.rm(temp)}
@@ -195,6 +234,7 @@ internal object VisionTsRepair {
             val report=RandomAccessFile(source,"r").use{input->RandomAccessFile(temp,"rw").use{out->
                 rewrite(input.length(),{off,b,n->input.seek(off);input.read(b,0,n)},{off,b,n->out.seek(off);out.write(b,0,n)})
             }}
+            checkCancelled()
             require(!dest.exists()&&temp.renameTo(dest)){"No se pudo publicar la copia"}
             return report+"\nCopia: "+dest.name
         }finally{temp.delete()}

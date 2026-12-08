@@ -432,6 +432,8 @@ internal object VisionRecordingChannel {
                             }
                         }.start()
                     }
+                    "repairTsProgress" -> result.success(VisionTsRepair.progress())
+                    "repairTsCancel" -> {VisionTsRepair.cancel();result.success(null)}
                     "repairTs" -> {
                         val job=JSONObject(call.argument<String>("job")!!)
                         Thread {

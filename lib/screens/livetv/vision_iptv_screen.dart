@@ -667,6 +667,8 @@ class _VisionRecorder {
   Future<String> diagnostics() async=>await _native.invokeMethod<String>('diagnostics')??'';
   Future<String> analyzeTs(Map job) async=>await _native.invokeMethod<String>('analyzeTs',{'job':jsonEncode(job)})??'Sin datos';
   Future<String> repairTs(Map job) async=>await _native.invokeMethod<String>('repairTs',{'job':jsonEncode(job)})??'Sin datos';
+  Future<Map<String,dynamic>> repairTsProgress() async=>await _native.invokeMapMethod<String,dynamic>('repairTsProgress')??{};
+  Future<void> repairTsCancel() async=>await _native.invokeMethod<void>('repairTsCancel');
   Future<void> purgeEmpty(bool remote) async {final raw=await _native.invokeMethod<String>('purgeEmpty',{'remote':remote});if(raw!=null)_applyNative(raw);}
   Future<void> manageFile(String name,{required bool recover}) async {final raw=await _native.invokeMethod<String>(recover?'recoverFile':'removeFile',{'name':name});if(raw!=null)_applyNative(raw);}
   Future<void> alarmSettings() async{if(!Platform.isAndroid)return;await _native.invokeMethod<void>('alarmSettings');await _refreshAlarm();}
@@ -1785,17 +1787,51 @@ bool _canRepairRecordingTs(Map job){
 Future<void> _repairRecordingTs(BuildContext context,Map job) async{
   final ok=await showDialog<int>(context:context,builder:(_)=>_VisionReminderMenu(title:'Reparar índice temporal',subtitle:'Experimental · crea una copia completa; conserva el original',rows:const [(1,'Crear copia reparada','Requiere espacio libre equivalente al original',Icons.build),(-1,'Cancelar','',Icons.close)]));
   if(ok!=1||!context.mounted)return;
-  final future=_visionRecorder.repairTs(job);
-  await showDialog<void>(context:context,barrierDismissible:false,builder:(_)=>FutureBuilder<String>(
-    future:future,builder:(_,snapshot){
-      if(snapshot.connectionState!=ConnectionState.done)return const PopScope(canPop:false,child:AlertDialog(title:Text('Reparando índice temporal'),content:Row(children:[CircularProgressIndicator(),SizedBox(width:16),Expanded(child:Text('Analizando y copiando el TS completo. No cierres la aplicación.'))])));
-      final error=snapshot.error;
-      final report=error is PlatformException?error.message??'Error de reparación':snapshot.hasError?'Error de reparación':snapshot.data??'Sin datos';
-      for(final line in report.split('\n'))debugPrint('[VisionTSRepair] $line');
+  await showDialog<void>(context:context,barrierDismissible:false,builder:(_)=>_VisionTsRepairDialog(job:job));
+}
+class _VisionTsRepairDialog extends StatefulWidget{
+  const _VisionTsRepairDialog({required this.job});
+  final Map job;
+  @override State<_VisionTsRepairDialog> createState()=>_VisionTsRepairDialogState();
+}
+class _VisionTsRepairDialogState extends State<_VisionTsRepairDialog>{
+  Timer? _timer;
+  Map<String,dynamic> _progress={};
+  String? _report;
+  bool _failed=false,_cancel=false,_polling=false;
+  @override void initState(){
+    super.initState();
+    _timer=Timer.periodic(const Duration(milliseconds:500),(_)=>_poll());
+    unawaited(_run());
+  }
+  Future<void> _poll()async{
+    if(_polling||_report!=null)return;
+    _polling=true;
+    try{final p=await _visionRecorder.repairTsProgress();if(mounted)setState(()=>_progress=p);}catch(_){}finally{_polling=false;}
+  }
+  Future<void> _run()async{
+    String report;
+    try{report=await _visionRecorder.repairTs(widget.job);}catch(e){_failed=true;report=_cancel?'Reparación cancelada':e is PlatformException?e.message??'Error de reparación':'Error de reparación';}
+    _timer?.cancel();
+    for(final line in report.split('\n'))debugPrint('[VisionTSRepair] $line');
+    if(mounted)setState(()=>_report=report);
+  }
+  @override void dispose(){_timer?.cancel();super.dispose();}
+  @override Widget build(BuildContext context){
+    final report=_report;
+    if(report!=null){
       final lines=report.split('\n');
-      return _VisionReminderMenu(title:snapshot.hasError?'No se pudo reparar':'Copia reparada creada',subtitle:'El original no se modifica',rows:[for(var i=0;i<lines.length;i++)(i,lines[i],'',Icons.info_outline),(-1,'Volver','',Icons.arrow_back)]);
+      return _VisionReminderMenu(title:_failed?'Reparación no completada':'Copia reparada creada',subtitle:'El original no se modifica',rows:[for(var i=0;i<lines.length;i++)(i,lines[i],'',Icons.info_outline),(-1,'Volver','',Icons.arrow_back)]);
     }
-  ));
+    final total=(_progress['total'] as num?)??0,bytes=(_progress['bytes'] as num?)??0,speed=(_progress['mbps'] as num?)??0;
+    final fraction=total>0?(bytes/total).clamp(0.0,1.0).toDouble():null;
+    return PopScope(canPop:false,child:AlertDialog(title:const Text('Reparando índice temporal'),content: SizedBox(width:440,child:Column(mainAxisSize:MainAxisSize.min,crossAxisAlignment:CrossAxisAlignment.start,children:[
+      Text(_cancel?'Cancelando y eliminando la copia temporal…':fraction==null?'Abriendo archivo…':'${(fraction*100).toStringAsFixed(1)} % · ${speed.toStringAsFixed(1)} MB/s'),
+      const SizedBox(height:12),LinearProgressIndicator(value:fraction),
+      const SizedBox(height:12),Text('${(bytes/1000000).toStringAsFixed(0)} / ${(total/1000000).toStringAsFixed(0)} MB'),
+      const SizedBox(height:8),const Text('Una pasada · El original permanece intacto.')
+    ])),actions:[TextButton(autofocus:true,onPressed:_cancel?null:()async{setState(()=>_cancel=true);try{await _visionRecorder.repairTsCancel();}catch(_){}},child:const Text('Cancelar'))]));
+  }
 }
 Future<void> _analyzeRecordingTs(BuildContext context,Map job) async{
   final future=_visionRecorder.analyzeTs(job);
