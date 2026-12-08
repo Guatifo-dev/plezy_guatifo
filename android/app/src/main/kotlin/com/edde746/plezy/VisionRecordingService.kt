@@ -421,6 +421,17 @@ internal object VisionRecordingChannel {
                     "purgeEmpty" -> {VisionRecordingStore.purgeEmpty(c,call.argument<Boolean>("remote")==true);result.success(VisionRecordingStore.read(c).toString())}
                     "recoverFile" -> {VisionRecordingStore.recoverFile(c,call.argument<String>("name")!!);result.success(VisionRecordingStore.reconcile(c).toString())}
                     "diagnostics" -> result.success(VisionRecordingStore.diagnostic(c))
+                    "analyzeTs" -> {
+                        val job=JSONObject(call.argument<String>("job")!!)
+                        Thread {
+                            try{
+                                val report=VisionTsDiagnostic.analyze(c,job)
+                                Handler(Looper.getMainLooper()).post{result.success(report)}
+                            }catch(e:Exception){
+                                Handler(Looper.getMainLooper()).post{result.error("TS_ANALYSIS","No se pudo analizar el archivo: "+e.javaClass.simpleName,null)}
+                            }
+                        }.start()
+                    }
                     "drmCapabilities" -> result.success(drmCapabilities())
                     "drmChannelProbe" -> {
                         val manifest=call.argument<String>("manifest") ?: ""

@@ -665,6 +665,7 @@ class _VisionRecorder {
   Future<void> _refreshAlarm() async{if(!Platform.isAndroid)return;final value=await _native.invokeMethod<bool>('exact')??false;if(value!=exactAlarm){exactAlarm=value;changes.value++;}}
   Future<Map<String,dynamic>> storage() async {await initialize();return Map<String,dynamic>.from(jsonDecode(await _native.invokeMethod<String>('storage')??'{}') as Map);}
   Future<String> diagnostics() async=>await _native.invokeMethod<String>('diagnostics')??'';
+  Future<String> analyzeTs(Map job) async=>await _native.invokeMethod<String>('analyzeTs',{'job':jsonEncode(job)})??'Sin datos';
   Future<void> purgeEmpty(bool remote) async {final raw=await _native.invokeMethod<String>('purgeEmpty',{'remote':remote});if(raw!=null)_applyNative(raw);}
   Future<void> manageFile(String name,{required bool recover}) async {final raw=await _native.invokeMethod<String>(recover?'recoverFile':'removeFile',{'name':name});if(raw!=null)_applyNative(raw);}
   Future<void> alarmSettings() async{if(!Platform.isAndroid)return;await _native.invokeMethod<void>('alarmSettings');await _refreshAlarm();}
@@ -1766,9 +1767,29 @@ class _DiscoverRecordingSource {
   }
   Future<void> close()async{await chase?.close();await smb?.close();}
 }
+bool _canAnalyzeRecordingTs(Map job){
+  if(!Platform.isAndroid||_visionRecorder.active(job))return false;
+  final name=(job['storage']=='smb'?(job['smbFile']??job['smbPartial']):(job['path']??job['partial']))?.toString()??'';
+  return name.endsWith('.ts')||name.endsWith('.ts.part');
+}
+Future<void> _analyzeRecordingTs(BuildContext context,Map job) async{
+  final future=_visionRecorder.analyzeTs(job);
+  await showDialog<void>(context:context,builder:(ctx)=>FutureBuilder<String>(
+    future:future,builder:(_,snapshot){
+      if(snapshot.connectionState!=ConnectionState.done){
+        return const PopScope(canPop:false,child:AlertDialog(title:Text('Analizando índice temporal'),content:Row(children:[CircularProgressIndicator(),SizedBox(width:16),Expanded(child:Text('Leyendo muestras del archivo MPEG-TS…'))])));
+      }
+      final report=snapshot.hasError?'No se pudo analizar el archivo. Comprueba que está disponible.':snapshot.data??'Sin datos';
+      if(!snapshot.hasError)for(final line in report.split('\n'))debugPrint('[VisionTSIndex] $line',wrapWidth:1200);
+      final lines=report.split('\n').where((line)=>line.trim().isNotEmpty).toList();
+      return _VisionReminderMenu(title:'Diagnóstico temporal MPEG-TS',subtitle:'Solo lectura · muestreo del archivo',rows:[for(var i=0;i<lines.length;i++)(i,lines[i],'',Icons.info_outline),(-1,'Volver','',Icons.arrow_back)]);
+    }
+  ));
+}
 Future<void> manageVisionDiscoverRecording(BuildContext context,VisionDiscoverRecording r)async{
-  final choice=await showDialog<int>(context:context,builder:(_)=>_VisionReminderMenu(title:r.title,subtitle:r.schedule,poster:r.poster,logo:r.logo,description:r.description,programmeAlert:true,recordingInfo:true,rows:[if(!r.growing)(1,'Eliminar','',Icons.delete_outline),if(r.growing)(2,'Detener grabación','',Icons.stop),(0,'Volver','',Icons.arrow_back)]));
+  final choice=await showDialog<int>(context:context,builder:(_)=>_VisionReminderMenu(title:r.title,subtitle:r.schedule,poster:r.poster,logo:r.logo,description:r.description,programmeAlert:true,recordingInfo:true,rows:[if(!r.growing&&_canAnalyzeRecordingTs(r.job))(4,'Analizar índice temporal','',Icons.analytics_outlined),if(!r.growing)(1,'Eliminar','',Icons.delete_outline),if(r.growing)(2,'Detener grabación','',Icons.stop),(0,'Volver','',Icons.arrow_back)]));
   if(!context.mounted||choice==null||choice==0)return;
+  if(choice==4){await _analyzeRecordingTs(context,r.job);return;}
   final confirm=await showDialog<int>(context:context,builder:(_)=>_VisionReminderMenu(title:choice==1?'Confirmar eliminación':'Confirmar detención',subtitle:r.title,rows:const [(1,'OK','',Icons.check)]));
   if(confirm!=1)return;
   try{if(choice==1){await _visionRecorder.delete(r.id);await (await SharedPreferences.getInstance()).remove(_recordingProgressKey(r.id));}else{await _visionRecorder.cancel(r.id);}visionDiscoverIptvChanged.value++;}catch(_){if(context.mounted)ScaffoldMessenger.maybeOf(context)?.showSnackBar(const SnackBar(content:Text('No se pudo gestionar la grabación')));}
@@ -5772,6 +5793,7 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
       }
       List<(int,String,IconData)> actions(Map j,int bytes)=>[
         if(j['storage']=='smb'?(!_visionRecorder.active(j)?(j['smbFile']??j['smbPartial']) is String&&bytes>0:widget.useExoPlayer&&j['smbPartial'] is String&&bytes>0&&['recording','stopping'].contains(j['state'])):bytes>0&&(!_visionRecorder.active(j)||(widget.useExoPlayer&&['recording','stopping'].contains(j['state']))))(2,_visionRecorder.active(j)?'Reproducir desde el principio':'Reproducir',Icons.play_arrow),
+        if(bytes>0&&_canAnalyzeRecordingTs(j))(4,'Analizar índice temporal',Icons.analytics_outlined),
         if(!_visionRecorder.active(j))(3,'Eliminar',Icons.delete_outline),
         if(j['state']=='scheduled'||j['state']=='recording')(1,j['state']=='scheduled'?'Cancelar grabación':'Detener grabación',Icons.stop),
       ];
@@ -5785,6 +5807,7 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
       final entry=MapEntry(key,current);
       final j=entry.value;
       if(choice.$2==2)await _playRecording(j,key:entry.key);
+      if(choice.$2==4)await _analyzeRecordingTs(context,j);
     }
   }
   Future<void> _playRecording(Map j,{required String key}) async {
