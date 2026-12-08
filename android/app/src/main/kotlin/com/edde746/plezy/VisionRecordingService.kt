@@ -432,6 +432,18 @@ internal object VisionRecordingChannel {
                             }
                         }.start()
                     }
+                    "repairTs" -> {
+                        val job=JSONObject(call.argument<String>("job")!!)
+                        Thread {
+                            try{
+                                val report=VisionTsRepair.repair(c,job)
+                                Handler(Looper.getMainLooper()).post{result.success(report)}
+                            }catch(e:Exception){
+                                val message=if(e is IllegalArgumentException)e.message?:"TS incompatible" else e.javaClass.simpleName
+                                Handler(Looper.getMainLooper()).post{result.error("TS_REPAIR",message,null)}
+                            }
+                        }.start()
+                    }
                     "drmCapabilities" -> result.success(drmCapabilities())
                     "drmChannelProbe" -> {
                         val manifest=call.argument<String>("manifest") ?: ""

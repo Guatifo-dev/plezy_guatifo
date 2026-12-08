@@ -666,6 +666,7 @@ class _VisionRecorder {
   Future<Map<String,dynamic>> storage() async {await initialize();return Map<String,dynamic>.from(jsonDecode(await _native.invokeMethod<String>('storage')??'{}') as Map);}
   Future<String> diagnostics() async=>await _native.invokeMethod<String>('diagnostics')??'';
   Future<String> analyzeTs(Map job) async=>await _native.invokeMethod<String>('analyzeTs',{'job':jsonEncode(job)})??'Sin datos';
+  Future<String> repairTs(Map job) async=>await _native.invokeMethod<String>('repairTs',{'job':jsonEncode(job)})??'Sin datos';
   Future<void> purgeEmpty(bool remote) async {final raw=await _native.invokeMethod<String>('purgeEmpty',{'remote':remote});if(raw!=null)_applyNative(raw);}
   Future<void> manageFile(String name,{required bool recover}) async {final raw=await _native.invokeMethod<String>(recover?'recoverFile':'removeFile',{'name':name});if(raw!=null)_applyNative(raw);}
   Future<void> alarmSettings() async{if(!Platform.isAndroid)return;await _native.invokeMethod<void>('alarmSettings');await _refreshAlarm();}
@@ -1734,21 +1735,25 @@ Future<List<VisionDiscoverRecording>> loadVisionDiscoverRecordings({bool refresh
 // A temporary playback-only override: never mutate recording metadata or files.
 Future<String?> _chooseRecordingPath(BuildContext context,Map job,String original)async{
   if(!original.toLowerCase().endsWith('.ts'))return original;
-  final candidate=original.substring(0,original.length-3)+'.mkv';
-  bool exists=false;
-  if(job['storage']=='smb'){
-    final channel=MethodChannel('plezy/vision_smb');
-    String? id;
-    try{
-      final info=await channel.invokeMapMethod<String,dynamic>('recordingOpen',{'name':candidate,'target':jsonEncode(job['smbTarget'])});
-      id=info?['id'] as String?;
-      exists=id!=null&&((info?['size'] as num?)??0)>0;
-    }catch(_){}finally{if(id!=null){try{await channel.invokeMethod<void>('recordingClose',{'id':id});}catch(_){}}}
-  }else{try{exists=await File(candidate).length()>0;}catch(_){}}
+  final stem=original.substring(0,original.length-3);
+  final mkv=stem+'.mkv',repaired=stem+'-reparado.ts';
+  Future<bool> exists(String candidate)async{
+    if(job['storage']=='smb'){
+      final channel=MethodChannel('plezy/vision_smb');
+      String? id;
+      try{
+        final info=await channel.invokeMapMethod<String,dynamic>('recordingOpen',{'name':candidate,'target':jsonEncode(job['smbTarget'])});
+        id=info?['id'] as String?;
+        return id!=null&&((info?['size'] as num?)??0)>0;
+      }catch(_){return false;}finally{if(id!=null){try{await channel.invokeMethod<void>('recordingClose',{'id':id});}catch(_){}}}
+    }
+    try{return await File(candidate).length()>0;}catch(_){return false;}
+  }
+  final hasRepair=await exists(repaired),hasMkv=await exists(mkv);
   if(!context.mounted)return null;
-  if(!exists)return original;
-  final result=await showDialog<int>(context:context,builder:(_)=>_VisionReminderMenu(title:'Formato de reproducción',subtitle:'Comparar la grabación original con el archivo MKV',rows:const [(0,'Reproducir TS','Original',Icons.play_arrow),(1,'Reproducir MKV','Archivo alternativo',Icons.play_circle_outline),(-1,'Cancelar','',Icons.close)]));
-  return result==0?original:result==1?candidate:null;
+  if(!hasRepair&&!hasMkv)return original;
+  final result=await showDialog<int>(context:context,builder:(_)=>_VisionReminderMenu(title:'Formato de reproducción',subtitle:'Elegir archivo',rows:[(0,'Reproducir TS original','Original',Icons.play_arrow),if(hasRepair)(2,'Reproducir TS reparado','Copia con relojes corregidos',Icons.play_circle_outline),if(hasMkv)(1,'Reproducir MKV','Archivo alternativo',Icons.play_circle_outline),(-1,'Cancelar','',Icons.close)]));
+  return result==0?original:result==1?mkv:result==2?repaired:null;
 }
 class _DiscoverRecordingSource {
   _DiscoverRecordingSource(this.recording,{this.playbackPath});
@@ -1772,6 +1777,26 @@ bool _canAnalyzeRecordingTs(Map job){
   final name=(job['storage']=='smb'?(job['smbFile']??job['smbPartial']):(job['path']??job['partial']))?.toString()??'';
   return name.endsWith('.ts')||name.endsWith('.ts.part');
 }
+bool _canRepairRecordingTs(Map job){
+  if(!_canAnalyzeRecordingTs(job))return false;
+  final name=(job['storage']=='smb'?job['smbFile']:job['path'])?.toString()??'';
+  return name.endsWith('.ts')&&!name.endsWith('-reparado.ts');
+}
+Future<void> _repairRecordingTs(BuildContext context,Map job) async{
+  final ok=await showDialog<int>(context:context,builder:(_)=>_VisionReminderMenu(title:'Reparar índice temporal',subtitle:'Experimental · crea una copia completa; conserva el original',rows:const [(1,'Crear copia reparada','Requiere espacio libre equivalente al original',Icons.build),(-1,'Cancelar','',Icons.close)]));
+  if(ok!=1||!context.mounted)return;
+  final future=_visionRecorder.repairTs(job);
+  await showDialog<void>(context:context,barrierDismissible:false,builder:(_)=>FutureBuilder<String>(
+    future:future,builder:(_,snapshot){
+      if(snapshot.connectionState!=ConnectionState.done)return const PopScope(canPop:false,child:AlertDialog(title:Text('Reparando índice temporal'),content:Row(children:[CircularProgressIndicator(),SizedBox(width:16),Expanded(child:Text('Analizando y copiando el TS completo. No cierres la aplicación.'))])));
+      final error=snapshot.error;
+      final report=error is PlatformException?error.message??'Error de reparación':snapshot.hasError?'Error de reparación':snapshot.data??'Sin datos';
+      for(final line in report.split('\n'))debugPrint('[VisionTSRepair] $line');
+      final lines=report.split('\n');
+      return _VisionReminderMenu(title:snapshot.hasError?'No se pudo reparar':'Copia reparada creada',subtitle:'El original no se modifica',rows:[for(var i=0;i<lines.length;i++)(i,lines[i],'',Icons.info_outline),(-1,'Volver','',Icons.arrow_back)]);
+    }
+  ));
+}
 Future<void> _analyzeRecordingTs(BuildContext context,Map job) async{
   final future=_visionRecorder.analyzeTs(job);
   await showDialog<void>(context:context,builder:(ctx)=>FutureBuilder<String>(
@@ -1787,9 +1812,10 @@ Future<void> _analyzeRecordingTs(BuildContext context,Map job) async{
   ));
 }
 Future<void> manageVisionDiscoverRecording(BuildContext context,VisionDiscoverRecording r)async{
-  final choice=await showDialog<int>(context:context,builder:(_)=>_VisionReminderMenu(title:r.title,subtitle:r.schedule,poster:r.poster,logo:r.logo,description:r.description,programmeAlert:true,recordingInfo:true,rows:[if(!r.growing&&_canAnalyzeRecordingTs(r.job))(4,'Analizar índice temporal','',Icons.analytics_outlined),if(!r.growing)(1,'Eliminar','',Icons.delete_outline),if(r.growing)(2,'Detener grabación','',Icons.stop),(0,'Volver','',Icons.arrow_back)]));
+  final choice=await showDialog<int>(context:context,builder:(_)=>_VisionReminderMenu(title:r.title,subtitle:r.schedule,poster:r.poster,logo:r.logo,description:r.description,programmeAlert:true,recordingInfo:true,rows:[if(!r.growing&&_canAnalyzeRecordingTs(r.job))(4,'Analizar índice temporal','',Icons.analytics_outlined),if(!r.growing&&_canRepairRecordingTs(r.job))(5,'Reparar índice temporal','',Icons.build),if(!r.growing)(1,'Eliminar','',Icons.delete_outline),if(r.growing)(2,'Detener grabación','',Icons.stop),(0,'Volver','',Icons.arrow_back)]));
   if(!context.mounted||choice==null||choice==0)return;
   if(choice==4){await _analyzeRecordingTs(context,r.job);return;}
+  if(choice==5){await _repairRecordingTs(context,r.job);return;}
   final confirm=await showDialog<int>(context:context,builder:(_)=>_VisionReminderMenu(title:choice==1?'Confirmar eliminación':'Confirmar detención',subtitle:r.title,rows:const [(1,'OK','',Icons.check)]));
   if(confirm!=1)return;
   try{if(choice==1){await _visionRecorder.delete(r.id);await (await SharedPreferences.getInstance()).remove(_recordingProgressKey(r.id));}else{await _visionRecorder.cancel(r.id);}visionDiscoverIptvChanged.value++;}catch(_){if(context.mounted)ScaffoldMessenger.maybeOf(context)?.showSnackBar(const SnackBar(content:Text('No se pudo gestionar la grabación')));}
@@ -5794,6 +5820,7 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
       List<(int,String,IconData)> actions(Map j,int bytes)=>[
         if(j['storage']=='smb'?(!_visionRecorder.active(j)?(j['smbFile']??j['smbPartial']) is String&&bytes>0:widget.useExoPlayer&&j['smbPartial'] is String&&bytes>0&&['recording','stopping'].contains(j['state'])):bytes>0&&(!_visionRecorder.active(j)||(widget.useExoPlayer&&['recording','stopping'].contains(j['state']))))(2,_visionRecorder.active(j)?'Reproducir desde el principio':'Reproducir',Icons.play_arrow),
         if(bytes>0&&_canAnalyzeRecordingTs(j))(4,'Analizar índice temporal',Icons.analytics_outlined),
+        if(bytes>0&&_canRepairRecordingTs(j))(5,'Reparar índice temporal',Icons.build),
         if(!_visionRecorder.active(j))(3,'Eliminar',Icons.delete_outline),
         if(j['state']=='scheduled'||j['state']=='recording')(1,j['state']=='scheduled'?'Cancelar grabación':'Detener grabación',Icons.stop),
       ];
@@ -5808,6 +5835,7 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
       final j=entry.value;
       if(choice.$2==2)await _playRecording(j,key:entry.key);
       if(choice.$2==4)await _analyzeRecordingTs(context,j);
+      if(choice.$2==5)await _repairRecordingTs(context,j);
     }
   }
   Future<void> _playRecording(Map j,{required String key}) async {
