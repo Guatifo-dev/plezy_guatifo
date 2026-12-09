@@ -312,7 +312,7 @@ class _RemoteHomeState extends State<RemoteHome>{
  String error(Object e)=>e.toString().replaceFirst('Exception: ','');
  Future<void> chooseMode()async{
   final selected=await Navigator.push<int>(context,MaterialPageRoute(builder:(ctx)=>RemoteSettingsPage(
-   offline:offline,server:host.text,channelCount:channels.length,epgSyncing:epgSyncing,
+   offline:offline,server:host.text,channelCount:channels.length,epgSyncing:epgSyncing,lastCopy:time(lastSync?.millisecondsSinceEpoch),
   )));
   if(!mounted||selected==null)return;
   if(selected==5){await connect(automatic:true);return;}
@@ -443,29 +443,46 @@ class _RemoteHomeState extends State<RemoteHome>{
   final groups=<String,String>{for(final c in channels)if(source==null||sourceKey(c)==source)groupKey(c):source==null?"${c['source']} · ${c['group']}":c['group'].toString()};
   final visible=channels.where((c)=>(favorites?c['favorite']==true:(source==null||sourceKey(c)==source)&&(group==null||group==groupKey(c)))&&norm('${c['name']} ${c['source']}').contains(norm(search.text))).toList();
   if(favorites)visible.sort((a,b)=>(a['favoriteRank'] as num? ?? 999999).compareTo(b['favoriteRank'] as num? ?? 999999));
-  return PopScope(canPop:false,onPopInvokedWithResult:(didPop,_)async{if(!didPop){await const MethodChannel('plezyvision.remote/task').invokeMethod<void>('background');}},child:Scaffold(appBar:AppBar(title:const Text('PlezyVision Remote'),actions:[if(connected)IconButton(icon:const Icon(Icons.settings),tooltip:'Ajustes',onPressed:busy||connecting?null:chooseMode)]),body:SafeArea(child:!connected?ListView(padding:const EdgeInsets.all(24),children:[
+  final theme=Theme.of(context),colors=theme.colorScheme;
+  const accent=Colors.orangeAccent;
+  Widget filter(IconData icon,Widget child)=>Container(height:46,padding:const EdgeInsets.symmetric(horizontal:10),decoration:BoxDecoration(color:colors.surfaceContainerHigh,borderRadius:BorderRadius.circular(12)),child:Row(children:[Icon(icon,color:accent,size:19),const SizedBox(width:8),Expanded(child:DropdownButtonHideUnderline(child:child))]));
+  Widget panel(List<Widget> children)=>Container(margin:const EdgeInsets.fromLTRB(12,4,12,8),padding:const EdgeInsets.all(10),decoration:BoxDecoration(color:colors.surfaceContainer,borderRadius:BorderRadius.circular(16)),child:Column(mainAxisSize:MainAxisSize.min,children:children));
+  Widget searchBox(TextEditingController controller,String hint,{ValueChanged<String>? onChanged,ValueChanged<String>? onSubmitted,Widget? suffix})=>TextField(controller:controller,onChanged:onChanged,onSubmitted:onSubmitted,decoration:InputDecoration(hintText:hint,prefixIcon:const Icon(Icons.search,size:22),suffixIcon:suffix,filled:true,fillColor:colors.surfaceContainerHigh,isDense:true,contentPadding:const EdgeInsets.symmetric(horizontal:12,vertical:12),border:OutlineInputBorder(borderRadius:BorderRadius.circular(12),borderSide:BorderSide.none)));
+  return PopScope(canPop:false,onPopInvokedWithResult:(didPop,_)async{if(!didPop){await const MethodChannel('plezyvision.remote/task').invokeMethod<void>('background');}},child:Scaffold(appBar:AppBar(title:const Text('PlezyVision Remote'),actions:[if(connected)Tooltip(message:offline?'Modo autónomo':'Conectado al Fire TV',child:Padding(padding:const EdgeInsets.symmetric(horizontal:7),child:Icon(offline?Icons.smartphone:Icons.tv,color:offline?accent:Colors.greenAccent,size:24))),if(connected)IconButton(icon:const Icon(Icons.settings),tooltip:'Ajustes',onPressed:busy||connecting?null:chooseMode)]),body:SafeArea(child:!connected?ListView(padding:const EdgeInsets.all(24),children:[
    const Icon(Icons.tv,size:72,color:Colors.deepOrangeAccent),const SizedBox(height:20),Text('Conectar con tu Fire TV',style:Theme.of(context).textTheme.headlineSmall),const SizedBox(height:12),const Text('En TV en vivo → Ajustes IPTV → PlezyVision Remote, activa el servidor. '),const SizedBox(height:20),
    TextField(controller:host,decoration:const InputDecoration(labelText:'IP del Fire TV',hintText:'192.168.1.20',border:OutlineInputBorder()),keyboardType:TextInputType.url),const SizedBox(height:12),
    TextField(controller:secret,obscureText:hide,autocorrect:false,enableSuggestions:false,decoration:InputDecoration(labelText:'Clave de emparejamiento',border:const OutlineInputBorder(),suffixIcon:IconButton(onPressed:()=>setState(()=>hide=!hide),icon:Icon(hide?Icons.visibility:Icons.visibility_off)))),const SizedBox(height:16),
    const SizedBox(height:16),
    FilledButton.icon(onPressed:busy?null:connect,icon:const Icon(Icons.link),label:const Text('Conectar')),OutlinedButton.icon(onPressed:busy?null:scan,icon:const Icon(Icons.qr_code_scanner),label:const Text('Escanear QR')),if(busy)const LinearProgressIndicator(),if(catalogProgress.isNotEmpty)Text(catalogProgress),if(message.isNotEmpty)Padding(padding:const EdgeInsets.only(top:12),child:Text(message,style:TextStyle(color:Theme.of(context).colorScheme.error))),const SizedBox(height:20),const Text('Solo red local de confianza. No abras el puerto en el router.'),
   ]):Column(children:[
-   ListTile(leading:Icon(offline?Icons.wifi_off:Icons.tv,color:offline?Colors.orangeAccent:Colors.greenAccent),title:Text(offline?'Modo autónomo':'Fire TV · ${host.text}'),subtitle:Text(offline?'${channels.length} canales · copia ${time(lastSync?.millisecondsSinceEpoch)}':'${channels.length} canales · Puerto 8766'),trailing:IconButton(icon:const Icon(Icons.sync),tooltip:'Sincronizar con Fire TV',onPressed:busy||connecting?null:()=>connect(automatic:true))),
    if(epgSyncing)const LinearProgressIndicator(),if(epgStatus.isNotEmpty)Padding(padding:const EdgeInsets.symmetric(horizontal:12,vertical:2),child:Text(epgStatus,style:const TextStyle(fontSize:12))),
    if(busy)const LinearProgressIndicator(),if(catalogProgress.isNotEmpty)Text(catalogProgress),if(message.isNotEmpty)Padding(padding:const EdgeInsets.all(8),child:Text(message)),
    if(tab==0)...[
-    Padding(padding:const EdgeInsets.all(12),child:TextField(controller:search,onChanged:(_)=>setState((){}),decoration:const InputDecoration(prefixIcon:Icon(Icons.search),labelText:'Buscar canales',border:OutlineInputBorder()))),
-    Padding(padding:const EdgeInsets.symmetric(horizontal:12),child:Row(children:[FilterChip(label:const Text('Favoritos'),selected:favorites,onSelected:(v)=>setState((){favorites=v;source=null;group=null;})),const SizedBox(width:8),Expanded(child:DropdownButton<String>(isExpanded:true,value:source,hint:const Text('Todas las listas'),items:[const DropdownMenuItem<String>(value:null,child:Text('Todas las listas')),for(final e in sources.entries)DropdownMenuItem(value:e.key,child:Text(e.value,overflow:TextOverflow.ellipsis))],onChanged:favorites?null:(v)=>setState((){source=v;group=null;})))])),
-    if(!favorites)Padding(padding:const EdgeInsets.symmetric(horizontal:12),child:DropdownButton<String>(isExpanded:true,value:group,hint:const Text('Todos los grupos'),items:[const DropdownMenuItem<String>(value:null,child:Text('Todos los grupos')),for(final e in groups.entries)DropdownMenuItem(value:e.key,child:Text(e.value,overflow:TextOverflow.ellipsis))],onChanged:(v)=>setState(()=>group=v))),
-    Expanded(child:ListView.builder(itemCount:visible.length,itemBuilder:(_,i){final c=visible[i];return ListTile(leading:logo(c),title:Text(c['name']?.toString()??''),subtitle:channelSubtitle(c),trailing:IconButton(icon:const Icon(Icons.chevron_right,size:36),tooltip:'Abrir EPG',onPressed:()=>guide(c)),onTap:offline&&(c['offlineSources'] as List? ?? []).isEmpty?null:()=>playChannel(visible,i));})),
+    panel([
+     searchBox(search,'Buscar canales…',onChanged:(_)=>setState((){})),
+     const SizedBox(height:8),
+     SizedBox(width:double.infinity,child:SegmentedButton<bool>(
+      segments:const [ButtonSegment(value:true,icon:Icon(Icons.star_outline),label:Text('Favoritos')),ButtonSegment(value:false,icon:Icon(Icons.list),label:Text('Todos'))],
+      selected:{favorites},showSelectedIcon:false,
+      style:ButtonStyle(visualDensity:VisualDensity.compact,backgroundColor:WidgetStateProperty.resolveWith((states)=>states.contains(WidgetState.selected)?accent.withValues(alpha:.17):colors.surfaceContainerHigh),foregroundColor:WidgetStateProperty.resolveWith((states)=>states.contains(WidgetState.selected)?accent:colors.onSurfaceVariant),side:WidgetStatePropertyAll(BorderSide(color:colors.outlineVariant.withValues(alpha:.35)))),
+      onSelectionChanged:(v){if(v.first!=favorites)setState((){favorites=v.first;source=null;group=null;});},
+     )),
+     if(!favorites)...[
+      const SizedBox(height:8),
+      filter(Icons.layers_outlined,DropdownButton<String>(isExpanded:true,value:sources.containsKey(source)?source:null,hint:const Text('Todas las listas'),items:[const DropdownMenuItem<String>(value:null,child:Text('Todas las listas')),for(final e in sources.entries)DropdownMenuItem(value:e.key,child:Text(e.value,overflow:TextOverflow.ellipsis))],onChanged:(v)=>setState((){source=v;group=null;}))),
+      const SizedBox(height:6),
+      filter(Icons.folder_outlined,DropdownButton<String>(isExpanded:true,value:groups.containsKey(group)?group:null,hint:const Text('Todos los grupos'),items:[const DropdownMenuItem<String>(value:null,child:Text('Todos los grupos')),for(final e in groups.entries)DropdownMenuItem(value:e.key,child:Text(e.value,overflow:TextOverflow.ellipsis))],onChanged:(v)=>setState(()=>group=v))),
+     ],
+    ]),
+    Expanded(child:Container(margin:const EdgeInsets.fromLTRB(12,0,12,6),decoration:BoxDecoration(color:colors.surfaceContainer,borderRadius:BorderRadius.circular(16)),clipBehavior:Clip.antiAlias,child:ListView.separated(itemCount:visible.length,separatorBuilder:(_,__)=>Divider(height:1,indent:68,endIndent:12,color:colors.outlineVariant.withValues(alpha:.4)),itemBuilder:(_,i){final c=visible[i];return ListTile(contentPadding:const EdgeInsets.symmetric(horizontal:10),leading:logo(c),title:Text(c['name']?.toString()??'',style:theme.textTheme.titleSmall?.copyWith(fontWeight:FontWeight.w600)),subtitle:channelSubtitle(c),trailing:IconButton(icon:Icon(Icons.chevron_right,size:36,color:colors.onSurfaceVariant),tooltip:'Abrir EPG',onPressed:()=>guide(c)),onTap:offline&&(c['offlineSources'] as List? ?? []).isEmpty?null:()=>playChannel(visible,i));}))),
    ]else if(tab==2)...[
-    Padding(padding:const EdgeInsets.all(12),child:TextField(controller:programmeSearch,onSubmitted:(_)=>findProgrammes(),decoration:InputDecoration(labelText:'Buscar programas EPG',border:const OutlineInputBorder(),suffixIcon:IconButton(onPressed:busy?null:findProgrammes,icon:const Icon(Icons.search))))),
-    Expanded(child:ListView.builder(itemCount:programmes.length,itemBuilder:(_,i){final p=programmes[i];return Card(child:ExpansionTile(leading:logo(p),title:EpgColorText((p['coloredTitle']??p['title']??'').toString()),subtitle:Text('${p['name']} · ${time(p['start'])}'),children:[ProgrammeDetails(programme:p),if(!offline)RecordingControl(client:api!,programme:p,channel:p['channel'].toString())]));})),
+    panel([searchBox(programmeSearch,'Buscar programas EPG',onSubmitted:(_)=>findProgrammes(),suffix:IconButton(onPressed:busy?null:findProgrammes,icon:const Icon(Icons.search,color:accent)))]),
+    Expanded(child:ListView.builder(itemCount:programmes.length,itemBuilder:(_,i){final p=programmes[i];return Card(margin:const EdgeInsets.fromLTRB(12,3,12,3),color:colors.surfaceContainer,shape:RoundedRectangleBorder(borderRadius:BorderRadius.circular(14)),child:ExpansionTile(leading:logo(p),title:EpgColorText((p['coloredTitle']??p['title']??'').toString()),subtitle:Text('${p['name']} · ${time(p['start'])}'),children:[ProgrammeDetails(programme:p),if(!offline)RecordingControl(client:api!,programme:p,channel:p['channel'].toString())]));})),
    ]else...[
-    Align(alignment:Alignment.centerRight,child:TextButton.icon(onPressed:busy?null:loadRecordings,icon:const Icon(Icons.refresh),label:const Text('Actualizar'))),
-    Expanded(child:ListView.builder(itemCount:recordings.length,itemBuilder:(_,i){final r=recordings[i];return RecordingSwipeRow(key:ValueKey(r['id']),recording:r,time:time(r['start']),onManage:()=>manageRecording(r),onDelete:()=>deleteRecording(r),onInfo:()=>recordingInfo(r));})),
+    panel([Row(children:[const Icon(Icons.video_library_outlined,color:accent),const SizedBox(width:10),Expanded(child:Text('Grabaciones',style:theme.textTheme.titleMedium?.copyWith(fontWeight:FontWeight.w600))),TextButton.icon(onPressed:busy?null:loadRecordings,icon:const Icon(Icons.refresh),label:const Text('Actualizar'))])]),
+    Expanded(child:ListView.builder(itemCount:recordings.length,itemBuilder:(_,i){final r=recordings[i];return Card(key:ValueKey(r['id']),margin:const EdgeInsets.fromLTRB(12,3,12,3),color:colors.surfaceContainer,clipBehavior:Clip.antiAlias,shape:RoundedRectangleBorder(borderRadius:BorderRadius.circular(14)),child:RecordingSwipeRow(recording:r,time:time(r['start']),onManage:()=>manageRecording(r),onDelete:()=>deleteRecording(r),onInfo:()=>recordingInfo(r)));})),
    ],
-  ])),bottomNavigationBar:connected?NavigationBar(selectedIndex:tab,onDestinationSelected:(v){if(offline&&v==1){ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content:Text('Disponible cuando se conecte el Fire TV')));return;}setState(()=>tab=v);if(v==1)loadRecordings();},destinations:const [NavigationDestination(icon:Icon(Icons.tv),label:'Canales y EPG'),NavigationDestination(icon:Icon(Icons.video_library),label:'Grabaciones'),NavigationDestination(icon:Icon(Icons.search),label:'Buscar EPG')]):null));
+  ])),bottomNavigationBar:connected?NavigationBar(height:66,backgroundColor:colors.surfaceContainer,indicatorColor:accent.withValues(alpha:.18),selectedIndex:tab,onDestinationSelected:(v){if(offline&&v==1){ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content:Text('Disponible cuando se conecte el Fire TV')));return;}setState(()=>tab=v);if(v==1)loadRecordings();},destinations:const [NavigationDestination(icon:Icon(Icons.tv_outlined),selectedIcon:Icon(Icons.tv,color:Colors.orangeAccent),label:'Canales y EPG'),NavigationDestination(icon:Icon(Icons.video_library_outlined),selectedIcon:Icon(Icons.video_library,color:Colors.orangeAccent),label:'Grabaciones'),NavigationDestination(icon:Icon(Icons.search),selectedIcon:Icon(Icons.search,color:Colors.orangeAccent),label:'Buscar EPG')]):null));
  }
 }
 
@@ -631,9 +648,9 @@ class _RemotePlayerPageState extends State<RemotePlayerPage> with WidgetsBinding
 }
 
 class RemoteSettingsPage extends StatelessWidget{
- const RemoteSettingsPage({super.key,required this.offline,required this.server,required this.channelCount,required this.epgSyncing});
+ const RemoteSettingsPage({super.key,required this.offline,required this.server,required this.channelCount,required this.epgSyncing,required this.lastCopy});
  final bool offline,epgSyncing;
- final String server;
+ final String server,lastCopy;
  final int channelCount;
  @override Widget build(BuildContext context){
   final theme=Theme.of(context),colors=theme.colorScheme;
@@ -673,6 +690,7 @@ class RemoteSettingsPage extends StatelessWidget{
       Text('PlezyVision Remote',style:theme.textTheme.titleMedium?.copyWith(fontWeight:FontWeight.bold)),
       const SizedBox(height:5),Row(children:[Icon(Icons.circle,size:8,color:statusColor),const SizedBox(width:6),Expanded(child:Text(offline?'Modo autónomo':'Conectado al Fire TV',style:TextStyle(color:statusColor,fontWeight:FontWeight.w500)))]),
       const SizedBox(height:4),Text(offline?'$channelCount canales en copia local':'$server · $channelCount canales',style:theme.textTheme.bodySmall?.copyWith(color:colors.onSurfaceVariant)),
+      if(lastCopy.isNotEmpty)Text('Copia local: $lastCopy',style:theme.textTheme.bodySmall?.copyWith(color:colors.onSurfaceVariant)),
      ])),
     ])),
     section('MODO DE FUNCIONAMIENTO',[
@@ -740,9 +758,9 @@ class _GuidePageState extends State<GuidePage>{
   }
   final rows=<Widget>[];
   for(final entry in groups.entries){
-   rows.add(Padding(padding:const EdgeInsets.fromLTRB(16,14,16,6),child:Text(dayLabel(entry.key,now),style:Theme.of(context).textTheme.titleMedium?.copyWith(color:Colors.orangeAccent,fontWeight:FontWeight.bold))));
+   rows.add(Container(margin:const EdgeInsets.fromLTRB(12,10,12,4),padding:const EdgeInsets.symmetric(horizontal:12,vertical:8),decoration:BoxDecoration(color:Theme.of(context).colorScheme.surfaceContainerHigh,borderRadius:BorderRadius.circular(10)),child:Row(children:[const Icon(Icons.calendar_today_outlined,size:16,color:Colors.orangeAccent),const SizedBox(width:8),Expanded(child:Text(dayLabel(entry.key,now),style:Theme.of(context).textTheme.titleSmall?.copyWith(color:Colors.orangeAccent,fontWeight:FontWeight.bold)))])));
    for(final p in entry.value){
-    rows.add(ExpansionTile(
+    rows.add(Card(margin:const EdgeInsets.fromLTRB(12,2,12,2),color:Theme.of(context).colorScheme.surfaceContainer,shape:RoundedRectangleBorder(borderRadius:BorderRadius.circular(10)),child:ExpansionTile(
      key:PageStorageKey(jsonEncode([p['start'],p['stop'],p['title']])),
      tilePadding:const EdgeInsets.symmetric(horizontal:16),
      title:Row(crossAxisAlignment:CrossAxisAlignment.start,children:[
@@ -751,7 +769,7 @@ class _GuidePageState extends State<GuidePage>{
       Expanded(child:EpgColorText((p['coloredTitle']??p['title']??'').toString())),
      ]),
      children:[ProgrammeDetails(programme:p),if(widget.client is! OfflineRemoteApi)RecordingControl(client:widget.client,programme:p,channel:widget.channel['id'].toString())],
-    ));
+    )));
    }
   }
   final url=widget.channel['logo']?.toString()??'';
@@ -953,7 +971,7 @@ class _RecordingSwipeRowState extends State<RecordingSwipeRow>{
          ),
        ),
      ),
-     Transform.translate(offset:Offset(-shown,0),child:Material(color:Theme.of(context).scaffoldBackgroundColor,child:ListTile(leading:const Icon(Icons.fiber_manual_record,color:Colors.redAccent),title:Text(r['title']?.toString()??''),subtitle:Text('${r['name']} · ${widget.time}'),trailing:RecordingStatus(state:state),onTap:()=>setState(()=>offset=shown>0?0:width)))),
+     Transform.translate(offset:Offset(-shown,0),child:Material(color:Theme.of(context).colorScheme.surfaceContainer,child:ListTile(leading:const Icon(Icons.fiber_manual_record,color:Colors.redAccent),title:Text(r['title']?.toString()??''),subtitle:Text('${r['name']} · ${widget.time}'),trailing:RecordingStatus(state:state),onTap:()=>setState(()=>offset=shown>0?0:width)))),
     ]),
    ));
   });
