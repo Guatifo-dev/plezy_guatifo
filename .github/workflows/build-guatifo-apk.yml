@@ -184,6 +184,23 @@ jobs:
               art=banner_symbol.resize((max(1,round(banner_symbol.width*scale)),max(1,round(banner_symbol.height*scale))),Image.Resampling.LANCZOS)
               canvas.alpha_composite(art,((bw-art.width)//2,(bh-art.height)//2))
               canvas.convert("RGB").save(root / f"drawable-{density}/tv_banner.png")
+          # Match upstream Plezy's default adaptive-icon resource structure.
+          # Reuse the approved artwork for the foreground and monochrome layers.
+          # Each adaptive layer is 108dp; keep the artwork inside the 66dp safe area.
+          for layer in ("foreground", "monochrome"):
+              (root / f"drawable/ic_launcher_{layer}.xml").unlink(missing_ok=True)
+          for density, size in (("mdpi",108),("hdpi",162),("xhdpi",216),("xxhdpi",324),("xxxhdpi",432)):
+              dest = root / f"drawable-{density}"
+              dest.mkdir(parents=True, exist_ok=True)
+              canvas = Image.new("RGBA",(size,size),(0,0,0,0))
+              safe = size*66/108
+              scale = min(safe/banner_symbol.width,safe/banner_symbol.height)
+              art = banner_symbol.resize((max(1,round(banner_symbol.width*scale)),max(1,round(banner_symbol.height*scale))),Image.Resampling.LANCZOS)
+              canvas.alpha_composite(art,((size-art.width)//2,(size-art.height)//2))
+              canvas.save(dest / "ic_launcher_foreground.png")
+              mono = Image.new("RGBA",canvas.size,(255,255,255,0))
+              mono.putalpha(canvas.getchannel("A"))
+              mono.save(dest / "ic_launcher_monochrome.png")
           # Reuse the approved launcher artwork in the Flutter About screen.
           # The icon is generated before flutter build; no new artwork is introduced.
           launcher.save(Path("assets/plezyvision_about.png"))
