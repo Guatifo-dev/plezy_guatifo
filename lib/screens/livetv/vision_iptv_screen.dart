@@ -2138,6 +2138,13 @@ Future<List<VisionDiscoverChannel>> loadVisionDiscoverChannels() async {
 Future<void> openVisionDiscoverChannel(BuildContext context, VisionDiscoverChannel channel) async {
   await PlexTrailerPreview.stop();
   if (!context.mounted) return;
+  final transfer=_fullscreenHandoff;
+  if(transfer!=null&&transfer.id==channel.id){
+    try{
+      await MethodChannel(transfer.player is PlayerAndroid?'com.plezy/exo_player':'com.plezy/mpv_player').invokeMethod<void>('setIptvBounds',{'left':0,'top':0,'width':0,'height':0});
+    }catch(_){}
+  }
+  if(!context.mounted){await _discardFullscreenHandoff();return;}
   try{
     await Navigator.of(context).push(PageRouteBuilder<void>(pageBuilder:(routeContext,_,__) => VisionIptvScreen(
       discoverChannel: channel,
@@ -2477,7 +2484,7 @@ class _VisionIptvScreenState extends State<VisionIptvScreen> implements Focusabl
         if (mounted) setState(() {});
       });
     }
-    if (widget.discoverChannel != null) _openWhenLoaded = true;
+    if (widget.discoverChannel != null) { _openWhenLoaded = true; if(_enteringWithLivePlayer)debugPrint('[VisionIPTV] Direct fullscreen entry with active player'); }
     unawaited(_restore());
   }
 
@@ -2607,6 +2614,7 @@ class _VisionIptvScreenState extends State<VisionIptvScreen> implements Focusabl
     if(active){_scheduleEntry();}else{widget.onExit?.call();}
   }
   bool _openWhenLoaded = false;
+  late final bool _enteringWithLivePlayer=widget.discoverChannel!=null&&_fullscreenHandoff?.id==widget.discoverChannel!.id;
   void _scheduleEntry() { WidgetsBinding.instance.addPostFrameCallback((_) { if (mounted && _openWhenLoaded && !_guideOpen) unawaited(_openUnifiedGuide()); }); WidgetsBinding.instance.ensureVisualUpdate(); }
   Future<void> _openUnifiedGuide() async {
     if (!mounted || _guideOpen) return;
@@ -3164,6 +3172,11 @@ class _VisionIptvScreenState extends State<VisionIptvScreen> implements Focusabl
       final prefs = _settingsPrefs;
       if (prefs == null) return const Scaffold(body: Center(child: CircularProgressIndicator()));
       return _configuredPlayer(prefs, _readIptvMap(prefs.getString(_customKey)), <_Channel>[], -1, -1, settingsOnly: true);
+    }
+    // An already-playing native surface fills the screen during catalogue
+    // bootstrap; do not paint the ordinary loading page over it.
+    if(_enteringWithLivePlayer&&(_fullscreenHandoff!=null||_guideOpen)){
+      return const Scaffold(backgroundColor:Colors.transparent,body:SizedBox.expand());
     }
     return Scaffold(body: SafeArea(child: Center(child: Column(mainAxisSize: MainAxisSize.min, children: [
       if (_channels.isEmpty && !_restoring && !_openWhenLoaded && !_loading && _error != null) Text('TV en directo · IPTV', style: Theme.of(context).textTheme.headlineSmall),
