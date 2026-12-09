@@ -1972,7 +1972,8 @@ class VisionDiscoverRecordingPoster extends StatelessWidget{
 }
 
 class VisionDiscoverChannel {
-  const VisionDiscoverChannel(this._channel, this.name, this.logo, this.programme, this.description, this.schedule, this.poster, this.subtitle, {this.start, this.stop});
+  const VisionDiscoverChannel(this._channel, this.name, this.logo, this.programme, this.description, this.schedule, this.poster, this.subtitle, {this.start, this.stop, this.sources = const []});
+  final List<_Channel> sources;
   final DateTime? start, stop;
   double get progress { final a=start,z=stop; if(a==null||z==null||!z.isAfter(a))return 0; return (DateTime.now().difference(a).inMilliseconds/z.difference(a).inMilliseconds).clamp(0.0,1.0).toDouble(); }
   final _Channel _channel;
@@ -2087,7 +2088,16 @@ Future<List<VisionDiscoverChannel>> loadVisionDiscoverChannels() async {
   final found = <String, _Channel>{};
   final custom = _readIptvMap(prefs.getString('vision_iptv_custom_multi_v1'));
   final principals=_iptvAssociationPrincipals(custom);
-  final lookupIds=<String>{...ids,for(final id in ids)if(principals[id]!=null)principals[id]!}.toList();
+  final groups=<List<String>>[];
+  final rawGroups=custom['sourceAssociations'];
+  if(rawGroups is List){
+    final used=<String>{};
+    for(final group in rawGroups.whereType<List>()){
+      final members=group.whereType<String>().where(used.add).toList();
+      if(members.length>1)groups.add(members);
+    }
+  }
+  final lookupIds=<String>{...ids,for(final id in ids)if(principals[id]!=null)principals[id]!,for(final group in groups)if(group.any(ids.contains))...group}.toList();
   final active = _iptvLists(prefs).where((l) => l['active'] == 'true').toList();
   for (final list in active) {
     final id = list['id']!;
@@ -2130,7 +2140,7 @@ Future<List<VisionDiscoverChannel>> loadVisionDiscoverChannels() async {
       }
     }
     name=_applyIptvNameRules(name,principal,custom);
-    result.add(VisionDiscoverChannel(c, name, logo, programme?.title ?? 'Sin información EPG', programme?.displayDescription ?? '', programme == null ? '' : '${clock(programme.start)} – ${clock(programme.stop)} · En emisión', programme?.poster ?? '', programme?.subtitle ?? '',start:programme?.start,stop:programme?.stop));
+    result.add(VisionDiscoverChannel(c, name, logo, programme?.title ?? 'Sin información EPG', programme?.displayDescription ?? '', programme == null ? '' : '${clock(programme.start)} – ${clock(programme.stop)} · En emisión', programme?.poster ?? '', programme?.subtitle ?? '',start:programme?.start,stop:programme?.stop,sources:[for(final member in groups.firstWhere((g)=>g.contains(id),orElse:()=>[id]))if(found.containsKey(member))found[member]!]));
   }
   return result;
 }
@@ -2255,21 +2265,127 @@ class _VisionDiscoverPreviewState extends State<VisionDiscoverPreview> {
   StreamSubscription<void>? _frames;
   StreamSubscription<dynamic>? _previewErrors;
   bool _ready = false, _failed = false, _cancelled = false, _recordingBlocked=false, _checkingConnections=false;
-  Timer? _delay,_connectionTimer;
+  Timer? _delay,_connectionTimer,_sourceDeadline,_retry;
+  StreamSubscription<bool>? _buffering;
+  _Channel? _actualSource;
+  List<_Channel> _sources=[];
+  final Set<String> _attempted={};
+  bool _failover=true,_preferLast=false,_blackDetect=true,_probeBusy=false,_validated=false,_retryPending=false,_opening=false;
+  int _seconds=10,_blackSeconds=10,_generation=0;
+  DateTime? _blackSince;
+  bool get _alive=>mounted&&!_cancelled;
+  bool get _canFailover=>_failover&&_sources.length>1;
+  bool get _canProbe=>_canFailover&&_blackDetect&&_player is PlayerAndroid&&(_actualSource?.drmType??'').isEmpty&&(_actualSource?.drmLicense??'').isEmpty;
+  Future<void> _configureSources() async {
+    final prefs=await SharedPreferences.getInstance();
+    if(!_alive)return;
+    final custom=_readIptvMap(prefs.getString('vision_iptv_custom_multi_v1'));
+    _failover=custom['failoverEnabled']!=false;
+    _preferLast=custom['preferLastSource']==true;
+    _blackDetect=custom['failoverBlackDetect']!=false;
+    final seconds=custom['failoverSeconds'],black=custom['failoverBlackSeconds'];
+    _seconds=seconds is int&&[3,5,10,15].contains(seconds)?seconds:10;
+    _blackSeconds=black is int&&[5,10,15,20,30].contains(black)?black:10;
+    _sources=widget.channel.sources.isEmpty?[widget.channel._channel]:List<_Channel>.of(widget.channel.sources);
+    final last=custom['lastWorkingSources'];
+    final anchor=_iptvAssociationPrincipals(custom)[widget.channel.id]??widget.channel.id;
+    final remembered=last is Map?(last[anchor]??last[widget.channel.id]):null;
+    _actualSource??=(_failover&&_preferLast?_sources.where((c)=>c.favoriteId==remembered).firstOrNull:null)??_sources.first;
+  }
+  Future<void> _rememberSource() async {
+    final source=_actualSource;
+    if(!_alive||source==null||_sources.length<2||_validated)return;
+    _validated=true;_attempted.clear();
+    final prefs=await SharedPreferences.getInstance();
+    if(!_alive||!identical(source,_actualSource))return;
+    final custom=_readIptvMap(prefs.getString('vision_iptv_custom_multi_v1'));
+    final raw=custom['lastWorkingSources'];
+    final last=raw is Map?Map<String,dynamic>.from(raw):<String,dynamic>{};
+    if(_sources.every((c)=>last[c.favoriteId]==source.favoriteId))return;
+    for(final c in _sources){last[c.favoriteId]=source.favoriteId;}
+    custom['lastWorkingSources']=last;
+    await prefs.setString('vision_iptv_custom_multi_v1',jsonEncode(custom));
+  }
+  void _armDeadline(){
+    _sourceDeadline?.cancel();
+    if(!_alive||!_canFailover)return;
+    final gen=_generation;
+    _sourceDeadline=Timer(Duration(seconds:_seconds),(){if(_alive&&gen==_generation)_sourceFailed();});
+  }
+  void _sourceFailed({bool delayed=false}){
+    if(!_alive||_retryPending)return;
+    _sourceDeadline?.cancel();
+    setState(()=>_failed=true);
+    if(!_canFailover)return;
+    _retryPending=true;
+    final gen=_generation;
+    _retry=Timer(Duration(milliseconds:delayed?_seconds*1000:150),(){
+      if(!_alive||gen!=_generation)return;
+      _queue=_queue.then((_)async{
+        if(!_alive||gen!=_generation)return;
+        _retryPending=false;
+        final current=_actualSource;
+        if(current!=null)_attempted.add(current.favoriteId);
+        final index=_sources.indexWhere((c)=>c.favoriteId==current?.favoriteId);
+        final ordered=index<0?_sources:[..._sources.skip(index+1),..._sources.take(index+1)];
+        await _visionRecorder.refreshConnections();
+        if(!_alive||gen!=_generation)return;
+        final next=ordered.where((c)=>!_attempted.contains(c.favoriteId)&&_visionRecorder.connectionBlockers(c,reserveSoon:true).isEmpty).firstOrNull;
+        if(next==null)return;
+        await _releasePreview();
+        if(!_alive)return;
+        _actualSource=next;
+        await _start();
+      }).catchError((Object _){});
+    });
+  }
+  void _listen(Player p){
+    _previewErrors=p.streams.error.listen((_){if(_alive&&identical(p,_player))_sourceFailed();});
+    _buffering=p.streams.buffering.listen((busy){
+      if(!_alive||!identical(p,_player)||!_ready||_retryPending)return;
+      if(busy){_armDeadline();}else{_sourceDeadline?.cancel();}
+    });
+    _frames=p.streams.playbackRestart.listen((_){
+      if(!_alive||!identical(p,_player))return;
+      _sourceDeadline?.cancel();_retry?.cancel();_retryPending=false;
+      _firstFrame.value=true;setState((){_ready=true;_failed=false;});_resize();
+      if(!_canProbe)unawaited(_rememberSource());
+    });
+  }
+  Future<void> _probeSignal() async {
+    if(!_alive||!widget.visible||!_ready||_failed||_opening||_retryPending||_probeBusy||!_canProbe)return;
+    final p=_player,gen=_generation;
+    _probeBusy=true;
+    try{
+      final sample=await const MethodChannel('com.plezy/exo_player').invokeMapMethod<String,dynamic>('sampleVisionSignal').timeout(const Duration(seconds:2));
+      if(!_alive||gen!=_generation||!identical(p,_player)||_failed||!widget.visible)return;
+      if(sample==null||sample['black'] is! bool){_blackSince=null;return;}
+      if(sample['black']==false||sample['silent']==false){_blackSince=null;unawaited(_rememberSource());return;}
+      if(sample['silent']!=true){_blackSince=null;return;}
+      _blackSince??=DateTime.now();
+      if(DateTime.now().difference(_blackSince!).inSeconds>=_blackSeconds){
+        _blackSince=null;_sourceFailed(delayed:true);
+      }
+    }catch(_){_blackSince=null;}finally{_probeBusy=false;}
+  }
+  void _cancelFailover(){
+    ++_generation;_sourceDeadline?.cancel();_retry?.cancel();_retryPending=false;_blackSince=null;
+  }
   Future<bool> _transferFullscreen()async{
     final p=_player;
     if(p==null||!_ready||_failed||_recordingBlocked||_cancelled)return false;
-    _cancelled=true;_delay?.cancel();_connectionTimer?.cancel();
-    await _frames?.cancel();await _previewErrors?.cancel();_frames=null;_previewErrors=null;
+    _cancelled=true;_delay?.cancel();_connectionTimer?.cancel();_cancelFailover();
+    await _frames?.cancel();await _previewErrors?.cancel();await _buffering?.cancel();_frames=null;_previewErrors=null;_buffering=null;
     if(!mounted||!identical(_player,p)){return false;}
-    final handoff=_adopted??_VisionDiscoverHandoff(widget.channel.id,widget.channel._channel,p,false);
+    final handoff=_adopted??_VisionDiscoverHandoff(widget.channel.id,_actualSource??widget.channel._channel,p,false);
     _player=null;_adopted=null;
     await _discardFullscreenHandoff();_fullscreenHandoff=handoff;
     debugPrint('[VisionIPTV] Preview transferred to fullscreen');
     return true;
   }
   Future<void> _releasePreview() async {
-    await _frames?.cancel();await _previewErrors?.cancel();_frames=null;_previewErrors=null;
+    _cancelFailover();
+    await _frames?.cancel();await _previewErrors?.cancel();await _buffering?.cancel();_frames=null;_previewErrors=null;_buffering=null;
     final player=_player;_player=null;
     final adopted=_adopted;_adopted=null;
     if(mounted&&!_cancelled){_firstFrame.value=false;setState(()=>_ready=false);}
@@ -2281,7 +2397,7 @@ class _VisionDiscoverPreviewState extends State<VisionDiscoverPreview> {
     try{
       await _visionRecorder.refreshConnections();
       if(_cancelled||!mounted)return;
-      final blocked=_visionRecorder.connectionBlockers(_adopted?.source??widget.channel._channel,reserveSoon:true).isNotEmpty;
+      final blocked=_visionRecorder.connectionBlockers(_actualSource??widget.channel._channel,reserveSoon:true).isNotEmpty;
       if(blocked==_recordingBlocked)return;
       setState(()=>_recordingBlocked=blocked);
       _queue=_queue.then((_)async{if(_cancelled||!mounted)return;if(_recordingBlocked){await _releasePreview();}else if(_player==null){await _start();}}).catchError((Object _){});
@@ -2291,12 +2407,13 @@ class _VisionDiscoverPreviewState extends State<VisionDiscoverPreview> {
   void initState() {
     super.initState();
     _active=this;
-    _connectionTimer=Timer.periodic(const Duration(seconds:1),(_)=>unawaited(_checkConnections()));
+    _connectionTimer=Timer.periodic(const Duration(seconds:1),(_){unawaited(_checkConnections());unawaited(_probeSignal());});
     _adopted=_takeDiscoverHandoff(widget.channel.id);
     if(_adopted!=null){
       final p=_adopted!.player;_player=p;_ready=true;_firstFrame.value=true;
-      _previewErrors=p.streams.error.listen((_) {if(mounted&&!_cancelled)setState(()=>_failed=true);});
-      _frames=p.streams.playbackRestart.listen((_){if(mounted&&!_cancelled){_firstFrame.value=true;setState((){_ready=true;_failed=false;});_resize();}});
+      _actualSource=_adopted!.source;
+      _listen(p);
+      unawaited(_configureSources().then((_) {if(_alive&&identical(p,_player)&&!_canProbe)unawaited(_rememberSource());}));
       _resize();unawaited(_checkConnections());
       debugPrint('[VisionIPTV] Discover adopted existing live player');
       return;
@@ -2313,7 +2430,10 @@ class _VisionDiscoverPreviewState extends State<VisionDiscoverPreview> {
       final prefs = await SharedPreferences.getInstance();
       if (_cancelled || !mounted) return;
       final useExo = prefs.getBool('vision_iptv_exo') ?? true;
-      final c = widget.channel._channel;
+      await _configureSources();
+      if(!_alive)return;
+      final c = _actualSource??widget.channel._channel;
+      _validated=false;_blackSince=null;_opening=true;
       await _visionRecorder.refreshConnections();
       if(_cancelled||!mounted)return;
       if(_visionRecorder.connectionBlockers(c,reserveSoon:true).isNotEmpty){setState(()=>_recordingBlocked=true);return;}
@@ -2321,10 +2441,7 @@ class _VisionDiscoverPreviewState extends State<VisionDiscoverPreview> {
       if(_player!=null)return;
       final player = Player(useExoPlayer: useExo, hardwareDecoding: true);
       _player = player;
-      _previewErrors = player.streams.error.listen((_) { if (mounted && !_cancelled) setState(() => _failed = true); });
-      _frames = player.streams.playbackRestart.listen((_) {
-        if (mounted && !_cancelled) { _firstFrame.value=true;setState(() { _ready = true; _failed = false; }); _resize(); }
-      });
+      _listen(player);
       setState(() {});
       try {
         if (useExo) await player.setProperty('tunneled-playback', 'no');
@@ -2332,11 +2449,12 @@ class _VisionDiscoverPreviewState extends State<VisionDiscoverPreview> {
       } catch (_) {}
       if (_cancelled || !mounted) return;
       if(_recordingBlocked||_visionRecorder.connectionBlockers(c,reserveSoon:true).isNotEmpty){setState(()=>_recordingBlocked=true);await _releasePreview();return;}
+      _armDeadline();
       await _openVisionIptvMedia(player, c, useExo, prefs.getBool('vision_iptv_force_hls') ?? false);
       if (!_cancelled && mounted) _resize();
     } catch (_) {
-      if (mounted && !_cancelled) setState(() => _failed = true);
-    }
+      if (_alive) _sourceFailed();
+    } finally {_opening=false;}
   }
   void _resize() {
     WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -2352,10 +2470,10 @@ class _VisionDiscoverPreviewState extends State<VisionDiscoverPreview> {
   void dispose() {
     _cancelled = true;
     if(identical(_active,this))_active=null;
-    _delay?.cancel();_connectionTimer?.cancel();
+    _delay?.cancel();_connectionTimer?.cancel();_cancelFailover();
     _queue = _queue.then((_) async {
       await _frames?.cancel();
-      await _previewErrors?.cancel();
+      await _previewErrors?.cancel();await _buffering?.cancel();
       final player = _player;
       _player = null;
       final adopted=_adopted;_adopted=null;
