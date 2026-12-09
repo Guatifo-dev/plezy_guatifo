@@ -311,8 +311,13 @@ class _RemoteHomeState extends State<RemoteHome>{
  @override void dispose(){recordingTimer?.cancel();connectionTimer?.cancel();epgNoticeTimer?.cancel();connectionNoticeTimer?.cancel();host.dispose();secret.dispose();search.dispose();programmeSearch.dispose();super.dispose();}
  String error(Object e)=>e.toString().replaceFirst('Exception: ','');
  Future<void> chooseMode()async{
-  final selected=await showDialog<int>(context:context,builder:(ctx)=>SimpleDialog(title:const Text('Ajustes de Remote'),children:[SimpleDialogOption(onPressed:()=>Navigator.pop(ctx,0),child:Text(offline?'Conectado al servidor':'Conectado al servidor · Actual')),SimpleDialogOption(onPressed:()=>Navigator.pop(ctx,1),child:Text(offline?'Autónomo · Actual':'Autónomo')),SimpleDialogOption(onPressed:epgSyncing?null:()=>Navigator.pop(ctx,2),child:const Text('Actualizar EPG')),SimpleDialogOption(onPressed:()=>Navigator.pop(ctx,3),child:const Text('Diagnóstico EPG')),SimpleDialogOption(onPressed:()=>Navigator.pop(ctx,4),child:const Text('Diagnóstico de conexión')),if(offline)const Padding(padding:EdgeInsets.symmetric(horizontal:24,vertical:8),child:Text('Reproducción directa: respeta los límites de conexiones del proveedor. No se pueden verificar las conexiones ocupadas en el Fire TV.'))]));
+  final selected=await Navigator.push<int>(context,MaterialPageRoute(builder:(ctx)=>RemoteSettingsPage(
+   offline:offline,server:host.text,channelCount:channels.length,epgSyncing:epgSyncing,
+  )));
   if(!mounted||selected==null)return;
+  if(selected==5){await connect(automatic:true);return;}
+  if(selected==6){setState((){showPairing=true;message='';});return;}
+  if(selected==7){final confirmed=await showDialog<bool>(context:context,builder:(ctx)=>AlertDialog(title:const Text('Desvincular servidor'),content:const Text('Se eliminarán la IP, la clave de emparejamiento y la copia local del catálogo de canales. ¿Continuar?'),actions:[TextButton(onPressed:()=>Navigator.pop(ctx,false),child:const Text('Cancelar')),FilledButton(onPressed:()=>Navigator.pop(ctx,true),child:const Text('Desvincular'))]));if(confirmed==true&&mounted)await unlink();return;}
   if(selected==4){await showDialog<void>(context:context,builder:(ctx)=>AlertDialog(title:const Text('Diagnóstico de conexión'),content:SingleChildScrollView(child:SelectableText(connectionDiagnostic.isEmpty?'Sin errores registrados.':connectionDiagnostic)),actions:[TextButton(onPressed:()=>Navigator.pop(ctx),child:const Text('Cerrar'))]));return;}
   if(selected==3){await showDialog<void>(context:context,builder:(ctx)=>AlertDialog(title:const Text('Diagnóstico EPG'),content:SingleChildScrollView(child:SelectableText(epgDiagnostic.isEmpty?'Todavía no hay diagnóstico. Actualiza la EPG.':epgDiagnostic)),actions:[TextButton(onPressed:()=>Navigator.pop(ctx),child:const Text('Cerrar'))]));return;}
   if(selected==2){final client=api;if(client!=null)await syncEpg(client,force:true);return;}
@@ -438,7 +443,7 @@ class _RemoteHomeState extends State<RemoteHome>{
   final groups=<String,String>{for(final c in channels)if(source==null||sourceKey(c)==source)groupKey(c):source==null?"${c['source']} · ${c['group']}":c['group'].toString()};
   final visible=channels.where((c)=>(favorites?c['favorite']==true:(source==null||sourceKey(c)==source)&&(group==null||group==groupKey(c)))&&norm('${c['name']} ${c['source']}').contains(norm(search.text))).toList();
   if(favorites)visible.sort((a,b)=>(a['favoriteRank'] as num? ?? 999999).compareTo(b['favoriteRank'] as num? ?? 999999));
-  return PopScope(canPop:false,onPopInvokedWithResult:(didPop,_)async{if(!didPop){await const MethodChannel('plezyvision.remote/task').invokeMethod<void>('background');}},child:Scaffold(appBar:AppBar(title:const Text('PlezyVision Remote'),actions:[if(connected)IconButton(icon:const Icon(Icons.settings),tooltip:'Modo de funcionamiento',onPressed:busy||connecting?null:chooseMode),if(connected)IconButton(icon:const Icon(Icons.swap_horiz),tooltip:'Cambiar servidor',onPressed:busy?null:(){setState((){showPairing=true;message='';});}),if(connected)IconButton(icon:const Icon(Icons.link_off),tooltip:'Desconectar',onPressed:busy?null:unlink)]),body:SafeArea(child:!connected?ListView(padding:const EdgeInsets.all(24),children:[
+  return PopScope(canPop:false,onPopInvokedWithResult:(didPop,_)async{if(!didPop){await const MethodChannel('plezyvision.remote/task').invokeMethod<void>('background');}},child:Scaffold(appBar:AppBar(title:const Text('PlezyVision Remote'),actions:[if(connected)IconButton(icon:const Icon(Icons.settings),tooltip:'Ajustes',onPressed:busy||connecting?null:chooseMode)]),body:SafeArea(child:!connected?ListView(padding:const EdgeInsets.all(24),children:[
    const Icon(Icons.tv,size:72,color:Colors.deepOrangeAccent),const SizedBox(height:20),Text('Conectar con tu Fire TV',style:Theme.of(context).textTheme.headlineSmall),const SizedBox(height:12),const Text('En TV en vivo → Ajustes IPTV → PlezyVision Remote, activa el servidor. '),const SizedBox(height:20),
    TextField(controller:host,decoration:const InputDecoration(labelText:'IP del Fire TV',hintText:'192.168.1.20',border:OutlineInputBorder()),keyboardType:TextInputType.url),const SizedBox(height:12),
    TextField(controller:secret,obscureText:hide,autocorrect:false,enableSuggestions:false,decoration:InputDecoration(labelText:'Clave de emparejamiento',border:const OutlineInputBorder(),suffixIcon:IconButton(onPressed:()=>setState(()=>hide=!hide),icon:Icon(hide?Icons.visibility:Icons.visibility_off)))),const SizedBox(height:16),
@@ -625,6 +630,73 @@ class _RemotePlayerPageState extends State<RemotePlayerPage> with WidgetsBinding
  }
 }
 
+class RemoteSettingsPage extends StatelessWidget{
+ const RemoteSettingsPage({super.key,required this.offline,required this.server,required this.channelCount,required this.epgSyncing});
+ final bool offline,epgSyncing;
+ final String server;
+ final int channelCount;
+ @override Widget build(BuildContext context){
+  final theme=Theme.of(context),colors=theme.colorScheme;
+  final accent=Colors.orangeAccent;
+  Widget section(String title,List<Widget> tiles)=>Padding(
+   padding:const EdgeInsets.only(bottom:18),
+   child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
+    Padding(padding:const EdgeInsets.fromLTRB(5,0,5,8),child:Text(title,style:theme.textTheme.labelLarge?.copyWith(color:accent,fontWeight:FontWeight.w700,letterSpacing:.7))),
+    Card(margin:EdgeInsets.zero,color:colors.surfaceContainer,clipBehavior:Clip.antiAlias,shape:RoundedRectangleBorder(borderRadius:BorderRadius.circular(16)),child:Column(children:[
+     for(var i=0;i<tiles.length;i++)...[if(i>0)const Divider(height:1,indent:64,endIndent:16),tiles[i]],
+    ])),
+   ]),
+  );
+  Widget tile(int action,IconData icon,String title,String subtitle,{bool? selected,bool enabled=true,bool danger=false}){
+   final tint=danger?colors.error:selected==true?Colors.greenAccent:accent;
+   return ListTile(
+    enabled:enabled,
+    contentPadding:const EdgeInsets.symmetric(horizontal:14,vertical:5),
+    leading:Container(width:40,height:40,decoration:BoxDecoration(color:tint.withValues(alpha:.12),borderRadius:BorderRadius.circular(12)),child:Icon(icon,color:tint,size:23)),
+    title:Text(title,style:theme.textTheme.titleSmall?.copyWith(color:danger?colors.error:null,fontWeight:FontWeight.w600)),
+    subtitle:Text(subtitle,style:theme.textTheme.bodySmall?.copyWith(color:colors.onSurfaceVariant)),
+    trailing:selected==null?Icon(Icons.chevron_right,color:colors.onSurfaceVariant):Icon(selected?Icons.check_circle:Icons.radio_button_unchecked,color:selected?Colors.greenAccent:colors.onSurfaceVariant),
+    onTap:enabled?()=>Navigator.pop(context,action):null,
+   );
+  }
+  final statusColor=offline?accent:Colors.greenAccent;
+  return Scaffold(
+   appBar:AppBar(title:const Text('Ajustes'),centerTitle:false),
+   body:SafeArea(child:ListView(padding:const EdgeInsets.fromLTRB(16,8,16,24),children:[
+    Container(padding:const EdgeInsets.all(18),margin:const EdgeInsets.only(bottom:22),decoration:BoxDecoration(
+     gradient:LinearGradient(colors:[accent.withValues(alpha:.12),colors.surfaceContainerHigh],begin:Alignment.topLeft,end:Alignment.bottomRight),
+     borderRadius:BorderRadius.circular(20),border:Border.all(color:accent.withValues(alpha:.22)),
+    ),child:Row(children:[
+     Container(width:56,height:56,decoration:BoxDecoration(color:statusColor.withValues(alpha:.13),borderRadius:BorderRadius.circular(16)),child:Icon(offline?Icons.smartphone:Icons.tv,size:32,color:statusColor)),
+     const SizedBox(width:14),
+     Expanded(child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
+      Text('PlezyVision Remote',style:theme.textTheme.titleMedium?.copyWith(fontWeight:FontWeight.bold)),
+      const SizedBox(height:5),Row(children:[Icon(Icons.circle,size:8,color:statusColor),const SizedBox(width:6),Expanded(child:Text(offline?'Modo autónomo':'Conectado al Fire TV',style:TextStyle(color:statusColor,fontWeight:FontWeight.w500)))]),
+      const SizedBox(height:4),Text(offline?'$channelCount canales en copia local':'$server · $channelCount canales',style:theme.textTheme.bodySmall?.copyWith(color:colors.onSurfaceVariant)),
+     ])),
+    ])),
+    section('MODO DE FUNCIONAMIENTO',[
+     tile(0,Icons.wifi,'Conectado al servidor','Acceso al servidor y gestión de grabaciones',selected:!offline),
+     tile(1,Icons.smartphone,'Autónomo','Reproducción directa desde el móvil',selected:offline),
+    ]),
+    section('CANALES Y PROGRAMACIÓN',[
+     tile(5,Icons.sync,'Sincronizar canales','Actualizar catálogo y favoritos',enabled:!offline),
+     tile(2,Icons.calendar_month_outlined,'Actualizar EPG',epgSyncing?'Actualización en curso':'Actualizar programación televisiva',enabled:!epgSyncing),
+    ]),
+    section('SERVIDOR',[
+     tile(6,Icons.swap_horiz,'Cambiar servidor','Configurar otra conexión'),
+     tile(7,Icons.link_off,'Desvincular servidor','Eliminar emparejamiento y catálogo local',danger:true),
+    ]),
+    section('DIAGNÓSTICO',[
+     tile(3,Icons.fact_check_outlined,'Diagnóstico EPG','Estado y detalles de las fuentes'),
+     tile(4,Icons.monitor_heart_outlined,'Diagnóstico de conexión','Consultar incidencias de comunicación'),
+    ]),
+    Center(child:Text('PlezyVision Remote · Guatifo',style:theme.textTheme.bodySmall?.copyWith(color:colors.onSurfaceVariant))),
+   ])),
+  );
+ }
+}
+
 class GuidePage extends StatefulWidget{
  const GuidePage({super.key,required this.client,required this.channel});
  final RemoteApi client;final Map<String,dynamic> channel;
@@ -683,9 +755,9 @@ class _GuidePageState extends State<GuidePage>{
    }
   }
   final url=widget.channel['logo']?.toString()??'';
-  return Scaffold(appBar:AppBar(title:Row(children:[
-   SizedBox(width:48,height:40,child:url.startsWith('http://')||url.startsWith('https://')?Image.network(url,fit:BoxFit.contain,errorBuilder:(_,__,___)=>const Icon(Icons.tv)):const Icon(Icons.tv)),
-   const SizedBox(width:10),Expanded(child:Text(widget.channel['name']?.toString()??'EPG',maxLines:1,overflow:TextOverflow.ellipsis)),
+  return Scaffold(appBar:AppBar(toolbarHeight:88,title:Row(children:[
+   SizedBox(width:116,height:68,child:url.startsWith('http://')||url.startsWith('https://')?Image.network(url,fit:BoxFit.contain,errorBuilder:(_,__,___)=>const Icon(Icons.tv,size:44)):const Icon(Icons.tv,size:44)),
+   const SizedBox(width:12),Expanded(child:Text(widget.channel['name']?.toString()??'EPG',style:Theme.of(context).textTheme.titleSmall,maxLines:2,overflow:TextOverflow.ellipsis)),
   ])),body:Column(children:[
    if(busy)const LinearProgressIndicator(),
    if(message.isNotEmpty)Text(message),
