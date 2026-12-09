@@ -87,7 +87,8 @@ import '../widgets/companion_remote/remote_session_dialog.dart';
 import 'companion_remote/mobile_remote_screen.dart';
 
 class DiscoverScreen extends StatefulWidget {
-  const DiscoverScreen({super.key});
+  const DiscoverScreen({super.key,this.initiallyVisible=true});
+  final bool initiallyVisible;
 
   @override
   State<DiscoverScreen> createState() => _DiscoverScreenState();
@@ -317,7 +318,7 @@ class _DiscoverScreenState extends State<DiscoverScreen>
   MediaItem? _synopsisPanelItem;
   final ScrollController _synopsisScrollController = ScrollController();
   late final FocusNode _synopsisFocusNode = FocusNode(debugLabel: 'discover_synopsis_panel');
-  bool _isTabVisible = true;
+  late bool _isTabVisible = widget.initiallyVisible;
   // One presentation per app process, not per tab visit or Discover rebuild.
   static bool _continueCycleUsedThisLaunch = false;
   Timer? _continueCycleTimer;
@@ -531,8 +532,7 @@ class _DiscoverScreenState extends State<DiscoverScreen>
     ++_liveFocusGeneration;
     if(!rail.prepareItemFocus(hub,_liveItems[index])){_preparedLiveReturn=null;return false;}
     setState((){_liveSelected=_liveChannels[index];_recordingSelected=null;_livePlaying=true;_liveTransition=false;});
-    // Two frames allow the hidden preview to adopt the player and publish
-    // its small native video bounds before the covering route is popped.
+    // Prepare layout without moving the native video until Discover is visible.
     await WidgetsBinding.instance.endOfFrame;
     await WidgetsBinding.instance.endOfFrame;
     return mounted&&_preparedLiveReturn==id;
@@ -543,7 +543,7 @@ class _DiscoverScreenState extends State<DiscoverScreen>
     _restoringLiveReturn=true;
     try{
       if(_preparedLiveReturn==id){
-        _preparedLiveReturn=null;
+        setState(()=>_preparedLiveReturn=null);
         _pendingTvBrowseRailFocus=false;
         _tvBrowseRailKey.currentState?.requestFocus();
         consumeVisionDiscoverReturn(id);
@@ -631,6 +631,7 @@ class _DiscoverScreenState extends State<DiscoverScreen>
       return true;
     }
     _openingLive = true;
+    await transferVisionDiscoverToFullscreen(channel.id);
     _leaveLiveRow();
     await WidgetsBinding.instance.endOfFrame;
     await waitVisionDiscoverPreviewClosed();
@@ -668,7 +669,7 @@ class _DiscoverScreenState extends State<DiscoverScreen>
             })),
           ])),
         Positioned(top: videoTop, right: videoRight, width: videoWidth, height: videoHeight,
-          child: _livePlaying ? VisionDiscoverPreview(key: ValueKey(channel.id), channel: channel) : VisionDiscoverPoster(channel: channel)),
+          child: _livePlaying ? VisionDiscoverPreview(key: ValueKey(channel.id), channel: channel,visible:_isTabVisible&&_preparedLiveReturn==null&&!_openingLive) : VisionDiscoverPoster(channel: channel)),
       ]);
     }));
   }

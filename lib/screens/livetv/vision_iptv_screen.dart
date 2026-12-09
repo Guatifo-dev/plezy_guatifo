@@ -2000,6 +2000,14 @@ String? _discoverReturnId;
 Timer? _discoverReturnExpiry;
 String? get visionDiscoverReturnId=>_discoverReturnId;
 Future<bool> Function(String)? visionPrepareDiscoverReturn;
+VoidCallback? visionWarmDiscover;
+_VisionDiscoverHandoff? _fullscreenHandoff;
+Future<bool> transferVisionDiscoverToFullscreen(String id)async{
+  final preview=_VisionDiscoverPreviewState._active;
+  if(preview==null||preview.widget.channel.id!=id)return false;
+  return preview._transferFullscreen();
+}
+Future<void> _discardFullscreenHandoff()async{final p=_fullscreenHandoff;_fullscreenHandoff=null;await p?.close();}
 void consumeVisionDiscoverReturn(String id){
   if(_discoverReturnId==id)_discoverReturnId=null;
 }
@@ -2130,10 +2138,12 @@ Future<List<VisionDiscoverChannel>> loadVisionDiscoverChannels() async {
 Future<void> openVisionDiscoverChannel(BuildContext context, VisionDiscoverChannel channel) async {
   await PlexTrailerPreview.stop();
   if (!context.mounted) return;
-  await Navigator.of(context).push(MaterialPageRoute<void>(builder: (routeContext) => VisionIptvScreen(
-    discoverChannel: channel,
-    onExit: () { if (routeContext.mounted) Navigator.of(routeContext).pop(); },
-  )));
+  try{
+    await Navigator.of(context).push(PageRouteBuilder<void>(pageBuilder:(routeContext,_,__) => VisionIptvScreen(
+      discoverChannel: channel,
+      onExit: () { if (routeContext.mounted) Navigator.of(routeContext).pop(); },
+    ),transitionDuration:Duration.zero,reverseTransitionDuration:Duration.zero));
+  }finally{await _discardFullscreenHandoff();}
 }
 
 bool _visionSplitEligible(_Channel channel,bool useExo,bool forceHls)=>Platform.isAndroid&&useExo&&!forceHls&&_visionRecorder.supported(channel);
@@ -2221,14 +2231,16 @@ Future<void> _openVisionIptvMedia(Player player, _Channel channel, bool useExo, 
 }
 
 class VisionDiscoverPreview extends StatefulWidget {
-  const VisionDiscoverPreview({super.key, required this.channel});
+  const VisionDiscoverPreview({super.key, required this.channel,this.visible=true});
   final VisionDiscoverChannel channel;
+  final bool visible;
   @override
   State<VisionDiscoverPreview> createState() => _VisionDiscoverPreviewState();
 }
 class _VisionDiscoverPreviewState extends State<VisionDiscoverPreview> {
   static Future<void> _queue = Future<void>.value();
   static Future<void> get settled => _queue;
+  static _VisionDiscoverPreviewState? _active;
   final _video = GlobalKey();
   Player? _player;
   _VisionDiscoverHandoff? _adopted;
@@ -2237,6 +2249,18 @@ class _VisionDiscoverPreviewState extends State<VisionDiscoverPreview> {
   StreamSubscription<dynamic>? _previewErrors;
   bool _ready = false, _failed = false, _cancelled = false, _recordingBlocked=false, _checkingConnections=false;
   Timer? _delay,_connectionTimer;
+  Future<bool> _transferFullscreen()async{
+    final p=_player;
+    if(p==null||!_ready||_failed||_recordingBlocked||_cancelled)return false;
+    _cancelled=true;_delay?.cancel();_connectionTimer?.cancel();
+    await _frames?.cancel();await _previewErrors?.cancel();_frames=null;_previewErrors=null;
+    if(!mounted||!identical(_player,p)){return false;}
+    final handoff=_adopted??_VisionDiscoverHandoff(widget.channel.id,widget.channel._channel,p,false);
+    _player=null;_adopted=null;
+    await _discardFullscreenHandoff();_fullscreenHandoff=handoff;
+    debugPrint('[VisionIPTV] Preview transferred to fullscreen');
+    return true;
+  }
   Future<void> _releasePreview() async {
     await _frames?.cancel();await _previewErrors?.cancel();_frames=null;_previewErrors=null;
     final player=_player;_player=null;
@@ -2259,6 +2283,7 @@ class _VisionDiscoverPreviewState extends State<VisionDiscoverPreview> {
   @override
   void initState() {
     super.initState();
+    _active=this;
     _connectionTimer=Timer.periodic(const Duration(seconds:1),(_)=>unawaited(_checkConnections()));
     _adopted=_takeDiscoverHandoff(widget.channel.id);
     if(_adopted!=null){
@@ -2308,7 +2333,7 @@ class _VisionDiscoverPreviewState extends State<VisionDiscoverPreview> {
   }
   void _resize() {
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted || _cancelled || _player == null) return;
+      if (!mounted || _cancelled || _player == null || !widget.visible || ModalRoute.of(context)?.isCurrent!=true) return;
       final box = _video.currentContext?.findRenderObject();
       if (box is! RenderBox || !box.hasSize) return;
       final pos = box.localToGlobal(Offset.zero), dpr = MediaQuery.devicePixelRatioOf(context);
@@ -2319,6 +2344,7 @@ class _VisionDiscoverPreviewState extends State<VisionDiscoverPreview> {
   @override
   void dispose() {
     _cancelled = true;
+    if(identical(_active,this))_active=null;
     _delay?.cancel();_connectionTimer?.cancel();
     _queue = _queue.then((_) async {
       await _frames?.cancel();
@@ -2599,8 +2625,8 @@ class _VisionIptvScreenState extends State<VisionIptvScreen> implements Focusabl
       final first = ordered.indexWhere((c) => !_individuallyHidden(c) && (!_hidden(c) || _favorites.contains(c.favoriteId)));
       if (first < 0) { setState(() { _error = 'No hay canales visibles. Revisa los ajustes IPTV.'; }); return; }
       final index = fast ? 0 : ordered.indexWhere((c) => c.favoriteId == _lastChannel && (!_individuallyHidden(c) && (!_hidden(c) || _favorites.contains(c.favoriteId))));
-      await Navigator.of(context).push(MaterialPageRoute<void>(
-        builder: (_) => _configuredPlayer(prefs, custom, ordered, index, first, resume: resume)));
+      await Navigator.of(context).push(PageRouteBuilder<void>(
+        pageBuilder: (_,__,___) => _configuredPlayer(prefs, custom, ordered, index, first, resume: resume),transitionDuration:Duration.zero,reverseTransitionDuration:Duration.zero));
     } finally {
       _guideOpen = false;
       if (mounted) unawaited(_restore());
@@ -3565,6 +3591,10 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
   bool _autoRunning = false, _autoEntryPending = true;
   DateTime _lastInteraction = DateTime.now();
   DateTime? _autoFirstReady, _lastAutoCheck;
+  Timer? _discoverWarmTimer;
+  void _scheduleDiscoverWarm(){
+    _discoverWarmTimer??=Timer(const Duration(seconds:5),(){if(mounted&&!_exiting)visionWarmDiscover?.call();});
+  }
   List<_Channel>? _pendingAutoChannels;
   bool get _autoQuiet => mounted && _tsBuffer==null && !_tsBusy && !_editingChannelOrder && !_editingGroupOrder && !_exiting && !_preparingCatalog && !_switching && !_zooming && !_afrSwitching && !_dialogBusy && !_applyingLists && !_settingsOpen && !_menuOpen && !_fastScroll && !_listsDirty && _ready && !_failed && DateTime.now().difference(_lastInteraction)>=const Duration(seconds:8) && (_autoFirstReady == null || DateTime.now().difference(_autoFirstReady!)>=const Duration(seconds:10));
   Future<void> _runAutomaticRefresh() async {
@@ -3770,7 +3800,7 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
     if(!mounted||_exiting)return;
     if(_editingGroupOrder)_finishGroupOrder();
     if(_editingChannelOrder)_finishChannelOrder();
-    setState(() => _exiting = true);
+    _exiting=true;
     if(!widget.settingsOnly&&Platform.isAndroid){
       final prefs=await SharedPreferences.getInstance();
       if(mounted&&_tuned&&(prefs.getBool(_discoverIptvPref)??false)&&!_recordingPlayback&&!_listsDirty){
@@ -3804,7 +3834,7 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
       }
     }
     if (!widget.settingsOnly) await _close();
-    if (mounted) Navigator.of(context).pop();
+    if (mounted){setState((){});Navigator.of(context).pop();}
   }
   void _stepProgramme(int delta) {
     final entries = _guide[widget.epgId(widget.channels[_highlightIndex])] ?? const <_Programme>[];
@@ -7082,7 +7112,10 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
       await PlaybackCoordinator.instance.claimVideo();
       debugPrint('[VisionIPTV] claim: ${_startup.elapsedMilliseconds} ms');
       if (!mounted || _closing != null) return;
-      final player = Player(useExoPlayer: widget.useExoPlayer, hardwareDecoding: true);
+      final pending=_fullscreenHandoff;
+      final adopt=widget.fromDiscover&&pending!=null&&pending.id==_channel.favoriteId;
+      final player=adopt?pending.player:Player(useExoPlayer:widget.useExoPlayer,hardwareDecoding:true);
+      if(adopt){_fullscreenHandoff=null;_sourceOverride=pending.source;_attemptedSources.add(pending.source.favoriteId);}
       _player = player;
       _errors = player.streams.error.listen((_) {
         if (mounted&&identical(player,_player)) _sourceFailure();
@@ -7099,11 +7132,21 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
           if(_tsBuffer!=null){if(_tsFrozenFrame!=null&&!_tsPaused)setState(()=>_tsFrozenFrame=null);_scheduleResize();return;}
           if(firstFrame&&!_associationResume)_watchWorkingSource();
           if(firstFrame&&_associationResume){_associationResume=false;if(widget.afr)unawaited(_matchIptvRate(player,_afrGeneration));}
-          else if (firstFrame) { _autoFirstReady ??= DateTime.now(); _lastInteraction = DateTime.now(); _beginCatalog(); unawaited(widget.onTuned(_channel)); if (widget.afr) unawaited(_matchIptvRate(player, _afrGeneration)); }
+          else if (firstFrame) { _autoFirstReady ??= DateTime.now(); _scheduleDiscoverWarm(); _lastInteraction = DateTime.now(); _beginCatalog(); unawaited(widget.onTuned(_channel)); if (widget.afr) unawaited(_matchIptvRate(player, _afrGeneration)); }
           _scheduleResize();
           unawaited(_readStats());
         }
       });
+      if(adopt){
+        setState((){_ready=true;_failed=false;_preview=false;_showName=false;});
+        _autoFirstReady??=DateTime.now();_scheduleDiscoverWarm();_beginCatalog();
+        _watchWorkingSource();unawaited(widget.onTuned(_channel));
+        try{await player.setAudioPassthrough(widget.passthrough);}catch(_){}
+        if(widget.afr)unawaited(_matchIptvRate(player,_afrGeneration));
+        _scheduleResize();unawaited(_readStats());
+        debugPrint('[VisionIPTV] Fullscreen adopted existing live player');
+        return;
+      }
       setState(() {});
       try {
         if (widget.useExoPlayer) {
@@ -7752,7 +7795,7 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
 
   @override
   void dispose() {
-    _remoteCatalogTimer?.cancel();
+    _remoteCatalogTimer?.cancel();_discoverWarmTimer?.cancel();
     visionDiscoverIptvChanged.removeListener(_queueRemoteCatalog);
     _visionPalette.removeListener(_pipThemeChanged);
     _signalTimer?.cancel();
@@ -8545,7 +8588,7 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
           top: _verticalGuide ? verticalVideo.top : _zoomRect?.top ?? (_preview ? 16 : 0), right: _zoomRect != null || _smallVideo ? null : 0,
           left: _verticalGuide ? verticalVideo.left : _zoomRect?.left ?? (_preview ? 20 : 0), bottom: _zoomRect != null || _smallVideo ? null : 0,
           width: _verticalGuide ? verticalVideo.width : _zoomRect?.width ?? (_preview ? 288 : null), height: _verticalGuide ? verticalVideo.height : _zoomRect?.height ?? (_preview ? 162 : null),
-          child: SizedBox(key: _videoKey, child: Opacity(opacity: !_showGuidePreview && _smallVideo && !_zooming ? 0 : 1, child: Video(player: _player!)))),
+          child: SizedBox(key: _videoKey, child: Opacity(opacity: !_showGuidePreview && _smallVideo && !_zooming ? 0 : 1, child: Video(player: _player!,backgroundColor:_ready?Colors.transparent:Colors.black)))),
         if(_tsFrozenFrame!=null&&(!_smallVideo||_showGuidePreview))Positioned(
           top:_verticalGuide?verticalVideo.top:(_preview?16:0),left:_verticalGuide?verticalVideo.left:(_preview?20:0),
           width:_verticalGuide?verticalVideo.width:(_preview?288:null),height:_verticalGuide?verticalVideo.height:(_preview?162:null),

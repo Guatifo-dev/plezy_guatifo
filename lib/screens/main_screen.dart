@@ -581,6 +581,7 @@ class _MainScreenState extends State<MainScreen>
         : null;
     _mountedTabs.add(_currentTab);
     _screens = _buildScreens(_isOffline);
+    visionWarmDiscover=_warmDiscoverBehindIptv;
     // Launch the IPTV entry as soon as the first frame is ready. Do not wait
     // for account preferences or Plex services when setup handled the profile.
     if (startIptv && widget.initialPromptHandled) {
@@ -1079,6 +1080,7 @@ class _MainScreenState extends State<MainScreen>
 
   @override
   void dispose() {
+    if(visionWarmDiscover==_warmDiscoverBehindIptv)visionWarmDiscover=null;
     if (_watchTogether?.navigatorOpener == _navigateToWatchTogetherMedia) _watchTogether?.navigatorOpener = null;
     WidgetsBinding.instance.removeObserver(this);
     _profileRouteObserver?.unsubscribe(this);
@@ -1241,6 +1243,11 @@ class _MainScreenState extends State<MainScreen>
     );
   }
 
+  void _warmDiscoverBehindIptv(){
+    if(!mounted||_currentTab!=NavigationTabId.liveTv||_mountedTabs.contains(NavigationTabId.discover)||!_getVisibleTabs(_isOffline).any((t)=>t.id==NavigationTabId.discover))return;
+    setState((){_mountedTabs.add(NavigationTabId.discover);_screens=_buildScreens(_isOffline);});
+  }
+
   List<Widget> _buildScreens(bool offline) {
     return [for (final tab in _getVisibleTabs(offline)) _buildScreenSlot(tab.id)];
   }
@@ -1249,7 +1256,7 @@ class _MainScreenState extends State<MainScreen>
     if (!_mountedTabs.contains(tab)) return const SizedBox.shrink();
 
     return switch (tab) {
-      NavigationTabId.discover => DiscoverScreen(key: _screenKeys[tab]),
+      NavigationTabId.discover => DiscoverScreen(key: _screenKeys[tab],initiallyVisible:_currentTab==tab),
       NavigationTabId.explore => ExploreScreen(key: _screenKeys[tab]),
       NavigationTabId.libraries => LibrariesScreen(
         key: _screenKeys[tab],
