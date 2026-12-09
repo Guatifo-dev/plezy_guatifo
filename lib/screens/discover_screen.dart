@@ -511,6 +511,7 @@ class _DiscoverScreenState extends State<DiscoverScreen>
   bool _liveTransition = false;
   bool _liveAuto = true, _livePlaying = false, _liveProgramme = true;
   bool _openingLive = false;
+  VisionDiscoverChannel? _openingLiveChannel;
   int _liveLoadGeneration = 0;
   int _liveFocusGeneration = 0;
   Timer? _liveRefreshTimer;
@@ -609,14 +610,15 @@ class _DiscoverScreenState extends State<DiscoverScreen>
     });
   }
   void _focusLiveOrMedia(MediaItem item) {
-    if(_preparedLiveReturn!=null||_restoringLiveReturn)return;
+    if(_openingLive||_preparedLiveReturn!=null||_restoringLiveReturn)return;
     final ri=_recordingItems.indexWhere((i)=>i.id==item.id);
-    if(ri>=0){if(_openingLive||!_isTabVisible||_liveDisposed||_tvBrowseRailKey.currentState?.hasRailFocus!=true||ModalRoute.of(context)?.isCurrent!=true)return;final r=_recordings[ri];if(_recordingSelected?.id==r.id)return;++_liveFocusGeneration;setState((){_liveSelected=null;_recordingSelected=r;_livePlaying=_liveAuto;_liveTransition=false;});unawaited(PlexTrailerPreview.stop());return;}
+    if(ri>=0){if(_openingLive||!_isTabVisible||_liveDisposed||_tvBrowseRailKey.currentState?.hasRailFocus!=true||ModalRoute.of(context)?.isCurrent!=true)return;final r=_recordings[ri];if(_recordingSelected?.id==r.id)return;unawaited(SeriesAmbienceSession.stopForPlayback());++_liveFocusGeneration;setState((){_liveSelected=null;_recordingSelected=r;_livePlaying=_liveAuto;_liveTransition=false;});unawaited(PlexTrailerPreview.stop());return;}
     final index = _liveItems.indexWhere((i) => i.id == item.id);
     if (index < 0) { _leaveLiveRow(); _setSpotlightItem(item); return; }
     if (_openingLive || _restoringLiveReturn || !_isTabVisible || _liveDisposed || _tvBrowseRailKey.currentState?.hasRailFocus != true || ModalRoute.of(context)?.isCurrent != true) return;
     final channel = _liveChannels[index];
     if (_liveSelected?.id == channel.id) return;
+    unawaited(SeriesAmbienceSession.stopForPlayback());
     ++_liveFocusGeneration;
     setState(() { _liveSelected = channel; _recordingSelected=null; _livePlaying = _liveAuto; _liveTransition = false; });
     unawaited(PlexTrailerPreview.stop());
@@ -631,16 +633,26 @@ class _DiscoverScreenState extends State<DiscoverScreen>
       return true;
     }
     _openingLive = true;
-    await transferVisionDiscoverToFullscreen(channel.id);
-    _leaveLiveRow();
-    await WidgetsBinding.instance.endOfFrame;
-    await waitVisionDiscoverPreviewClosed();
-    if (mounted) await openVisionDiscoverChannel(context, channel);
-    _openingLive = false;
+    try {
+      await transferVisionDiscoverToFullscreen(channel.id);
+      if (!mounted) return true;
+      // Retire the preview widget as before, but retain the channel artwork
+      // rather than exposing the previously selected Plex title.
+      _openingLiveChannel = channel;
+      _leaveLiveRow();
+      if (mounted) setState(() {});
+      await WidgetsBinding.instance.endOfFrame;
+      await waitVisionDiscoverPreviewClosed();
+      if (mounted) await openVisionDiscoverChannel(context, channel);
+    } finally {
+      _openingLive = false;
+      _openingLiveChannel = null;
+      if (mounted) setState(() {});
+    }
     if (mounted && !_liveDisposed) { if(await _restoreLiveReturn())return true; await _loadLiveRow(); if (mounted) { _tvBrowseRailKey.currentState?.requestFocus(); WidgetsBinding.instance.addPostFrameCallback((_) { if (mounted && !_liveDisposed) _tvBrowseRailKey.currentState?.requestFocus(); }); } }
     return true;
   }
-  Widget _liveSpotlight(VisionDiscoverChannel channel) {
+  Widget _liveSpotlight(VisionDiscoverChannel channel, {bool showPreview = true}) {
     final artwork = channel.poster.isNotEmpty ? channel.poster : channel.logo;
     return AmbientSpotlightTint(item: MediaItem.plex(id: 'iptv-art:${channel.id}:$artwork', kind: MediaKind.episode, thumbPath: artwork, artPath: artwork), client: null, allowNetwork: true, localArtworkPathResolver: null, childBuilder: (context) => LayoutBuilder(builder: (context, constraints) {
       final width = constraints.maxWidth, height = constraints.maxHeight;
@@ -669,7 +681,7 @@ class _DiscoverScreenState extends State<DiscoverScreen>
             })),
           ])),
         Positioned(top: videoTop, right: videoRight, width: videoWidth, height: videoHeight,
-          child: _livePlaying ? VisionDiscoverPreview(key: ValueKey(channel.id), channel: channel,visible:_isTabVisible&&_preparedLiveReturn==null&&!_openingLive) : VisionDiscoverPoster(channel: channel)),
+          child: showPreview && _livePlaying ? VisionDiscoverPreview(key: ValueKey(channel.id), channel: channel,visible:_isTabVisible&&_preparedLiveReturn==null&&!_openingLive) : VisionDiscoverPoster(channel: channel)),
       ]);
     }));
   }
@@ -2208,7 +2220,9 @@ class _DiscoverScreenState extends State<DiscoverScreen>
       hideSpoilers: hideSpoilers,
       seriesAmbience: true,
       allowTrailerPreview: _isTabVisible && !_continueCycleActive && _liveSelected == null && _recordingSelected==null && !_liveTransition && !_openingLive,
-      customSpotlight: _recordingSelected!=null?_recordingSpotlight(_recordingSelected!):_liveSelected == null ? null : _liveSpotlight(_liveSelected!),
+      customSpotlight: _openingLiveChannel != null && _liveSelected == null
+          ? _liveSpotlight(_openingLiveChannel!, showPreview: false)
+          : _recordingSelected!=null?_recordingSpotlight(_recordingSelected!):_liveSelected == null ? null : _liveSpotlight(_liveSelected!),
       foreground: Stack(
         fit: StackFit.expand,
         clipBehavior: Clip.none,
