@@ -549,6 +549,21 @@ class TvBrowseRailState extends State<TvBrowseRail> with TickerProviderStateMixi
     requestFocus();
   }
 
+  bool prepareItemFocus(MediaHub sourceHub, MediaItem item) {
+    final index=widget.hubs.indexWhere((hub)=>_hubKey(hub)==_hubKey(sourceHub));
+    if(index<0)return false;
+    final hub=widget.hubs[index];
+    for(var slot=0;slot<_totalItemCount(hub);slot++){
+      if(_itemAtSlot(hub,slot)?.globalKey==item.globalKey){
+        _selectHubItem(hub,index,slot,animate:false);
+        _alignActiveHubToTop(animate:false);
+        _scrollToItem(animate:false);
+        return true;
+      }
+    }
+    return false;
+  }
+
   void restoreMovieFocus(MediaHub sourceHub, MediaItem movie) {
     final hubIndex = widget.hubs.indexWhere((hub) => _hubKey(hub) == _hubKey(sourceHub));
     if (hubIndex < 0) return;
@@ -1098,7 +1113,7 @@ class TvBrowseRailState extends State<TvBrowseRail> with TickerProviderStateMixi
     _notifyFocusedItem();
   }
 
-  void _selectHubItem(MediaHub hub, int hubIndex, int itemIndex) {
+  void _selectHubItem(MediaHub hub, int hubIndex, int itemIndex,{bool animate=true}) {
     final totalCount = _totalItemCount(hub);
     if (totalCount == 0) return;
     _hasUserInteracted = true;
@@ -1118,7 +1133,7 @@ class TvBrowseRailState extends State<TvBrowseRail> with TickerProviderStateMixi
     _rememberFocus(hub);
     _notifyFocusedItem();
     if (hubChanged) _notifyActiveHubChanged();
-    _scrollActiveHubToTop();
+    _scrollActiveHubToTop(animate:animate);
     _scrollToItemAfterLayout(animate: false);
   }
 

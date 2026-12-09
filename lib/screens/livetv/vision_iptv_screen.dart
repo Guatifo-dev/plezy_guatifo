@@ -1999,6 +1999,7 @@ _VisionDiscoverHandoff? _discoverHandoff;
 String? _discoverReturnId;
 Timer? _discoverReturnExpiry;
 String? get visionDiscoverReturnId=>_discoverReturnId;
+Future<bool> Function(String)? visionPrepareDiscoverReturn;
 void consumeVisionDiscoverReturn(String id){
   if(_discoverReturnId==id)_discoverReturnId=null;
 }
@@ -3794,6 +3795,11 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
             }
           }
           _publishDiscoverReturn(favorite,transfer);
+          if(transfer!=null){
+            // Prepare the hidden Discover rail and video surface while IPTV
+            // still covers it. The stream remains owned by the handoff.
+            try{await visionPrepareDiscoverReturn?.call(favorite).timeout(const Duration(seconds:2));}catch(_){}
+          }
         }
       }
     }

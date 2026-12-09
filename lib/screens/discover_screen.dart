@@ -515,11 +515,40 @@ class _DiscoverScreenState extends State<DiscoverScreen>
   Timer? _liveRefreshTimer;
   bool _liveDisposed = false;
   bool _restoringLiveReturn=false;
+  String? _preparedLiveReturn;
+  Future<bool> _prepareLiveReturn(String id)async{
+    if(!mounted||_liveDisposed)return false;
+    // Use the existing row first: do not wait for EPG/database refresh.
+    if(!_liveChannels.any((c)=>c.id==id))await _loadLiveRow();
+    if(!mounted||visionDiscoverReturnId!=id)return false;
+    final index=_liveChannels.indexWhere((c)=>c.id==id);
+    if(index<0)return false;
+    final hub=_tvBrowseHubs.where((h)=>h.id=='discover.iptv').firstOrNull;
+    final rail=_tvBrowseRailKey.currentState;
+    if(hub==null||rail==null)return false;
+    _preparedLiveReturn=id;
+    _pendingTvBrowseRailFocus=false;
+    ++_liveFocusGeneration;
+    if(!rail.prepareItemFocus(hub,_liveItems[index])){_preparedLiveReturn=null;return false;}
+    setState((){_liveSelected=_liveChannels[index];_recordingSelected=null;_livePlaying=true;_liveTransition=false;});
+    // Two frames allow the hidden preview to adopt the player and publish
+    // its small native video bounds before the covering route is popped.
+    await WidgetsBinding.instance.endOfFrame;
+    await WidgetsBinding.instance.endOfFrame;
+    return mounted&&_preparedLiveReturn==id;
+  }
   Future<bool> _restoreLiveReturn()async{
     final id=visionDiscoverReturnId;
     if(id==null||!mounted||!_isTabVisible||_liveDisposed||_openingLive||_restoringLiveReturn)return false;
     _restoringLiveReturn=true;
     try{
+      if(_preparedLiveReturn==id){
+        _preparedLiveReturn=null;
+        _pendingTvBrowseRailFocus=false;
+        _tvBrowseRailKey.currentState?.requestFocus();
+        consumeVisionDiscoverReturn(id);
+        return true;
+      }
       await SeriesAmbienceSession.stopForPlayback();
       await PlexTrailerPreview.stop();
       for(var attempt=0;attempt<30;attempt++){
@@ -535,7 +564,8 @@ class _DiscoverScreenState extends State<DiscoverScreen>
             ++_liveFocusGeneration;
             _pendingTvBrowseRailFocus=false;
             setState((){_liveSelected=_liveChannels[index];_recordingSelected=null;_livePlaying=true;_liveTransition=false;});
-            rail.restoreMovieFocus(hub,_liveItems[index]);
+            if(!rail.prepareItemFocus(hub,_liveItems[index]))continue;
+            rail.requestFocus();
             consumeVisionDiscoverReturn(id);
             return true;
           }
@@ -569,6 +599,7 @@ class _DiscoverScreenState extends State<DiscoverScreen>
   }
   void _liveRowChanged() { if (PlatformDetector.isTV()) {unawaited(_loadLiveRow());unawaited(_loadRecordingRow(network:true));} }
   void _leaveLiveRow() {
+    if(_preparedLiveReturn!=null&&visionDiscoverReturnId==_preparedLiveReturn)return;
     if (_liveDisposed || !mounted || (_liveSelected == null && _recordingSelected==null && !_liveTransition)) return;
     final generation = ++_liveFocusGeneration;
     setState(() { _liveSelected = null; _recordingSelected=null; _livePlaying = false; _liveTransition = true; });
@@ -578,6 +609,7 @@ class _DiscoverScreenState extends State<DiscoverScreen>
     });
   }
   void _focusLiveOrMedia(MediaItem item) {
+    if(_preparedLiveReturn!=null||_restoringLiveReturn)return;
     final ri=_recordingItems.indexWhere((i)=>i.id==item.id);
     if(ri>=0){if(_openingLive||!_isTabVisible||_liveDisposed||_tvBrowseRailKey.currentState?.hasRailFocus!=true||ModalRoute.of(context)?.isCurrent!=true)return;final r=_recordings[ri];if(_recordingSelected?.id==r.id)return;++_liveFocusGeneration;setState((){_liveSelected=null;_recordingSelected=r;_livePlaying=_liveAuto;_liveTransition=false;});unawaited(PlexTrailerPreview.stop());return;}
     final index = _liveItems.indexWhere((i) => i.id == item.id);
@@ -1162,6 +1194,7 @@ class _DiscoverScreenState extends State<DiscoverScreen>
 
   void _focusTvBrowseRailWhenReady({bool immediate = false, bool initial = false}) {
     if (!PlatformDetector.isTV()) return;
+    if(visionDiscoverReturnId!=null||_preparedLiveReturn!=null){_pendingTvBrowseRailFocus=false;return;}
     if (!_isTabVisible || !(ModalRoute.of(context)?.isCurrent ?? false)) {
       _pendingTvBrowseRailFocus = false;
       return;
@@ -1257,6 +1290,7 @@ class _DiscoverScreenState extends State<DiscoverScreen>
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     if (PlatformDetector.isTV()) {
+      visionPrepareDiscoverReturn=_prepareLiveReturn;
       visionDiscoverIptvChanged.addListener(_liveRowChanged);
       visionDiscoverRecordingsChanged.addListener(_recordingRowChanged);
       unawaited(_loadRecordingRow(network:true));
@@ -1393,6 +1427,7 @@ class _DiscoverScreenState extends State<DiscoverScreen>
   @override
   void dispose() {
     _liveDisposed = true;
+    if(visionPrepareDiscoverReturn==_prepareLiveReturn)visionPrepareDiscoverReturn=null;
     visionDiscoverIptvChanged.removeListener(_liveRowChanged);
     visionDiscoverRecordingsChanged.removeListener(_recordingRowChanged);
     _liveRefreshTimer?.cancel();
