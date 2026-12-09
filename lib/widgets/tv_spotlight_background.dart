@@ -160,7 +160,9 @@ class TvSpotlightBackground extends StatelessWidget {
           builder: (context, activeUrl, _) => ValueListenableBuilder<bool>(
             valueListenable: PlexTrailerPreview.trailerFinished,
             builder: (context, finished, _) {
-              if (activeUrl != null && !finished &&
+              final mode=SettingsService.instance.read(SettingsService.seriesAmbience);
+              final suppressed=seriesAmbience&&media?.isShow==true&&(mode==SeriesAmbience.music||mode==SeriesAmbience.off);
+              if (!suppressed&&activeUrl != null && !finished &&
                   PlexTrailerPreview.isActiveFor(media)) {
                 return const SizedBox.expand();
               }

@@ -26,6 +26,7 @@ class PlexTrailerPreview extends StatefulWidget {
   final bool preserveAspectRatio;
 
   /// Stops and releases the shared preview before normal playback takes over.
+  static void repeatAfterMusic()=>_TrailerPreviewSession.repeatAfterMusic();
   static Future<void> stop() async {
     await _TrailerPreviewSession.stop();
   }
@@ -202,18 +203,30 @@ abstract final class _TrailerPreviewSession {
     _timer?.cancel();
     final generation = ++_generation;
     debugPrint('[TrailerPreview] Restarting pending delay after route change');
-    _timer = Timer(_settleDelay, () => _load(item, client, generation));
+    _timer = Timer(SeriesAmbienceSession.waitsForMusic(item)?const Duration(milliseconds:500):_settleDelay, () => _load(item, client, generation));
   }
 
   static bool isActiveFor(MediaItem item) => _itemKey == item.globalKey;
 
   static String? _itemKey;
+  static MediaItem? _lastItem;
+  static MediaServerClient? _lastClient;
+  static void repeatAfterMusic(){
+    final item=_lastItem;final client=_lastClient;
+    if(item==null||client==null)return;
+    _pendingNativeStop=_stopNative();
+    url.value=null;finished.value=false;
+    final generation=++_generation;
+    _timer=Timer(const Duration(milliseconds:100),()=>_load(item,client,generation));
+  }
   static int _generation = 0;
   static Future<void> _pendingNativeStop = Future<void>.value();
 
   static void ensure(MediaItem item, MediaServerClient client) {
     final key = item.globalKey;
+    if(item.isShow){final mode=SettingsService.instance.read(SettingsService.seriesAmbience);if(mode==SeriesAmbience.music||mode==SeriesAmbience.off)return;}
     if (_itemKey == key) return;
+    _lastItem=item;_lastClient=client;
 
     _timer?.cancel();
     _timer = null;
@@ -237,7 +250,7 @@ abstract final class _TrailerPreviewSession {
     }
 
     debugPrint('[TrailerPreview] Scheduled shared session item=' + item.id + ' title=' + (item.title ?? ''));
-    _timer = Timer(_settleDelay, () => _load(item, client, generation));
+    _timer = Timer(SeriesAmbienceSession.waitsForMusic(item)?const Duration(milliseconds:500):_settleDelay, () => _load(item, client, generation));
   }
 
   static Future<void> _load(MediaItem item, MediaServerClient client, int generation) async {
@@ -248,6 +261,7 @@ abstract final class _TrailerPreviewSession {
       debugPrint('[TrailerPreview] Plex returned ' + extras.length.toString() + ' extras');
       final trailer = primaryTrailer(item, extras);
       if (trailer == null) {
+        SeriesAmbienceSession.noTrailer(item);
         debugPrint('[TrailerPreview] No trailer identified for item=' + item.id + '; keeping artwork');
         return;
       }
@@ -255,18 +269,20 @@ abstract final class _TrailerPreviewSession {
       final target = await client.resolveExternalPlayback(trailer);
       if (!_isCurrent(generation)) return;
       if (target == null || target.url.isEmpty) {
+        SeriesAmbienceSession.noTrailer(item);
         debugPrint('[TrailerPreview] Trailer playback URL could not be resolved');
         return;
       }
       await _pendingNativeStop;
       if (!_isCurrent(generation)) return;
-      await SeriesAmbienceSession.beforeTrailer();
+      await SeriesAmbienceSession.beforeTrailer(item);
       if (!_isCurrent(generation)) { SeriesAmbienceSession.trailerAborted(); return; }
       debugPrint('[TrailerPreview] Resolved shared trailer URL for item=' + item.id);
       surfaceReady.value = false;
       finished.value = false;
       url.value = target.url;
     } catch (error) {
+      if(_isCurrent(generation))SeriesAmbienceSession.noTrailer(item);
       debugPrint('[TrailerPreview] ERROR loading trailer: ' + error.toString());
     }
   }
@@ -279,7 +295,7 @@ abstract final class _TrailerPreviewSession {
     _timer?.cancel();
     _timer = null;
     _generation++;
-    _itemKey = null;
+    _itemKey = null;_lastItem=null;_lastClient=null;
     _lastPreparedRoute = null;
     _lastPendingRoute = null;
     surfaceReady.value = true;
