@@ -136,12 +136,12 @@ class LocalEpg {
   }
   return '$summary · $successes/${sources.length} actualizadas · $total programas\n${reports.join('\n')}';
  }
- Future<Map<String,String>> currentTitles()async{
+ Future<Map<String,({String title,int start,int stop})>> currentTitles()async{
   final meta=await snapshot();if(meta==null)return {};
   final d=await db(),now=DateTime.now().millisecondsSinceEpoch;
-  final rows=await d.query('programmes',columns:['source','channel','payload'],where:'scope=? AND generation=? AND start<=? AND stop>?',whereArgs:[scope,meta['generation'],now,now],orderBy:'start DESC');
-  final titles=<String,String>{};
-  for(final row in rows){final p=jsonDecode(row['payload'] as String) as Map;titles.putIfAbsent(jsonEncode([row['source'],row['channel']]),()=>p['coloredTitle']?.toString()??p['title']?.toString()??'');}
+  final rows=await d.query('programmes',columns:['source','channel','payload','start','stop'],where:'scope=? AND generation=? AND start<=? AND stop>?',whereArgs:[scope,meta['generation'],now,now],orderBy:'start DESC');
+  final titles=<String,({String title,int start,int stop})>{};
+  for(final row in rows){final p=jsonDecode(row['payload'] as String) as Map;final start=row['start'],stop=row['stop'];if(start is! int||stop is! int||stop<=start)continue;titles.putIfAbsent(jsonEncode([row['source'],row['channel']]),()=>(title:p['coloredTitle']?.toString()??p['title']?.toString()??'',start:start,stop:stop));}
   return titles;
  }
  Future<List<Map<String,dynamic>>> query(List<Map<String,dynamic>> channels,{String? channel,String? q})async{
@@ -197,9 +197,19 @@ class _RemoteHomeState extends State<RemoteHome>{
  DateTime? lastSync;
  String? catalogRevision;
  bool checkingConnection=false,epgSyncing=false;
- Map<String,String> currentTitles={};
+ Map<String,({String title,int start,int stop})> currentTitles={};
  Future<void> refreshCurrentTitles()async{final client=api;if(client==null)return;try{final titles=await LocalEpg(sha256.convert(utf8.encode('${client.host}:${client.secret}')).toString()).currentTitles();if(mounted&&identical(api,client))setState(()=>currentTitles=titles);}catch(_){}}
- Widget channelSubtitle(Map<String,dynamic> c){final title=currentTitles[jsonEncode([c['epgSource'],c['epgId']])];return title==null||title.isEmpty?Text('${c['source']} · ${c['group']}'):EpgColorText(channelProgrammeTitle(title),maxLines:1,overflow:TextOverflow.ellipsis);}
+ Widget channelSubtitle(Map<String,dynamic> c){
+  final programme=currentTitles[jsonEncode([c['epgSource'],c['epgId']])];
+  final now=DateTime.now().millisecondsSinceEpoch;
+  if(programme==null||programme.title.isEmpty||now<programme.start||now>=programme.stop)return Text('${c['source']} · ${c['group']}');
+  final progress=((now-programme.start)/(programme.stop-programme.start)).clamp(0.0,1.0).toDouble();
+  return Column(mainAxisSize:MainAxisSize.min,crossAxisAlignment:CrossAxisAlignment.start,children:[
+   EpgColorText(channelProgrammeTitle(programme.title),maxLines:1,overflow:TextOverflow.ellipsis),
+   const SizedBox(height:4),
+   LinearProgressIndicator(value:progress,minHeight:3,borderRadius:BorderRadius.circular(3),color:Colors.orangeAccent,backgroundColor:Theme.of(context).colorScheme.surfaceContainerHighest,semanticsLabel:'Progreso del programa',semanticsValue:'${(progress*100).round()} %'),
+  ]);
+ }
  String channelProgrammeTitle(String title){
   final plain=epgPlainText(title);
   final suffix=RegExp(r'\s*(?:[-–—·:]\s*)?\(?\s*(?:T\s*\d+\s*(?:E|Ep\.?)\s*\d+|S\s*\d+\s*E\s*\d+|Temporada\s*\d+(?:\s*[,·–-]?\s*(?:Episodio|Cap[ií]tulo)\s*\d+)?|(?:Episodio|Cap[ií]tulo)\s*\d+|\d+\s*x\s*\d+)\s*\)?\s*$',caseSensitive:false).firstMatch(plain);
