@@ -452,7 +452,7 @@ class _RemoteHomeState extends State<RemoteHome>{
     Padding(padding:const EdgeInsets.all(12),child:TextField(controller:search,onChanged:(_)=>setState((){}),decoration:const InputDecoration(prefixIcon:Icon(Icons.search),labelText:'Buscar canales',border:OutlineInputBorder()))),
     Padding(padding:const EdgeInsets.symmetric(horizontal:12),child:Row(children:[FilterChip(label:const Text('Favoritos'),selected:favorites,onSelected:(v)=>setState((){favorites=v;source=null;group=null;})),const SizedBox(width:8),Expanded(child:DropdownButton<String>(isExpanded:true,value:source,hint:const Text('Todas las listas'),items:[const DropdownMenuItem<String>(value:null,child:Text('Todas las listas')),for(final e in sources.entries)DropdownMenuItem(value:e.key,child:Text(e.value,overflow:TextOverflow.ellipsis))],onChanged:favorites?null:(v)=>setState((){source=v;group=null;})))])),
     if(!favorites)Padding(padding:const EdgeInsets.symmetric(horizontal:12),child:DropdownButton<String>(isExpanded:true,value:group,hint:const Text('Todos los grupos'),items:[const DropdownMenuItem<String>(value:null,child:Text('Todos los grupos')),for(final e in groups.entries)DropdownMenuItem(value:e.key,child:Text(e.value,overflow:TextOverflow.ellipsis))],onChanged:(v)=>setState(()=>group=v))),
-    Expanded(child:ListView.builder(itemCount:visible.length,itemBuilder:(_,i){final c=visible[i];return ListTile(leading:logo(c),title:Text(c['name']?.toString()??''),subtitle:channelSubtitle(c),trailing:Row(mainAxisSize:MainAxisSize.min,children:[IconButton(icon:const Icon(Icons.play_circle_outline),tooltip:'Reproducir',onPressed:offline&&(c['offlineSources'] as List? ?? []).isEmpty?null:()=>playChannel(visible,i)),const Icon(Icons.chevron_right)]),onTap:()=>guide(c));})),
+    Expanded(child:ListView.builder(itemCount:visible.length,itemBuilder:(_,i){final c=visible[i];return ListTile(leading:logo(c),title:Text(c['name']?.toString()??''),subtitle:channelSubtitle(c),trailing:IconButton(icon:const Icon(Icons.chevron_right,size:36),tooltip:'Abrir EPG',onPressed:()=>guide(c)),onTap:offline&&(c['offlineSources'] as List? ?? []).isEmpty?null:()=>playChannel(visible,i));})),
    ]else if(tab==2)...[
     Padding(padding:const EdgeInsets.all(12),child:TextField(controller:programmeSearch,onSubmitted:(_)=>findProgrammes(),decoration:InputDecoration(labelText:'Buscar programas EPG',border:const OutlineInputBorder(),suffixIcon:IconButton(onPressed:busy?null:findProgrammes,icon:const Icon(Icons.search))))),
     Expanded(child:ListView.builder(itemCount:programmes.length,itemBuilder:(_,i){final p=programmes[i];return Card(child:ExpansionTile(leading:logo(p),title:EpgColorText((p['coloredTitle']??p['title']??'').toString()),subtitle:Text('${p['name']} · ${time(p['start'])}'),children:[ProgrammeDetails(programme:p),if(!offline)RecordingControl(client:api!,programme:p,channel:p['channel'].toString())]));})),
@@ -645,7 +645,54 @@ class _GuidePageState extends State<GuidePage>{
   try{await widget.client.call('/v1/schedule',data:{'channel':widget.channel['id'],'start':p['start'],'stop':p['stop']});if(mounted)ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content:Text('Grabación confirmada por el Fire TV')));}
   catch(e){if(mounted)ScaffoldMessenger.of(context).showSnackBar(SnackBar(content:Text(e.toString().replaceFirst('Exception: ',''))));}finally{if(mounted)setState(()=>busy=false);}
  }
- @override Widget build(BuildContext context)=>Scaffold(appBar:AppBar(title:Text(widget.channel['name']?.toString()??'EPG')),body:Column(children:[if(busy)const LinearProgressIndicator(),if(message.isNotEmpty)Text(message),if(!busy&&items.isEmpty)const Padding(padding:EdgeInsets.all(24),child:Text('No hay programación disponible.')),Expanded(child:ListView.builder(itemCount:items.length,itemBuilder:(_,i){final p=items[i];return Card(child:ExpansionTile(title:EpgColorText((p['coloredTitle']??p['title']??'').toString()),subtitle:Text('${time(p['start'])} – ${time(p['stop'])}'),children:[ProgrammeDetails(programme:p),if(widget.client is! OfflineRemoteApi)RecordingControl(client:widget.client,programme:p,channel:widget.channel['id'].toString())]));}))]));
+ DateTime? programmeDate(dynamic ms)=>ms is num?DateTime.fromMillisecondsSinceEpoch(ms.toInt()):null;
+ DateTime dayOf(DateTime d)=>DateTime(d.year,d.month,d.day);
+ String hourOf(dynamic ms){final d=programmeDate(ms);return d==null?'–': '${d.hour.toString().padLeft(2,'0')}:${d.minute.toString().padLeft(2,'0')}';}
+ String dayLabel(DateTime? day,DateTime now){
+  if(day==null)return 'Sin fecha';
+  final today=dayOf(now),tomorrow=DateTime(now.year,now.month,now.day+1);
+  if(day==today)return 'Hoy';
+  if(day==tomorrow)return 'Mañana';
+  const weekdays=['Lunes','Martes','Miércoles','Jueves','Viernes','Sábado','Domingo'];
+  const months=['enero','febrero','marzo','abril','mayo','junio','julio','agosto','septiembre','octubre','noviembre','diciembre'];
+  return '${weekdays[day.weekday-1]}, ${day.day} de ${months[day.month-1]}${day.year==now.year?'':' de ${day.year}'}';
+ }
+ @override Widget build(BuildContext context){
+  final now=DateTime.now();
+  final sorted=List<Map<String,dynamic>>.of(items)..sort((a,b)=>(a['start'] as num? ?? 0).compareTo(b['start'] as num? ?? 0));
+  final groups=<DateTime?,List<Map<String,dynamic>>>{};
+  for(final p in sorted){
+   final start=programmeDate(p['start']),stop=programmeDate(p['stop']);
+   final day=start==null?null:dayOf(start.isBefore(now)&&stop!=null&&stop.isAfter(now)?now:start);
+   groups.putIfAbsent(day,()=>[]).add(p);
+  }
+  final rows=<Widget>[];
+  for(final entry in groups.entries){
+   rows.add(Padding(padding:const EdgeInsets.fromLTRB(16,14,16,6),child:Text(dayLabel(entry.key,now),style:Theme.of(context).textTheme.titleMedium?.copyWith(color:Colors.orangeAccent,fontWeight:FontWeight.bold))));
+   for(final p in entry.value){
+    rows.add(ExpansionTile(
+     key:PageStorageKey(jsonEncode([p['start'],p['stop'],p['title']])),
+     tilePadding:const EdgeInsets.symmetric(horizontal:16),
+     title:Row(crossAxisAlignment:CrossAxisAlignment.start,children:[
+      SizedBox(width:52,child:Text(hourOf(p['start']),style:Theme.of(context).textTheme.bodyMedium?.copyWith(color:Theme.of(context).colorScheme.onSurfaceVariant))),
+      const SizedBox(width:8),
+      Expanded(child:EpgColorText((p['coloredTitle']??p['title']??'').toString())),
+     ]),
+     children:[ProgrammeDetails(programme:p),if(widget.client is! OfflineRemoteApi)RecordingControl(client:widget.client,programme:p,channel:widget.channel['id'].toString())],
+    ));
+   }
+  }
+  final url=widget.channel['logo']?.toString()??'';
+  return Scaffold(appBar:AppBar(title:Row(children:[
+   SizedBox(width:48,height:40,child:url.startsWith('http://')||url.startsWith('https://')?Image.network(url,fit:BoxFit.contain,errorBuilder:(_,__,___)=>const Icon(Icons.tv)):const Icon(Icons.tv)),
+   const SizedBox(width:10),Expanded(child:Text(widget.channel['name']?.toString()??'EPG',maxLines:1,overflow:TextOverflow.ellipsis)),
+  ])),body:Column(children:[
+   if(busy)const LinearProgressIndicator(),
+   if(message.isNotEmpty)Text(message),
+   if(!busy&&items.isEmpty)const Padding(padding:EdgeInsets.all(24),child:Text('No hay programación disponible.')),
+   Expanded(child:ListView.builder(itemCount:rows.length,itemBuilder:(_,i)=>rows[i])),
+  ]));
+ }
 }
 
 class ScanPage extends StatefulWidget{const ScanPage({super.key});@override State<ScanPage> createState()=>_ScanPageState();}
