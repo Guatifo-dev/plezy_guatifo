@@ -24,6 +24,7 @@ import 'media_rating_badge.dart';
 import 'optimized_media_image.dart' show ClearLogoImage, blurArtwork;
 import 'rasterized_gradient.dart';
 import 'plex_trailer_preview.dart';
+import 'series_ambience.dart';
 
 class TvSpotlightBackground extends StatelessWidget {
   final MediaItem? item;
@@ -37,6 +38,7 @@ class TvSpotlightBackground extends StatelessWidget {
   final String? Function(String? artworkPath)? localArtworkPathResolver;
   final bool allowNetwork;
   final bool allowTrailerPreview;
+  final bool seriesAmbience;
   final bool detailTrailerArtworkLayout;
 
   /// Optional caller-owned fact appended to the existing metadata line.
@@ -56,6 +58,7 @@ class TvSpotlightBackground extends StatelessWidget {
     this.localArtworkPathResolver,
     this.allowNetwork = true,
     this.allowTrailerPreview = true,
+    this.seriesAmbience = false,
     this.detailTrailerArtworkLayout = false,
     this.metadataTrailing,
     this.metadataBelow,
@@ -119,13 +122,17 @@ class TvSpotlightBackground extends StatelessWidget {
 
 
   @override
-  Widget build(BuildContext context) => AmbientSpotlightTint(
+  Widget build(BuildContext context) {
+    final backdrop = AmbientSpotlightTint(
     item: item,
     client: client,
     allowNetwork: allowNetwork,
     localArtworkPathResolver: localArtworkPathResolver,
     childBuilder: _buildSpotlight,
-  );
+    );
+    if(!seriesAmbience || !Platform.isAndroid) return backdrop;
+    return SeriesAmbienceHost(item:item,client:client,enabled:allowNetwork&&allowTrailerPreview,child:backdrop);
+  }
 
   Widget _buildSpotlight(BuildContext context) {
     final media = item;
@@ -180,8 +187,12 @@ class TvSpotlightBackground extends StatelessWidget {
             RepaintBoundary(
               child: SettingValueBuilder<bool>(
                 pref: SettingsService.plexTrailerPreview,
-                builder: (context, trailerPreview, _) {
-                  final showTrailer = trailerPreview && allowTrailerPreview &&
+                builder: (context, trailerPreview, _) => SettingValueBuilder<SeriesAmbience>(
+                  pref: SettingsService.seriesAmbience,
+                  builder:(context,mode,_) {
+                  final controlled=seriesAmbience && client?.backend==MediaBackend.plex && (media?.isShow==true || media?.isSeason==true || media?.isEpisode==true);
+                  final enabled=controlled?(mode==SeriesAmbience.trailer||mode==SeriesAmbience.both):trailerPreview;
+                  final showTrailer = enabled && allowTrailerPreview && allowNetwork &&
                       media != null && client != null && Platform.isAndroid;
                   if (showTrailer) {
                     // Prepare the artwork layer before the new route paints.
@@ -233,7 +244,8 @@ class TvSpotlightBackground extends StatelessWidget {
                         ),
                     ],
                   );
-                },
+                  },
+                ),
               ),
             ),
             _buildHorizontalScrim(bgColor),

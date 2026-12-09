@@ -2135,7 +2135,8 @@ class _DiscoverScreenState extends State<DiscoverScreen>
       metadataBelowBuilder: _buildTvSpotlightFormatMetadata,
       resolveClient: _getMediaClientForItem,
       hideSpoilers: hideSpoilers,
-      allowTrailerPreview: !_continueCycleActive && _liveSelected == null && _recordingSelected==null && !_liveTransition && !_openingLive,
+      seriesAmbience: true,
+      allowTrailerPreview: _isTabVisible && !_continueCycleActive && _liveSelected == null && _recordingSelected==null && !_liveTransition && !_openingLive,
       customSpotlight: _recordingSelected!=null?_recordingSpotlight(_recordingSelected!):_liveSelected == null ? null : _liveSpotlight(_liveSelected!),
       foreground: Stack(
         fit: StackFit.expand,

@@ -13,6 +13,7 @@ import '../media/media_server_client.dart';
 import '../media/primary_trailer.dart';
 import '../services/settings_service.dart';
 import 'settings_builder.dart';
+import 'series_ambience.dart';
 
 /// A single logical trailer session shared by the Discover and detail routes.
 /// Multiple corner surfaces may attach to it, but extras lookup, the 3-second
@@ -259,6 +260,8 @@ abstract final class _TrailerPreviewSession {
       }
       await _pendingNativeStop;
       if (!_isCurrent(generation)) return;
+      await SeriesAmbienceSession.beforeTrailer();
+      if (!_isCurrent(generation)) { SeriesAmbienceSession.trailerAborted(); return; }
       debugPrint('[TrailerPreview] Resolved shared trailer URL for item=' + item.id);
       surfaceReady.value = false;
       finished.value = false;

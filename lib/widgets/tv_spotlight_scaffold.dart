@@ -72,6 +72,7 @@ class TvSpotlightScaffold extends StatelessWidget {
     required this.foreground,
     this.hideSpoilers,
     this.allowTrailerPreview = true,
+    this.seriesAmbience = false,
     this.metadataBelowBuilder,
     this.customSpotlight,
   });
@@ -84,6 +85,7 @@ class TvSpotlightScaffold extends StatelessWidget {
   final Widget? customSpotlight;
   final bool? hideSpoilers;
   final bool allowTrailerPreview;
+  final bool seriesAmbience;
   final Widget? Function(MediaItem?)? metadataBelowBuilder;
 
   @override
@@ -151,6 +153,7 @@ class TvSpotlightScaffold extends StatelessWidget {
                         contentLeft: spotlightLeft + foregroundLeft,
                         targetWidthPx: (size.width * MediaQuery.devicePixelRatioOf(context)).ceil(),
                         allowTrailerPreview: spotlightPreviewActive,
+                        seriesAmbience: seriesAmbience,
                         metadataBelow: metadataBelowBuilder != null
                             ? metadataBelowBuilder!.call(spotlight)
                             : SelectedMediaFormatBadges(item: spotlight),
@@ -180,6 +183,7 @@ class _CatalogSpotlightBackground extends StatefulWidget {
     required this.contentLeft,
     required this.targetWidthPx,
     required this.allowTrailerPreview,
+    required this.seriesAmbience,
     this.metadataBelow,
   });
 
@@ -191,6 +195,7 @@ class _CatalogSpotlightBackground extends StatefulWidget {
   final double contentLeft;
   final int targetWidthPx;
   final bool allowTrailerPreview;
+  final bool seriesAmbience;
   final Widget? metadataBelow;
 
   @override
@@ -286,6 +291,7 @@ class _CatalogSpotlightBackgroundState extends State<_CatalogSpotlightBackground
       contentLeft: widget.contentLeft,
       compact: true,
       allowTrailerPreview: widget.allowTrailerPreview,
+      seriesAmbience: widget.seriesAmbience,
       metadataTrailing: _buildNextEpisodeMetadata(context),
       metadataBelow: widget.metadataBelow,
     );

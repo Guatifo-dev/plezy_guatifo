@@ -18,6 +18,7 @@ import '../watch_together/providers/watch_together_provider.dart';
 import '../watch_together/models/watch_copy.dart';
 import '../screens/video_player_screen.dart';
 import '../widgets/plex_trailer_preview.dart';
+import '../widgets/series_ambience.dart';
 import '../services/external_player_service.dart';
 import '../services/local_playback_history.dart';
 import '../services/offline_watch_sync_service.dart';
@@ -493,6 +494,7 @@ Future<bool?> navigateToVideoPlayer(
 
     // Retire the shared spotlight trailer before handing audio to VOD.
     // This also covers episodes launched from a series detail route.
+    await SeriesAmbienceSession.stopForPlayback();
     await PlexTrailerPreview.stop();
     if (!launchCurrent() || !navigator.mounted || (sourceRoute != null && !sourceRoute.isActive)) return null;
 

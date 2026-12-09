@@ -414,7 +414,6 @@ class _MediaDetailScreenState extends State<MediaDetailScreen>
         MountedSetStateMixin,
         ServerBoundMediaMixin,
         RouteAware,
-        WidgetsBindingObserver,
         ListenableBindingsMixin {
   /// Public input alias — used as the live source of truth until the detail
   /// fetch returns. Holds backend-neutral [MediaItem] data.
@@ -459,70 +458,6 @@ class _MediaDetailScreenState extends State<MediaDetailScreen>
   bool _movieTransitioning = false;
   int _movieExitDirection = 0;
   final _hubFocusMemory = HubFocusMemory();
-  static const _seriesThemeChannel = MethodChannel('com.guatifo.plezy/series_theme');
-  static Object? _seriesThemeOwner;
-  final Object _themeOwner=Object();
-  int _themeGeneration=0;
-  bool _themeForeground=true;
-  bool _themeRouteVisible=false;
-  bool _themeAvailable=false;
-  String? _themeKey;
-  String? _themeUrl;
-  SeriesAmbience get _seriesMode => SettingsService.instance.read(SettingsService.seriesAmbience);
-  bool get _themePlatform => Platform.isAndroid && PlatformDetector.isTV() && !widget.isOffline;
-  bool get _seriesTrailerAllowed => !_themePlatform || !(_metadata.isShow || _metadata.isSeason || _metadata.isEpisode) || (_seriesMode==SeriesAmbience.trailer||_seriesMode==SeriesAmbience.both);
-  Future<void> _themeCall(String method,[Map<String,dynamic>? args])async{
-    try{await _seriesThemeChannel.invokeMethod<void>(method,args);}catch(_){}
-  }
-  Future<void> _refreshSeriesTheme()async{
-    if(!_themePlatform||!mounted||!_themeForeground||!_themeRouteVisible)return;
-    final mode=_seriesMode;
-    if(!_seriesTrailerAllowed)await PlexTrailerPreview.stop();
-    if(!mounted||!_themeRouteVisible||!_themeForeground)return;
-    if(mode!=SeriesAmbience.music&&mode!=SeriesAmbience.both)return;
-    final m=_metadata;
-    final id=m.isShow?m.id:m.isSeason?(m.grandparentId??m.parentId):m.isEpisode?m.grandparentId:null;
-    final client=_getMediaClientForMetadata(context);
-    if(id==null||client is! PlexClient)return;
-    final key='${m.serverId}:$id';
-    final generation=++_themeGeneration;
-    _seriesThemeOwner=_themeOwner;
-    if(_themeKey!=key){_themeKey=key;_themeUrl=null;_themeAvailable=false;}
-    if(!_themeAvailable){
-      final url=await client.fetchSeriesThemeUrl(id);
-      if(!mounted||generation!=_themeGeneration||_seriesThemeOwner!=_themeOwner||!_themeRouteVisible||!_themeForeground)return;
-      _themeUrl=url;_themeAvailable=true;
-    }
-    final url=_themeUrl;
-    if(url==null){await _themeCall('stop');return;}
-    final paused=PlexTrailerPreview.activeTrailerUrl.value!=null&&!PlexTrailerPreview.trailerFinished.value;
-    await _themeCall('open',{'key':key,'url':url,'volume':(SettingsService.instance.read(SettingsService.seriesThemeVolume).index+1)/10.0,'paused':paused});
-  }
-  void _onSeriesTrailerChanged(){
-    if(_seriesThemeOwner!=_themeOwner||!_themeRouteVisible||!_themeForeground)return;
-    final paused=PlexTrailerPreview.activeTrailerUrl.value!=null&&!PlexTrailerPreview.trailerFinished.value;
-    unawaited(_themeCall(paused?'pause':'resume'));
-  }
-  void _leaveSeriesTheme({bool release=false}){
-    _themeGeneration++;
-    if(_seriesThemeOwner!=_themeOwner)return;
-    if(release){_seriesThemeOwner=null;unawaited(_themeCall('stop'));}
-    else{unawaited(_themeCall('pause'));}
-  }
-  @override
-  void didChangeAppLifecycleState(AppLifecycleState state){
-    _themeForeground=state==AppLifecycleState.resumed;
-    if(_themeForeground){unawaited(_refreshSeriesTheme());}else{_leaveSeriesTheme(release:true);}
-  }
-  @override
-  void didPush(){
-    _themeRouteVisible=true;
-    WidgetsBinding.instance.addPostFrameCallback((_){if(mounted)unawaited(_refreshSeriesTheme());});
-  }
-  @override
-  void didPushNext(){_themeRouteVisible=false;_leaveSeriesTheme();}
-  @override
-  void didPop(){_themeRouteVisible=false;_leaveSeriesTheme(release:true);}
   PageRoute<dynamic>? _route;
   RouteObserver<PageRoute<dynamic>>? _routeObserver;
   late final ScrollController _scrollController;
@@ -1027,9 +962,6 @@ class _MediaDetailScreenState extends State<MediaDetailScreen>
   @override
   void initState() {
     super.initState();
-    WidgetsBinding.instance.addObserver(this);
-    PlexTrailerPreview.activeTrailerUrl.addListener(_onSeriesTrailerChanged);
-    PlexTrailerPreview.trailerFinished.addListener(_onSeriesTrailerChanged);
     _scrollController = ScrollController();
     _scrollController.addListener(_onScroll);
     _lastEpisodeFocusNode.addListener(_onLastEpisodeFocusChanged);
@@ -1157,8 +1089,6 @@ class _MediaDetailScreenState extends State<MediaDetailScreen>
 
   @override
   void didPopNext() {
-    _themeRouteVisible=true;
-    WidgetsBinding.instance.addPostFrameCallback((_){if(mounted)unawaited(_refreshSeriesTheme());});
     _invalidatePlaybackProbes(refreshItems: true);
     setStateIfMounted(() {});
     _suppressBackAfterPop = true;
@@ -1310,11 +1240,6 @@ class _MediaDetailScreenState extends State<MediaDetailScreen>
 
   @override
   void dispose() {
-    _themeRouteVisible=false;
-    _leaveSeriesTheme(release:true);
-    WidgetsBinding.instance.removeObserver(this);
-    PlexTrailerPreview.activeTrailerUrl.removeListener(_onSeriesTrailerChanged);
-    PlexTrailerPreview.trailerFinished.removeListener(_onSeriesTrailerChanged);
     _libraryContentSubscription?.cancel();
     unawaited(_communityRatingsSubscription?.cancel());
     for (final source in _watchlistListenedSources) {
@@ -4248,7 +4173,7 @@ class _MediaDetailScreenState extends State<MediaDetailScreen>
                 client: _getArtworkMediaClient(context),
                 showInfo: false,
                 detailTrailerArtworkLayout: metadata.isMovie,
-                allowTrailerPreview: _seriesTrailerAllowed,
+                seriesAmbience: true,
                 localArtworkPathResolver: widget.isOffline
                     ? (path) => _offlineArtworkCandidatePath(context, path)
                     : null,
