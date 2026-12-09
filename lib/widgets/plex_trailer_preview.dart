@@ -149,6 +149,7 @@ abstract final class _TrailerPreviewSession {
   static Object? _lastPreparedRoute;
   static Object? _lastPendingRoute;
   static Timer? _timer;
+  static Stopwatch? _selectionClock;
   static Timer? _orphanStopTimer;
   // Allow the detail route to finish popping and Discover to reattach its
   // Android view without retiring the shared playback position.
@@ -202,6 +203,7 @@ abstract final class _TrailerPreviewSession {
     if (!wasOnAnotherRoute || !hadPendingTrailer) return;
     _timer?.cancel();
     final generation = ++_generation;
+    _selectionClock=Stopwatch()..start();
     debugPrint('[TrailerPreview] Restarting pending delay after route change');
     _timer = Timer(SeriesAmbienceSession.waitsForMusic(item)?const Duration(milliseconds:500):_settleDelay, () => _load(item, client, generation));
   }
@@ -249,6 +251,7 @@ abstract final class _TrailerPreviewSession {
       return;
     }
 
+    _selectionClock=Stopwatch()..start();
     debugPrint('[TrailerPreview] Scheduled shared session item=' + item.id + ' title=' + (item.title ?? ''));
     _timer = Timer(SeriesAmbienceSession.waitsForMusic(item)?const Duration(milliseconds:500):_settleDelay, () => _load(item, client, generation));
   }
@@ -277,6 +280,13 @@ abstract final class _TrailerPreviewSession {
       if (!_isCurrent(generation)) return;
       await SeriesAmbienceSession.beforeTrailer(item);
       if (!_isCurrent(generation)) { SeriesAmbienceSession.trailerAborted(); return; }
+      // Combined mode without a playable theme falls back to the ordinary
+      // trailer delay, measured from selection rather than from metadata lookup.
+      if(SeriesAmbienceSession.needsTrailerFallbackDelay(item)){
+        final remaining=_settleDelay-(_selectionClock?.elapsed??Duration.zero);
+        if(remaining>Duration.zero)await Future<void>.delayed(remaining);
+        if(!_isCurrent(generation))return;
+      }
       debugPrint('[TrailerPreview] Resolved shared trailer URL for item=' + item.id);
       surfaceReady.value = false;
       finished.value = false;
@@ -295,7 +305,7 @@ abstract final class _TrailerPreviewSession {
     _timer?.cancel();
     _timer = null;
     _generation++;
-    _itemKey = null;_lastItem=null;_lastClient=null;
+    _itemKey = null;_lastItem=null;_lastClient=null;_selectionClock=null;
     _lastPreparedRoute = null;
     _lastPendingRoute = null;
     surfaceReady.value = true;

@@ -17,7 +17,7 @@ abstract final class SeriesAmbienceSession {
   static Timer? _delay,_release;
   static int _generation=0;
   static bool _opened=false,_trailerPending=false,_initialized=false;
-  static bool _combined=false,_musicDone=false,_noTrailer=false;
+  static bool _combined=false,_musicDone=false,_noTrailer=false,_musicMissing=false;
   static Completer<void>? _musicGate;
   static String? _musicUrl;
   static double _volume=0.3;
@@ -35,7 +35,7 @@ abstract final class SeriesAmbienceSession {
     _initialized=true;
     _channel.setMethodCallHandler((call)async{
       if(call.arguments!=_key)return;
-      if(call.method=='musicFinished'||call.method=='musicUnavailable'){_musicDone=true;_unlock();}
+      if(call.method=='musicFinished'||call.method=='musicUnavailable'){if(call.method=='musicUnavailable')_musicMissing=true;_musicDone=true;_unlock();}
     });
     PlexTrailerPreview.activeTrailerUrl.addListener(_sync);
     PlexTrailerPreview.trailerFinished.addListener(_sync);
@@ -52,6 +52,7 @@ abstract final class SeriesAmbienceSession {
     }
     if(_opened&&!_combined)unawaited(_call(_blocked?'pause':'resume'));
   }
+  static bool needsTrailerFallbackDelay(MediaItem item)=>_combined&&_musicMissing&&seriesKey(item)==_key;
   static Future<void> beforeTrailer(MediaItem item)async{
     if(_key==null||seriesKey(item)!=_key)return;
     if(_combined){
@@ -76,7 +77,7 @@ abstract final class SeriesAmbienceSession {
     final key=id==null||client is! PlexClient||!(mode==SeriesAmbience.music||mode==SeriesAmbience.both)?null:'${item?.serverId}:$id';
     final combined=mode==SeriesAmbience.both;
     if(key==_key&&combined==_combined)return;
-    _unlock();_combined=combined;_musicDone=false;_noTrailer=false;_musicUrl=null;_volume=volume;
+    _unlock();_combined=combined;_musicDone=false;_noTrailer=false;_musicMissing=false;_musicUrl=null;_volume=volume;
     if(key!=null&&combined)_musicGate=Completer<void>();
     final generation=++_generation;
     _delay?.cancel();_key=key;_opened=false;_trailerPending=false;
@@ -85,7 +86,7 @@ abstract final class SeriesAmbienceSession {
     _delay=Timer(const Duration(seconds:1),()async{
       final url=_cache.containsKey(key)?_cache[key]:await client.fetchSeriesThemeUrl(id);
       if(generation!=_generation||_owner==null)return;
-      if(url==null){_musicDone=true;_unlock();return;}
+      if(url==null){_musicMissing=true;_musicDone=true;_unlock();return;}
       _musicUrl=url;
       if(_cache.length>=64)_cache.remove(_cache.keys.first);
       _cache[key]=url;
