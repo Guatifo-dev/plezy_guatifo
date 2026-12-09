@@ -59,6 +59,7 @@ import '../widgets/fitting_title_text.dart';
 import '../widgets/tv_browse_rail.dart';
 import '../widgets/tv_spotlight_scaffold.dart';
 import '../widgets/plex_trailer_preview.dart';
+import '../widgets/series_ambience.dart';
 import 'livetv/vision_iptv_screen.dart';
 import '../widgets/ambient_spotlight_tint.dart';
 import '../mixins/refreshable.dart';
@@ -513,6 +514,38 @@ class _DiscoverScreenState extends State<DiscoverScreen>
   int _liveFocusGeneration = 0;
   Timer? _liveRefreshTimer;
   bool _liveDisposed = false;
+  bool _restoringLiveReturn=false;
+  Future<bool> _restoreLiveReturn()async{
+    final id=visionDiscoverReturnId;
+    if(id==null||!mounted||!_isTabVisible||_liveDisposed||_openingLive||_restoringLiveReturn)return false;
+    _restoringLiveReturn=true;
+    try{
+      await SeriesAmbienceSession.stopForPlayback();
+      await PlexTrailerPreview.stop();
+      for(var attempt=0;attempt<30;attempt++){
+        if(!mounted||!_isTabVisible||_liveDisposed||visionDiscoverReturnId!=id)return false;
+        await _loadLiveRow();
+        if(!mounted||!_isTabVisible||_liveDisposed||visionDiscoverReturnId!=id)return false;
+        final index=_liveChannels.indexWhere((c)=>c.id==id);
+        if(index>=0&&ModalRoute.of(context)?.isCurrent==true){
+          final hubs=_tvBrowseHubs;
+          final hub=hubs.where((h)=>h.id=='discover.iptv').firstOrNull;
+          final rail=_tvBrowseRailKey.currentState;
+          if(hub!=null&&rail!=null){
+            ++_liveFocusGeneration;
+            _pendingTvBrowseRailFocus=false;
+            setState((){_liveSelected=_liveChannels[index];_recordingSelected=null;_livePlaying=true;_liveTransition=false;});
+            rail.restoreMovieFocus(hub,_liveItems[index]);
+            consumeVisionDiscoverReturn(id);
+            return true;
+          }
+        }
+        await Future<void>.delayed(const Duration(milliseconds:100));
+      }
+      if(visionDiscoverReturnId==id)await discardVisionDiscoverHandoff();
+      return false;
+    }finally{_restoringLiveReturn=false;}
+  }
 
   Future<void> _loadLiveRow() async {
     final generation = ++_liveLoadGeneration;
@@ -549,7 +582,7 @@ class _DiscoverScreenState extends State<DiscoverScreen>
     if(ri>=0){if(_openingLive||!_isTabVisible||_liveDisposed||_tvBrowseRailKey.currentState?.hasRailFocus!=true||ModalRoute.of(context)?.isCurrent!=true)return;final r=_recordings[ri];if(_recordingSelected?.id==r.id)return;++_liveFocusGeneration;setState((){_liveSelected=null;_recordingSelected=r;_livePlaying=_liveAuto;_liveTransition=false;});unawaited(PlexTrailerPreview.stop());return;}
     final index = _liveItems.indexWhere((i) => i.id == item.id);
     if (index < 0) { _leaveLiveRow(); _setSpotlightItem(item); return; }
-    if (_openingLive || !_isTabVisible || _liveDisposed || _tvBrowseRailKey.currentState?.hasRailFocus != true || ModalRoute.of(context)?.isCurrent != true) return;
+    if (_openingLive || _restoringLiveReturn || !_isTabVisible || _liveDisposed || _tvBrowseRailKey.currentState?.hasRailFocus != true || ModalRoute.of(context)?.isCurrent != true) return;
     final channel = _liveChannels[index];
     if (_liveSelected?.id == channel.id) return;
     ++_liveFocusGeneration;
@@ -571,7 +604,7 @@ class _DiscoverScreenState extends State<DiscoverScreen>
     await waitVisionDiscoverPreviewClosed();
     if (mounted) await openVisionDiscoverChannel(context, channel);
     _openingLive = false;
-    if (mounted && !_liveDisposed) { await _loadLiveRow(); if (mounted) { _tvBrowseRailKey.currentState?.requestFocus(); WidgetsBinding.instance.addPostFrameCallback((_) { if (mounted && !_liveDisposed) _tvBrowseRailKey.currentState?.requestFocus(); }); } }
+    if (mounted && !_liveDisposed) { if(await _restoreLiveReturn())return true; await _loadLiveRow(); if (mounted) { _tvBrowseRailKey.currentState?.requestFocus(); WidgetsBinding.instance.addPostFrameCallback((_) { if (mounted && !_liveDisposed) _tvBrowseRailKey.currentState?.requestFocus(); }); } }
     return true;
   }
   Widget _liveSpotlight(VisionDiscoverChannel channel) {
@@ -1490,6 +1523,7 @@ class _DiscoverScreenState extends State<DiscoverScreen>
   @override
   void onTabShown() {
     _isTabVisible = true;
+    if(visionDiscoverReturnId!=null)unawaited(_restoreLiveReturn());
     _liveRowChanged();
     _discover.refreshIfStale();
     _refreshCatalogIfDue();
@@ -1501,6 +1535,7 @@ class _DiscoverScreenState extends State<DiscoverScreen>
   @override
   void focusActiveTabIfReady() {
     if (PlatformDetector.isTV()) {
+      if(visionDiscoverReturnId!=null){unawaited(_restoreLiveReturn());return;}
       _focusTvBrowseRailWhenReady();
       return;
     }
