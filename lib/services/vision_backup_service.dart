@@ -1,6 +1,5 @@
 import 'dart:convert';
 import 'dart:io';
-import 'dart:math';
 import 'dart:typed_data';
 
 import 'package:cryptography/cryptography.dart';
@@ -8,9 +7,9 @@ import 'package:flutter/services.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
-import '../database/app_database.dart';
 import 'base_shared_preferences_service.dart';
-import 'credential_vault.dart';
+import 'settings_service.dart';
+import 'sensitive_prefs.dart';
 import 'vision_smb.dart';
 
 /// Both settings entry points use the same format, storage and restore path.
@@ -26,10 +25,40 @@ class VisionBackupService {
   static bool _validValue(Object? v) => v is String || v is bool || v is int ||
       v is double || v is List && v.every((e) => e is String);
 
-  static bool _portableKey(String key) =>
+  // Back up known settings rather than the entire credential-bearing store.
+  // Never export/replace Plex identities, server registry, tokens, vault key
+  // or migration flags. The IPTV/Remote preferences are intentionally included.
+  static final Set<String> _generalKeys = {
+    for (final pref in SettingsService.portablePrefs) pref.key,
+    ...SettingsService.legacyBoolPrefs.keys,
+    SettingsService.crashReporting.key,
+    SettingsService.showHeroFormatBadges.key,
+    SettingsService.showAllMyMoviesDiscover.key,
+    SettingsService.showAllMySeriesDiscover.key,
+    SettingsService.discoverMoviesSort.key,
+    SettingsService.discoverSeriesSort.key,
+    SettingsService.mpvConfigText.key,
+    SettingsService.mpvPresets.key,
+    SettingsService.customShaderPresets.key,
+    SettingsService.selectedExternalPlayer.key,
+    SettingsService.customExternalPlayers.key,
+    SettingsService.rememberedBrightnessLevel.key,
+    SettingsService.refusedVideoCodecs.key,
+    SettingsService.audioOutputDevice.key,
+    SettingsService.watchPartyRelayUrl.key,
+    SettingsService.customDownloadPath.key,
+    SettingsService.customDownloadPathType.key,
+    'hidden_libraries','library_filters','library_order','selected_library_key',
+  };
+  static final _libraryKey = RegExp(r'^(?:user_.+_)?(?:hidden_libraries|library_filters|library_order|selected_library_key|library_(?:filters|sort|grouping|tab)_.+)$');
+
+  static bool isBackupPreference(String key) =>
+      !isSensitivePrefKey(key) &&
       key != 'vision_iptv_backup_path' &&
       key != 'vision_remote_restore_enabled' &&
-      !key.startsWith('tvos_db_recovery_');
+      (key.startsWith('vision_') || _generalKeys.contains(key) || _libraryKey.hasMatch(key));
+
+  static bool _portableKey(String key) => isBackupPreference(key);
 
   static Map<String, dynamic> _legacyValues(SharedPreferences prefs) => {
     for (final k in prefs.getKeys())
@@ -59,11 +88,7 @@ class VisionBackupService {
       Pbkdf2(macAlgorithm: Hmac.sha256(), iterations: _rounds, bits: 256)
           .deriveKey(secretKey: SecretKey(utf8.encode(password)), nonce: salt);
 
-  static Future<Uint8List> create(AppDatabase database, String password) async {
-    if (password.length < 8) throw const FormatException('Usa al menos 8 caracteres');
-    // Export identity first, since migrating older credential rows may create
-    // the vault key that must accompany the encrypted tokens.
-    final identity = await database.exportVisionIdentity();
+  static Future<Uint8List> create() async {
     final legacy = await SharedPreferences.getInstance();
     await legacy.reload();
     final cache = await BaseSharedPreferencesService.sharedCache();
@@ -71,22 +96,14 @@ class VisionBackupService {
     final smb = Platform.isAndroid ? _map(await _smb.invokeMethod<Map>('backupConfig')) : <String,dynamic>{};
     final native = Platform.isAndroid ? _map(await _channel.invokeMethod<Map>('nativeExport')) : <String,dynamic>{};
     final payload = {
-      'version': 2,
+      'format': _format, 'version': 3,
+      'createdAt': DateTime.now().toUtc().toIso8601String(),
       'legacy': _legacyValues(legacy),
       'preferences': _cacheValues(cache),
-      'identity': identity,
       'smb': smb,
       'native': native,
     };
-    final random = Random.secure();
-    final salt = List<int>.generate(16, (_) => random.nextInt(256));
-    final box = await AesGcm.with256bits().encrypt(utf8.encode(jsonEncode(payload)), secretKey: await _key(password,salt));
-    final bytes = Uint8List.fromList(utf8.encode(jsonEncode({
-      'format': _format, 'version': 2,
-      'createdAt': DateTime.now().toUtc().toIso8601String(),
-      'salt': base64Encode(salt), 'nonce': base64Encode(box.nonce),
-      'data': base64Encode(box.cipherText), 'mac': base64Encode(box.mac.bytes),
-    })));
+    final bytes = Uint8List.fromList(utf8.encode(jsonEncode(payload)));
     if (bytes.length > maxBytes) throw const FormatException('La copia supera 10 MB');
     return bytes;
   }
@@ -94,12 +111,13 @@ class VisionBackupService {
   static Map<String,dynamic> envelope(Uint8List bytes) {
     if (bytes.isEmpty || bytes.length > maxBytes) throw const FormatException('Tamaño de copia no válido');
     final root = _map(jsonDecode(utf8.decode(bytes)));
-    if (root['format'] == _format && root['version'] == 2) return root;
+    if (root['format'] == _format && (root['version'] == 2 || root['version'] == 3)) return root;
     if (root['version'] == 1 && root['settings'] is Map) return root;
     throw const FormatException('Formato de copia no compatible');
   }
 
   static bool isLegacy(Map<String,dynamic> root) => root['version'] == 1;
+  static bool needsPassword(Map<String,dynamic> root) => root['version'] == 2;
 
   static Future<Map<String,dynamic>> decode(Map<String,dynamic> root, String password) async {
     if (isLegacy(root)) {
@@ -109,6 +127,10 @@ class VisionBackupService {
       }
       return {'version':1, 'legacy':values};
     }
+    if (root['version'] == 3) {
+      _validate(root);
+      return root;
+    }
     try {
       final salt = base64Decode(root['salt'] as String);
       if (salt.length != 16) throw const FormatException('Sal inválida');
@@ -116,23 +138,26 @@ class VisionBackupService {
           nonce: base64Decode(root['nonce'] as String), mac: Mac(base64Decode(root['mac'] as String)));
       final bytes = await AesGcm.with256bits().decrypt(box, secretKey:await _key(password,salt));
       final payload = _map(jsonDecode(utf8.decode(bytes)));
-      _validate(payload);
-      return payload;
+      if (payload['version'] != 2) throw const FormatException('Versión no válida');
+      // Previously encrypted backups can still be imported, but never import
+      // their identity rows or credential vault into the current installation.
+      final safe = <String,dynamic>{
+        'version':3,
+        'legacy':_map(payload['legacy'])..removeWhere((k,v)=>!_portableKey(k)),
+        'preferences':_map(payload['preferences'])..removeWhere((k,v)=>!_portableKey(k)),
+        'smb':payload['smb'], 'native':payload['native'],
+      };
+      _validate(safe);
+      return safe;
     } catch (_) {
       throw const FormatException('Contraseña incorrecta o copia dañada');
     }
   }
 
   static void _validate(Map<String,dynamic> data) {
-    if (data['version'] != 2) throw const FormatException('Versión no válida');
+    if (data['version'] != 3) throw const FormatException('Versión no válida');
     _prefsMap(data['legacy']);
     _prefsMap(data['preferences']);
-    final identity = _map(data['identity']);
-    for (final k in ['connections','profiles','profileConnections']) {
-      if (identity[k] is! List || (identity[k] as List).any((v) => v is! Map)) {
-        throw const FormatException('Perfiles o conexiones no válidos');
-      }
-    }
     final smb = _map(data['smb']);
     if (smb.values.any((v) => v is! String)) throw const FormatException('SMB no válido');
     _map(data['native']);
@@ -221,27 +246,21 @@ class VisionBackupService {
         final previousCache=_cacheValues(cache);
         final previousSmb=_map(await _smb.invokeMethod<Map>('backupConfig'));
         final previousNative=_map(await _channel.invokeMethod<Map>('nativeExport'));
-        final db=(await AppDatabase.open(isTvos:false,preferences:cache)).database;
         try {
-          await db.transaction(() async {
-            await db.restoreVisionIdentity(_map(data['identity']));
-            await _replaceLegacy(legacy,_prefsMap(data['legacy']));
-            await _replaceCache(cache,_prefsMap(data['preferences']));
-            CredentialVault.invalidateCache();
-            await _smb.invokeMethod<bool>('restoreBackupConfig',_map(data['smb']));
-            final native=_map(data['native']);
-            await _channel.invokeMethod<bool>('nativeRestore',native);
-            await legacy.setBool('vision_remote_restore_enabled',native['remoteEnabled']==true);
-          });
+          await _replaceLegacy(legacy,_prefsMap(data['legacy']));
+          await _replaceCache(cache,_prefsMap(data['preferences']));
+          await _smb.invokeMethod<bool>('restoreBackupConfig',_map(data['smb']));
+          final native=_map(data['native']);
+          await _channel.invokeMethod<bool>('nativeRestore',native);
+          await legacy.setBool('vision_remote_restore_enabled',native['remoteEnabled']==true);
         } catch (_) {
           await _replaceLegacy(legacy,previousLegacy);
           await _replaceCache(cache,previousCache);
-          CredentialVault.invalidateCache();
           await _smb.invokeMethod<bool>('restoreBackupConfig',previousSmb);
           await _channel.invokeMethod<bool>('nativeRestore',previousNative);
           await legacy.setBool('vision_remote_restore_enabled',previousNative['remoteEnabled']==true);
           rethrow;
-        } finally { await db.close(); }
+        }
       }
       await (await _statusFile()).writeAsString('Configuración restaurada correctamente.');
     } catch (_) {

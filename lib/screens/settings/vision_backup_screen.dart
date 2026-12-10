@@ -4,9 +4,7 @@ import 'dart:typed_data';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:provider/provider.dart';
 
-import '../../database/app_database.dart';
 import '../../services/file_picker_service.dart';
 import '../../services/vision_backup_service.dart';
 import '../../services/vision_smb.dart';
@@ -63,33 +61,18 @@ class _VisionBackupScreenState extends State<VisionBackupScreen> {
       actions:[TextButton(autofocus:true,onPressed:()=>Navigator.pop(ctx,false),child:const Text('Cancelar')),
         FilledButton(onPressed:()=>Navigator.pop(ctx,true),child:Text(action))]))==true;
 
-  Future<String?> _password({required bool creating}) async {
-    final first=TextEditingController(),second=TextEditingController();
-    String? error;
-    final result=await showDialog<String>(context:context,builder:(ctx)=>StatefulBuilder(builder:(ctx,update){
-      void submit(){
-        if(first.text.length<8){update(()=>error='Introduce al menos 8 caracteres');return;}
-        if(creating&&first.text!=second.text){update(()=>error='Las contraseñas no coinciden');return;}
-        Navigator.pop(ctx,first.text);
-      }
-      return AlertDialog(
-        title:Text(creating?'Proteger copia de seguridad':'Contraseña de la copia'),
-        content:SizedBox(width:420,child:Column(mainAxisSize:MainAxisSize.min,children:[
-          if(creating)const Text('La copia contiene credenciales, listas y claves. Se cifra con esta contraseña. Consérvala: sin ella no podrás restaurarla.'),
-          const SizedBox(height:8),
-          TextField(controller:first,autofocus:true,obscureText:true,autocorrect:false,enableSuggestions:false,
-            textInputAction:creating?TextInputAction.next:TextInputAction.done,
-            decoration:const InputDecoration(labelText:'Contraseña (mínimo 8 caracteres)'),
-            onSubmitted:creating?null:(_)=>submit()),
-          if(creating)TextField(controller:second,obscureText:true,autocorrect:false,enableSuggestions:false,
-            decoration:const InputDecoration(labelText:'Repetir contraseña'),onSubmitted:(_)=>submit()),
-          if(error!=null)Text(error!,style:TextStyle(color:Theme.of(ctx).colorScheme.error)),
-        ])),
-        actions:[TextButton(onPressed:()=>Navigator.pop(ctx),child:const Text('Cancelar')),
-          FilledButton(onPressed:submit,child:Text(creating?'Guardar':'Continuar'))],
-      );
-    }));
-    Future<void>.delayed(const Duration(milliseconds:350),(){first.dispose();second.dispose();});
+  // Only encrypted files produced by the previous version need a password.
+  Future<String?> _password() async {
+    final controller=TextEditingController();
+    final result=await showDialog<String>(context:context,builder:(ctx)=>AlertDialog(
+      title:const Text('Contraseña de la copia antigua'),
+      content:TextField(controller:controller,autofocus:true,obscureText:true,
+        autocorrect:false,enableSuggestions:false,
+        onSubmitted:(v)=>Navigator.pop(ctx,v)),
+      actions:[TextButton(onPressed:()=>Navigator.pop(ctx),child:const Text('Cancelar')),
+        FilledButton(onPressed:()=>Navigator.pop(ctx,controller.text),child:const Text('Continuar'))],
+    ));
+    Future<void>.delayed(const Duration(milliseconds:350),controller.dispose);
     return result;
   }
 
@@ -104,14 +87,11 @@ class _VisionBackupScreenState extends State<VisionBackupScreen> {
 
   void _message(String value){if(mounted)setState(()=>_status=value);}
   Future<void> _save(bool network) async {
-    final database=context.read<AppDatabase>();
-    final password=await _password(creating:true);
-    if(password==null||!mounted)return;
     if(network){
       final exists=await VisionSmb.exists(VisionBackupService.fileName);
       if(!mounted)return;
       if(exists&&!await _confirm('Sobrescribir copia en red','Se sustituirá ${VisionBackupService.fileName}.',action:'Sobrescribir'))return;
-      final bytes=await VisionBackupService.create(database,password);
+      final bytes=await VisionBackupService.create();
       await VisionBackupService.writeNetwork(bytes,overwrite:exists);
       _message('Copia integral guardada en SMB: ${VisionBackupService.fileName}');
       return;
@@ -119,7 +99,7 @@ class _VisionBackupScreenState extends State<VisionBackupScreen> {
     final target=await VisionBackupService.publicFile();
     final permission=await VisionBackupService.requestPublicPermission();
     if(!mounted)return;
-    final bytes=await VisionBackupService.create(database,password);
+    final bytes=await VisionBackupService.create();
     if(!mounted)return;
     if(permission){
       try{
@@ -175,13 +155,13 @@ class _VisionBackupScreenState extends State<VisionBackupScreen> {
     if(bytes==null||!mounted)return;
     final envelope=VisionBackupService.envelope(bytes);
     final old=VisionBackupService.isLegacy(envelope);
-    final password=old?'':await _password(creating:false);
+    final password=VisionBackupService.needsPassword(envelope)?await _password():'';
     if(password==null||!mounted)return;
     final data=await VisionBackupService.decode(envelope,password);
     if(!mounted)return;
     final confirmed=await _confirm(old?'Restaurar copia IPTV antigua':'Restaurar toda la configuración',
       old?'Esta copia sustituye solo los ajustes IPTV originales. Plezy Vision se cerrará; vuelve a abrirla para aplicarlos.':
-      'Se sustituirán los ajustes, perfiles, conexiones, IPTV y SMB por los de $source. No se incluyen los archivos de vídeo. Plezy Vision se cerrará; vuelve a abrirla para aplicar los cambios.',
+      'Se sustituirán los ajustes de Plezy Vision, IPTV y SMB por los de $source. La sesión actual de Plex se conserva. No se incluyen los archivos de vídeo. Plezy Vision se cerrará; vuelve a abrirla para aplicar los cambios.',
       action:'Restaurar');
     if(!confirmed||!mounted)return;
     await VisionBackupService.stageAndClose(data);
@@ -214,7 +194,7 @@ class _VisionBackupScreenState extends State<VisionBackupScreen> {
       child:Padding(padding:const EdgeInsets.all(16),child:Column(crossAxisAlignment:CrossAxisAlignment.stretch,children:[
         const Text('Copia de seguridad · Plezy Vision',style:TextStyle(fontSize:22,fontWeight:FontWeight.bold)),
         const SizedBox(height:8),
-        const Text('Los dos menús guardan la misma configuración integral. Las copias nuevas están cifradas.',style:TextStyle(color:Colors.white70)),
+        const Text('Los dos menús guardan la misma configuración, sin contraseña. La sesión de Plex no se incluye. Guarda el archivo en un lugar privado.',style:TextStyle(color:Colors.white70)),
         const SizedBox(height:8),
         Expanded(child:ListView.builder(controller:_scroll,itemCount:_rows.length,itemBuilder:(_,i){
           final row=_rows[i],active=i==_index,fg=active?Colors.black:Colors.white;
