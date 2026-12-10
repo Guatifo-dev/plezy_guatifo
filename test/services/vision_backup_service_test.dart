@@ -5,6 +5,13 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:plezy/services/vision_backup_service.dart';
 
 void main() {
+  test('backup names include local date, time and a unique collision suffix', () {
+    final time=DateTime(2026,12,10,14,25,32);
+    expect(VisionBackupService.backupName(time),'PlezyVision_backup_2026-12-10_14-25-32.json');
+    expect(VisionBackupService.backupName(time,sequence:1),'PlezyVision_backup_2026-12-10_14-25-32_001.json');
+    expect(VisionBackupService.backupName(time.add(const Duration(seconds:1))).compareTo(VisionBackupService.backupName(time)),greaterThan(0));
+  });
+
   test('backup includes settings but never account identity or credentials', () {
     for (final key in [
       'theme_mode','vision_iptv_theme','vision_rec_max_total','vision_remote_secret',

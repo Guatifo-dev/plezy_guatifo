@@ -11,6 +11,8 @@ class VisionSmb {
   static Future<void> setFolder(String kind,String share,String path) async { await _channel.invokeMethod<bool>('setFolder',{'kind':kind,'share':share,'path':path}); }
   static Future<void> test() async { await _channel.invokeMethod<bool>('test'); }
   static Future<List<String>> list() async => (await _channel.invokeListMethod<String>('list')) ?? [];
+  static Future<List<String>> backupsNewestFirst() async => (await _channel.invokeListMethod<String>('backupListNewest')) ?? [];
+  static Future<void> deleteBackup(String name) async { await _channel.invokeMethod<bool>('deleteBackup',{'name':name}); }
   static Future<bool> exists(String name) async => await _channel.invokeMethod<bool>('exists',{'name':name}) ?? false;
   static Future<Uint8List> read(String name) async => (await _channel.invokeMethod<Uint8List>('read',{'name':name}))!;
   static Future<void> write(String name,Uint8List bytes,{required bool overwrite}) async {

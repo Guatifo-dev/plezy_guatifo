@@ -587,6 +587,19 @@ object VisionSmbChannel {
               if (dir.isNotEmpty() && !disk.folderExists(dir)) emptyList<String>()
               else disk.list(dir).map { it.fileName }.filter { it.matches(Regex("[A-Za-z0-9_-]{1,80}\\.json")) }.sorted()
             }
+            "backupListNewest" -> withShare(app) { disk,dir ->
+              if (dir.isNotEmpty() && !disk.folderExists(dir)) emptyList<String>()
+              else disk.list(dir)
+                .filter { (it.fileAttributes and 16L) == 0L && it.fileName.matches(Regex("[A-Za-z0-9_-]{1,80}\\.json")) }
+                .sortedWith(compareByDescending<com.hierynomus.msfscc.fileinformation.FileIdBothDirectoryInformation> { it.lastWriteTime.toEpochMillis() }.thenByDescending { it.fileName })
+                .map { it.fileName }
+            }
+            "deleteBackup" -> withShare(app) { disk,dir ->
+              val target=join(dir,filename(call.argument<String>("name").orEmpty()))
+              require(disk.fileExists(target)) { "La copia ya no existe" }
+              disk.rm(target)
+              true
+            }
             "exists" -> withShare(app) { disk,dir -> disk.fileExists(join(dir,filename(call.argument<String>("name").orEmpty()))) }
             "read" -> withShare(app) { disk,dir -> read(disk,join(dir,filename(call.argument<String>("name").orEmpty()))) }
             "write" -> withShare(app) { disk,dir ->

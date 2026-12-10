@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math';
 import 'dart:typed_data';
 
 import 'package:cryptography/cryptography.dart';
@@ -273,11 +274,20 @@ class VisionBackupService {
   static Future<bool> requestPublicPermission() async =>
       !Platform.isAndroid || await _channel.invokeMethod<bool>('publicPermission') == true;
 
-  static Future<File> publicFile() async {
-    if (Platform.isAndroid) return File('$publicDirectory/$fileName');
+  /// Human-readable local time, with a suffix if two saves share a second.
+  static String backupName(DateTime date,{int sequence=0}) {
+    final local=date.toLocal();
+    String two(int v)=>v.toString().padLeft(2,'0');
+    final stamp='${local.year}-${two(local.month)}-${two(local.day)}_${two(local.hour)}-${two(local.minute)}-${two(local.second)}';
+    final suffix=sequence==0?'':'_${sequence.toString().padLeft(3,'0')}';
+    return 'PlezyVision_backup_$stamp$suffix.json';
+  }
+
+  static Future<File> publicFile([String name=fileName]) async {
+    if (Platform.isAndroid) return File('$publicDirectory/$name');
     final dir=await getDownloadsDirectory();
     if (dir==null) throw const FileSystemException('No hay carpeta Descargas');
-    return File('${dir.path}/PlezyVision/$fileName');
+    return File('${dir.path}/PlezyVision/$name');
   }
 
   static Future<List<File>> localBackups() async {
@@ -302,7 +312,11 @@ class VisionBackupService {
     ]) {
       if (await candidate.exists() && !files.any((f)=>f.path==candidate.path)) files.add(candidate);
     }
-    files.sort((a,b)=>a.path.compareTo(b.path));
+    final times=<String,int>{};
+    for(final file in files){
+      try{times[file.path]=(await file.lastModified()).millisecondsSinceEpoch;}catch(_){times[file.path]=0;}
+    }
+    files.sort((a,b){final byDate=(times[b.path]??0).compareTo(times[a.path]??0);return byDate!=0?byDate:b.path.compareTo(a.path);});
     return files;
   }
 
@@ -311,19 +325,53 @@ class VisionBackupService {
     return file.readAsBytes();
   }
 
+  static Future<File> nextLocalFile(DateTime date) async {
+    for(var i=0;i<1000;i++){
+      final file=await publicFile(backupName(date,sequence:i));
+      if(!await file.exists())return file;
+    }
+    throw const FileSystemException('No se pudo asignar un nombre único');
+  }
+
   static Future<void> writeLocal(File file, Uint8List bytes) async {
     await file.parent.create(recursive:true);
-    final temp=File('${file.path}.tmp');
+    final temp=File('${file.path}.${Random.secure().nextInt(0x7fffffff)}.tmp');
+    var reserved=false,done=false;
     try {
+      await temp.create(exclusive:true);
       await temp.writeAsBytes(bytes,flush:true);
+      // Reserve the destination exclusively; never replace an existing backup.
+      await file.create(exclusive:true);
+      reserved=true;
       await temp.rename(file.path);
+      done=true;
     } finally {
       if (await temp.exists()) await temp.delete();
+      if(reserved&&!done&&await file.exists())await file.delete();
     }
   }
 
-  static Future<List<String>> networkBackups()=>VisionSmb.list();
+  static Future<void> deleteLocal(String path) async {
+    final file=File(path);
+    envelope(await readLocal(file)); // Never delete an unrelated JSON file.
+    await file.delete();
+  }
+
+  static Future<List<String>> networkBackups()=>VisionSmb.backupsNewestFirst();
   static Future<Uint8List> readNetwork(String name)=>VisionSmb.read(name);
-  static Future<void> writeNetwork(Uint8List bytes,{required bool overwrite})=>
-      VisionSmb.write(fileName,bytes,overwrite:overwrite);
+
+  static Future<String> nextNetworkName(DateTime date) async {
+    final names=(await networkBackups()).map((n)=>n.toLowerCase()).toSet();
+    for(var i=0;i<1000;i++){
+      final name=backupName(date,sequence:i);
+      if(!names.contains(name.toLowerCase()))return name;
+    }
+    throw const FormatException('No se pudo asignar un nombre único');
+  }
+  static Future<void> writeNetwork(String name,Uint8List bytes)=>
+      VisionSmb.write(name,bytes,overwrite:false);
+  static Future<void> deleteNetwork(String name) async {
+    envelope(await readNetwork(name));
+    await VisionSmb.deleteBackup(name);
+  }
 }

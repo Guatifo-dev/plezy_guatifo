@@ -7,7 +7,6 @@ import 'package:flutter/services.dart';
 
 import '../../services/file_picker_service.dart';
 import '../../services/vision_backup_service.dart';
-import '../../services/vision_smb.dart';
 import 'vision_smb_settings_screen.dart';
 
 /// The same screen is opened from Discover, IPTV and first-run sign-in.
@@ -55,11 +54,22 @@ class _VisionBackupScreenState extends State<VisionBackupScreen> {
     }
     return KeyEventResult.ignored;
   }
+  static final _dialogButtonStyle=ButtonStyle(
+    backgroundColor:WidgetStateProperty.resolveWith<Color?>((states)=>
+      states.contains(WidgetState.focused)?const Color(0xFF90CAF9):const Color(0xFF303948)),
+    foregroundColor:WidgetStateProperty.resolveWith<Color?>((states)=>
+      states.contains(WidgetState.focused)?Colors.black:Colors.white),
+    side:WidgetStateProperty.resolveWith<BorderSide?>((states)=>
+      states.contains(WidgetState.focused)?const BorderSide(color:Colors.white,width:2):BorderSide.none),
+    shape:WidgetStatePropertyAll(RoundedRectangleBorder(borderRadius:BorderRadius.circular(6))),
+    padding:const WidgetStatePropertyAll(EdgeInsets.symmetric(horizontal:16,vertical:12)),
+  );
+
   Future<bool> _confirm(String title,String message,{String action='Aceptar'}) async =>
     await showDialog<bool>(context:context,builder:(ctx)=>AlertDialog(
       title:Text(title),content:Text(message),
-      actions:[TextButton(autofocus:true,onPressed:()=>Navigator.pop(ctx,false),child:const Text('Cancelar')),
-        FilledButton(onPressed:()=>Navigator.pop(ctx,true),child:Text(action))]))==true;
+      actions:[TextButton(autofocus:true,style:_dialogButtonStyle,onPressed:()=>Navigator.pop(ctx,false),child:const Text('Cancelar')),
+        TextButton(style:_dialogButtonStyle,onPressed:()=>Navigator.pop(ctx,true),child:Text(action))]))==true;
 
   // Only encrypted files produced by the previous version need a password.
   Future<String?> _password() async {
@@ -69,52 +79,59 @@ class _VisionBackupScreenState extends State<VisionBackupScreen> {
       content:TextField(controller:controller,autofocus:true,obscureText:true,
         autocorrect:false,enableSuggestions:false,
         onSubmitted:(v)=>Navigator.pop(ctx,v)),
-      actions:[TextButton(onPressed:()=>Navigator.pop(ctx),child:const Text('Cancelar')),
-        FilledButton(onPressed:()=>Navigator.pop(ctx,controller.text),child:const Text('Continuar'))],
+      actions:[TextButton(style:_dialogButtonStyle,onPressed:()=>Navigator.pop(ctx),child:const Text('Cancelar')),
+        TextButton(style:_dialogButtonStyle,onPressed:()=>Navigator.pop(ctx,controller.text),child:const Text('Continuar'))],
     ));
     Future<void>.delayed(const Duration(milliseconds:350),controller.dispose);
     return result;
   }
 
-  Future<String?> _pick(List<String> labels,{required String title,bool allowOther=false}) async {
-    if(labels.isEmpty&&!allowOther)return null;
-    return showDialog<String>(context:context,builder:(ctx)=>AlertDialog(
-      title:Text(title),content:SizedBox(width:520,height:280,child:ListView(children:[
-        for(var i=0;i<labels.length;i++)TextButton(autofocus:i==0,onPressed:()=>Navigator.pop(ctx,labels[i]),child:Text(labels[i],maxLines:2,overflow:TextOverflow.ellipsis)),
-        if(allowOther)TextButton(autofocus:labels.isEmpty,onPressed:()=>Navigator.pop(ctx,'__other__'),child:const Text('Elegir otro archivo…')),
-      ])),actions:[TextButton(onPressed:()=>Navigator.pop(ctx),child:const Text('Cancelar'))]));
+  Future<String?> _pick(List<String> labels,{required String title,bool allowOther=false,
+      required Future<void> Function(String) delete}) async {
+    final remaining=List<String>.of(labels);
+    while(mounted){
+      if(remaining.isEmpty&&!allowOther)return null;
+      final choice=await showDialog<(String,bool)>(context:context,builder:(_)=>
+        _VisionBackupPicker(title:title,files:remaining,allowOther:allowOther));
+      if(choice==null||!mounted)return null;
+      if(!choice.$2)return choice.$1;
+      final name=choice.$1;
+      if(await _confirm('Eliminar copia de seguridad','¿Eliminar definitivamente esta copia?\n$name',action:'Eliminar')){
+        await delete(name);
+        remaining.remove(name);
+        _message('Copia eliminada');
+      }
+    }
+    return null;
   }
 
   void _message(String value){if(mounted)setState(()=>_status=value);}
   Future<void> _save(bool network) async {
+    final now=DateTime.now();
     if(network){
-      final exists=await VisionSmb.exists(VisionBackupService.fileName);
-      if(!mounted)return;
-      if(exists&&!await _confirm('Sobrescribir copia en red','Se sustituirá ${VisionBackupService.fileName}.',action:'Sobrescribir'))return;
+      final name=await VisionBackupService.nextNetworkName(now);
       final bytes=await VisionBackupService.create();
-      await VisionBackupService.writeNetwork(bytes,overwrite:exists);
-      _message('Copia integral guardada en SMB: ${VisionBackupService.fileName}');
+      await VisionBackupService.writeNetwork(name,bytes);
+      _message('Copia integral guardada en SMB: $name');
       return;
     }
-    final target=await VisionBackupService.publicFile();
     final permission=await VisionBackupService.requestPublicPermission();
     if(!mounted)return;
     final bytes=await VisionBackupService.create();
     if(!mounted)return;
     if(permission){
       try{
-        if(await target.exists()&&!await _confirm('Sobrescribir copia local',target.path,action:'Sobrescribir'))return;
+        final target=await VisionBackupService.nextLocalFile(now);
         await VisionBackupService.writeLocal(target,bytes);
         _message('Copia integral guardada: ${target.path}');
         return;
       } on FileSystemException {
-        // Never fall back to app-private storage. The system document picker
-        // is the only alternate local export route.
+        // Never fall back to app-private storage.
       }
     }
     try {
       final path=await FilePickerService.instance.saveFile(dialogTitle:'Guardar copia integral',
-          fileName:VisionBackupService.fileName,bytes:bytes,type:FileType.custom,allowedExtensions:['json']);
+          fileName:VisionBackupService.backupName(now),bytes:bytes,type:FileType.custom,allowedExtensions:['json']);
       if(path!=null)_message('Copia guardada en el destino seleccionado: $path');
       else _message('No se guardó ninguna copia. Usa Descargas o SMB.');
     }catch(_){throw const FormatException('No hay acceso a Descargas ni selector de archivos. Usa la copia en red SMB.');}
@@ -129,14 +146,14 @@ class _VisionBackupScreenState extends State<VisionBackupScreen> {
       final files=await VisionBackupService.networkBackups();
       if(!mounted)return;
       if(files.isEmpty){_message('No hay copias en la carpeta SMB');return;}
-      source=await _pick(files,title:'Restaurar desde SMB');
+      source=await _pick(files,title:'Restaurar desde SMB',delete:VisionBackupService.deleteNetwork);
       if(source==null)return;
       bytes=await VisionBackupService.readNetwork(source);
     }else{
       await VisionBackupService.requestPublicPermission();
       final files=await VisionBackupService.localBackups();
       if(!mounted)return;
-      source=await _pick(files.map((f)=>f.path).toList(),title:'Restaurar copia local',allowOther:true);
+      source=await _pick(files.map((f)=>f.path).toList(),title:'Restaurar copia local',allowOther:true,delete:VisionBackupService.deleteLocal);
       if(source==null)return;
       if(source=='__other__'){
         try{
@@ -210,4 +227,112 @@ class _VisionBackupScreenState extends State<VisionBackupScreen> {
         const Text('↑ ↓ Seleccionar · OK Abrir · ATRÁS Volver',style:TextStyle(color:Colors.white70,fontSize:12)),
       ])),
     ))));
+}
+
+/// Keeps file selection distinct from the currently focused action. D-pad
+/// navigation scrolls the focused row into view and all buttons share the same
+/// high-contrast focus style.
+class _VisionBackupPicker extends StatefulWidget {
+  const _VisionBackupPicker({required this.title,required this.files,
+    required this.allowOther});
+  final String title;
+  final List<String> files;
+  final bool allowOther;
+  @override State<_VisionBackupPicker> createState()=>_VisionBackupPickerState();
+}
+
+class _VisionBackupPickerState extends State<_VisionBackupPicker>{
+  final _focus=FocusNode(debugLabel:'Backup file picker');
+  final _scroll=ScrollController();
+  int _selected=0;
+  // -1 is the file list; 0 Cancel, 1 Delete, 2 Restore.
+  int _action=-1;
+  bool _okDown=false;
+  bool get _hasFile=>_selected<widget.files.length;
+  int get _count=>widget.files.length+(widget.allowOther?1:0);
+  @override void dispose(){_focus.dispose();_scroll.dispose();super.dispose();}
+  List<int> get _actions=>[0,if(_hasFile)1,2];
+  void _moveRow(int delta){
+    if(_count==0)return;
+    setState(()=>_selected=(_selected+delta).clamp(0,_count-1).toInt());
+    WidgetsBinding.instance.addPostFrameCallback((_){
+      if(!mounted||!_scroll.hasClients)return;
+      final p=_scroll.position;
+      _scroll.jumpTo((_selected*60.0-p.viewportDimension/2+30).clamp(0.0,p.maxScrollExtent).toDouble());
+    });
+  }
+  void _activate(){
+    if(_action==0){Navigator.pop(context);return;}
+    if(_action==1&&_hasFile){Navigator.pop(context,(widget.files[_selected],true));return;}
+    if(_count==0)return;
+    Navigator.pop(context,(_hasFile?widget.files[_selected]:'__other__',false));
+  }
+  KeyEventResult _key(FocusNode node,KeyEvent e){
+    if(ModalRoute.of(context)?.isCurrent!=true)return KeyEventResult.ignored;
+    final k=e.logicalKey;
+    if(k==LogicalKeyboardKey.arrowUp||k==LogicalKeyboardKey.arrowDown||
+       k==LogicalKeyboardKey.arrowLeft||k==LogicalKeyboardKey.arrowRight){
+      if(e is! KeyUpEvent){
+        if(_action<0){
+          if(k==LogicalKeyboardKey.arrowDown){
+            if(_selected+1<_count)_moveRow(1);else setState(()=>_action=2);
+          }else if(k==LogicalKeyboardKey.arrowUp){_moveRow(-1);}
+          else if(k==LogicalKeyboardKey.arrowRight){setState(()=>_action=2);}
+          else{setState(()=>_action=0);}
+        }else if(k==LogicalKeyboardKey.arrowUp){setState(()=>_action=-1);}
+        else if(k==LogicalKeyboardKey.arrowLeft||k==LogicalKeyboardKey.arrowRight){
+          final actions=_actions,index=actions.indexOf(_action);
+          setState(()=>_action=actions[(index+(k==LogicalKeyboardKey.arrowRight?1:-1)+actions.length)%actions.length]);
+        }
+      }
+      return KeyEventResult.handled;
+    }
+    if(k==LogicalKeyboardKey.select||k==LogicalKeyboardKey.enter||k==LogicalKeyboardKey.numpadEnter||k==LogicalKeyboardKey.space){
+      if(e is KeyDownEvent)_okDown=true;
+      if(e is KeyUpEvent&&_okDown){_okDown=false;_activate();}
+      return KeyEventResult.handled;
+    }
+    return KeyEventResult.ignored;
+  }
+  Widget _actionButton(int id,String label){
+    final focused=_action==id;
+    return GestureDetector(onTap:(){setState(()=>_action=id);_activate();},child:Container(
+      padding:const EdgeInsets.symmetric(horizontal:16,vertical:11),
+      decoration:BoxDecoration(
+        color:focused?const Color(0xFF90CAF9):const Color(0xFF303948),
+        borderRadius:BorderRadius.circular(6),
+        border:Border.all(color:focused?Colors.white:Colors.transparent,width:2)),
+      child:Text(label,style:TextStyle(color:focused?Colors.black:Colors.white,fontWeight:FontWeight.w600))));
+  }
+  @override Widget build(BuildContext context)=>AlertDialog(
+    backgroundColor:const Color(0xFF1B202A),
+    title:Text(widget.title,style:const TextStyle(color:Colors.white)),
+    content:Focus(focusNode:_focus,autofocus:true,onKeyEvent:_key,child:SizedBox(width:560,height:340,
+      child:Column(crossAxisAlignment:CrossAxisAlignment.stretch,children:[
+        const Text('Selecciona una copia · Las más recientes aparecen arriba',style:TextStyle(color:Colors.white70,fontSize:13)),
+        const SizedBox(height:8),
+        Expanded(child:ListView.builder(controller:_scroll,itemCount:_count,itemExtent:60,itemBuilder:(_,i){
+          final selected=i==_selected,focused=selected&&_action<0,fg=focused?Colors.black:Colors.white;
+          final other=i==widget.files.length;
+          final path=other?'':widget.files[i];
+          final name=other?'Elegir otro archivo…':path.split('/').last;
+          return GestureDetector(onTap:(){setState((){_selected=i;_action=-1;});},onDoubleTap:(){setState((){_selected=i;_action=-1;});_activate();},
+            child:Container(margin:const EdgeInsets.only(bottom:4),padding:const EdgeInsets.symmetric(horizontal:10),
+              decoration:BoxDecoration(color:focused?const Color(0xFF90CAF9):selected?const Color(0xFF39485B):const Color(0xFF242A36),
+                borderRadius:BorderRadius.circular(6),border:Border.all(color:focused?Colors.white:Colors.transparent,width:2)),
+              child:Row(children:[Icon(other?Icons.folder_open:Icons.description_outlined,color:fg),const SizedBox(width:10),
+                Expanded(child:Column(mainAxisAlignment:MainAxisAlignment.center,crossAxisAlignment:CrossAxisAlignment.start,children:[
+                  Text(name,style:TextStyle(color:fg,fontSize:14),maxLines:1,overflow:TextOverflow.ellipsis),
+                  if(!other&&path!=name)Text(path,style:TextStyle(color:focused?Colors.black87:Colors.white70,fontSize:11),maxLines:1,overflow:TextOverflow.ellipsis),
+                ])),if(selected)Icon(Icons.check,color:fg,size:18)])));
+        })),
+        const SizedBox(height:8),
+        Row(mainAxisAlignment:MainAxisAlignment.end,children:[
+          _actionButton(0,'Cancelar'),const SizedBox(width:8),
+          if(_hasFile)...[_actionButton(1,'Eliminar'),const SizedBox(width:8)],
+          _actionButton(2,_hasFile?'Restaurar':'Elegir archivo'),
+        ]),
+        const SizedBox(height:6),
+        const Text('↑ ↓ Archivo · ← → Acciones · OK Seleccionar',style:TextStyle(color:Colors.white70,fontSize:12)),
+      ]))));
 }
