@@ -311,7 +311,7 @@ android {
 
   defaultConfig {
     // Keep the customized build alongside the official Plezy installation.
-    applicationId = "com.guatifo.plezy"
+    applicationId = "com.guatifo.plezy.test"
     minSdk = 25 // Fire OS 6.x (API 25); the mpv-android AAR shares the same floor
     targetSdk = flutter.targetSdkVersion
     versionCode = flutter.versionCode
