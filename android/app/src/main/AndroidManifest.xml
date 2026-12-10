@@ -108,7 +108,7 @@
              recent task points at it. The meta-data repeats the activity's because FlutterActivity
              reads it from the component that launched it. -->
         <activity-alias
-            android:name=".MainActivity"
+            android:name="${applicationId}.MainActivity"
             android:exported="true"
             android:targetActivity=".PlezyActivity">
             <meta-data
