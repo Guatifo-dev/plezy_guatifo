@@ -919,6 +919,11 @@ class PlezyActivity : FlutterActivity() {
     }
   }
   private var visionIptvPip:VisionIptvPip?=null
+  override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+    super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+    VisionBackupChannel.onPermissionsResult(requestCode, grantResults)
+  }
+
   override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
     super.configureFlutterEngine(flutterEngine)
     visionScreenChannel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "com.plezy/vision_screen")
@@ -956,6 +961,7 @@ class PlezyActivity : FlutterActivity() {
       }
     }
     VisionSmbChannel.register(this, flutterEngine.dartExecutor.binaryMessenger)
+    VisionBackupChannel.register(this, flutterEngine.dartExecutor.binaryMessenger)
     VisionRecordingChannel.register(this, flutterEngine.dartExecutor.binaryMessenger)
     VisionSeriesTheme.register(flutterEngine.dartExecutor.binaryMessenger)
     flutterEngine.plugins.add(MpvPlayerPlugin())

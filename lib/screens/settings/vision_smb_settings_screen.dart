@@ -143,7 +143,7 @@ class _VisionSmbSettingsScreenState extends State<VisionSmbSettingsScreen>{
     if(i>=5&&i<8)return _folder(_kinds[i-5]);
     return '';
   }
-  String _label(int i)=>i<4?_labels[i]:['Conectar','Copias de seguridad','Grabaciones (futuro)','Timeshift (futuro)','Comprobar conexión y permisos','Volver'][i-4];
+  String _label(int i)=>i<4?_labels[i]:['Conectar','Copias de seguridad','Grabaciones','Timeshift','Comprobar conexión y permisos','Volver'][i-4];
   Widget _row(int i){
     final active=i==_selected,enabled=_enabled(i);
     final fg=active?Colors.black:enabled?Colors.white:Colors.white38;

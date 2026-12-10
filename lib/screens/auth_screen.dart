@@ -1,4 +1,6 @@
 import 'dart:async';
+import 'dart:io';
+import 'settings/vision_backup_screen.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
@@ -298,7 +300,7 @@ class _AuthScreenState extends State<AuthScreen> {
                             child: Column(
                               mainAxisSize: .min,
                               crossAxisAlignment: .stretch,
-                              children: [_buildAuthBody()],
+                              children: [_buildAuthBody(), if(Platform.isAndroid) _visionRestoreTile()],
                             ),
                           ),
                         ),
@@ -319,6 +321,7 @@ class _AuthScreenState extends State<AuthScreen> {
                         ),
                         const SizedBox(height: 48),
                         _buildAuthBody(),
+                        if(Platform.isAndroid) _visionRestoreTile(),
                       ],
                     ),
                   ),
@@ -327,6 +330,15 @@ class _AuthScreenState extends State<AuthScreen> {
       ),
     );
   }
+
+  Widget _visionRestoreTile() => Padding(
+    padding: const EdgeInsets.only(top: 16),
+    child: OutlinedButton(
+      onPressed: _isAuthenticating ? null : () => Navigator.of(context).push(
+        MaterialPageRoute(builder: (_) => const VisionBackupScreen(restoreOnly:true))),
+      child: const Text('Restaurar copia de Plezy Vision'),
+    ),
+  );
 
   Widget _buildAuthBody() {
     if (_isAuthenticating) {

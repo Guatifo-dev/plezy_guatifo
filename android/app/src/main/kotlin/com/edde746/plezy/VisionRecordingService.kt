@@ -78,6 +78,40 @@ internal object VisionRecordingStore {
         reconcile(c)
         arm(c)
     }
+    @Synchronized fun backupSettings(c: Context): Map<String,Any> {
+        val scheduled = JSONObject()
+        for ((key, job) in entries(read(c))) {
+            if (job.optString("state") == "scheduled") scheduled.put(key, job)
+        }
+        return mapOf("jobs" to scheduled.toString(), "autoRepairTs" to autoRepair(c),
+            "providerLimits" to prefs(c).getString("providerLimits","{}").orEmpty())
+    }
+    @Synchronized fun restoreBackupSettings(c: Context, data: Map<*,*>) {
+        val current = read(c)
+        require(owned.isEmpty() && entries(current).none { it.second.optString("state") in listOf("recording","stopping") }) {
+            "Hay grabaciones activas"
+        }
+        val incoming = JSONObject(data["jobs"] as? String ?: "{}")
+        val merged = JSONObject()
+        for ((key, job) in entries(current)) {
+            if (job.optString("state") != "scheduled") merged.put(key,job)
+        }
+        for ((key, job) in entries(incoming)) {
+            if (job.optString("state") == "scheduled" && job.optLong("stop") > System.currentTimeMillis() && !merged.has(key)) {
+                if (job.optString("storage") == "smb") job.put("smbTarget",JSONObject(VisionSmbChannel.recordingTarget(c)))
+                merged.put(key,job)
+            }
+        }
+        val flutter = c.getSharedPreferences("FlutterSharedPreferences",Context.MODE_PRIVATE)
+        val providerLimits = JSONObject(data["providerLimits"] as? String ?: "{}").toString()
+        check(prefs(c).edit().putString("jobs",merged.toString()).putBoolean("migrated",true)
+            .putString("directory",File(c.applicationInfo.dataDir,"app_flutter/Recordings").absolutePath)
+            .putBoolean("autoRepairTs",data["autoRepairTs"] == true)
+            .putString("providerLimits",providerLimits)
+            .putInt("total",flutter.getLong("flutter.vision_rec_max_total",2L).toInt().coerceIn(1,4))
+            .putInt("provider",flutter.getLong("flutter.vision_rec_max_provider",1L).toInt().coerceIn(1,4)).commit())
+        arm(c)
+    }
     fun directory(c: Context) = File(prefs(c).getString("directory", File(c.filesDir, "Recordings").absolutePath)!!)
     fun total(c: Context) = prefs(c).getInt("total", 2)
     fun providerLimit(c: Context, job: JSONObject): Int {

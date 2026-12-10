@@ -482,6 +482,36 @@ object VisionSmbChannel {
               "user" to prefs.getString("user",""), "domain" to prefs.getString("domain",""),
               "backup" to prefs.getString("backup","Backup"), "rec" to prefs.getString("rec","REC"),
               "timeshift" to prefs.getString("timeshift","Timeshift"), "hasPassword" to prefs.contains("password"))
+            "backupConfig" -> {
+              val keys = listOf("name","host","user","domain","share","backupShare","recShare","timeshiftShare","backup","rec","timeshift")
+              keys.associateWith { key ->
+                val fallback = when(key) {
+                  "backup" -> "Backup"; "rec" -> "REC"; "timeshift" -> "Timeshift"
+                  "backupShare","recShare","timeshiftShare" -> prefs.getString("share","").orEmpty()
+                  else -> ""
+                }
+                prefs.getString(key,fallback).orEmpty()
+              } +
+                mapOf("password" to decrypt(prefs.getString("password","").orEmpty()))
+            }
+            "restoreBackupConfig" -> {
+              val keys = listOf("name","host","user","domain","share","backupShare","recShare","timeshiftShare","backup","rec","timeshift")
+              val values = call.arguments as? Map<*,*> ?: error("Configuración SMB no válida")
+              val host = values["host"] as? String ?: ""
+              require(host.none { it in "/\\\\:@ " })
+              for (key in listOf("share","backupShare","recShare","timeshiftShare")) {
+                require((values[key] as? String ?: "").none { it in "/\\\\" })
+              }
+              val editor = prefs.edit().clear()
+              for (key in keys) {
+                val value = values[key] as? String ?: ""
+                editor.putString(key, if (key in listOf("backup","rec","timeshift")) path(value) else value)
+              }
+              val pwd = values["password"] as? String ?: ""
+              if (pwd.isNotEmpty()) editor.putString("password",encrypt(pwd))
+              check(editor.commit())
+              true
+            }
             "saveConfig" -> {
               val host = call.argument<String>("host").orEmpty().trim()
               require(host.isNotEmpty() && host.none { it in "/\\:@ " })

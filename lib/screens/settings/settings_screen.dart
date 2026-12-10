@@ -50,6 +50,7 @@ import '../../profiles/active_profile_provider.dart';
 import '../../profiles/profile.dart';
 import '../../watch_together/services/watch_party_relays.dart';
 import 'about_screen.dart';
+import 'vision_backup_screen.dart';
 import 'add_connection_screen.dart';
 import 'account_preferences_screen.dart';
 import 'appearance_settings_screen.dart';
@@ -227,7 +228,20 @@ class _SettingsScreenState extends State<SettingsScreen> with FocusableTab, Moun
 
                   // Hidden on Android TV / tvOS (no document picker); desktop in
                   // force-TV mode keeps it — FilePickerService works there.
-                  if (!PlatformDetector.isTV() || PlatformDetector.isDesktopOS()) _buildBackupSection(),
+                  if (Platform.isAndroid)
+                    SettingsGroup(
+                      title: 'Copia de seguridad',
+                      children: [
+                        SettingNavigationTile(
+                          focusNode: _focusTracker.get('vision_full_backup'),
+                          icon: Symbols.save_rounded,
+                          title: 'Copia de seguridad y restauración',
+                          subtitle: 'Configuración completa de Plezy Vision',
+                          destinationBuilder: (_) => const VisionBackupScreen(),
+                        ),
+                      ],
+                    )
+                  else if (!PlatformDetector.isTV() || PlatformDetector.isDesktopOS()) _buildBackupSection(),
 
                   const SizedBox(height: 24),
                   SettingsGroup(

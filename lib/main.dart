@@ -16,6 +16,7 @@ import 'package:flutter_svg/flutter_svg.dart';
 import 'package:sentry_flutter/sentry_flutter.dart';
 import 'connection/connection.dart';
 import 'connection/connection_bootstrap.dart';
+import 'services/vision_backup_service.dart';
 import 'connection/connection_registry.dart';
 import 'navigation/profile_navigation_scope.dart';
 import 'navigation/profile_session_screen.dart';
@@ -150,7 +151,7 @@ void _registerTvosPlatformPlugins() {
   // SupporterService reaches only in SUPPORTER_MODE=iap builds.
 }
 
-void main() {
+Future<void> main() async {
   final binding = PlezyWidgetsBinding.ensureInitialized();
   if (agentControlEnabled) AgentControlService.instance.register();
   AndroidExitDiagnostics.markStartupPhase(AndroidStartupPhase.dartMain);
@@ -167,6 +168,9 @@ void main() {
   // the plugins we use.
   _registerTvosPlatformPlugins();
   _registerAppLicenses();
+  // A restore is staged while the user is in settings, then applied before
+  // providers, profile binders and playback services can cache old values.
+  if (Platform.isAndroid) await VisionBackupService.applyPending();
   _bootstrapApp();
 }
 

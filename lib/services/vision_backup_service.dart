@@ -1,0 +1,310 @@
+import 'dart:convert';
+import 'dart:io';
+import 'dart:math';
+import 'dart:typed_data';
+
+import 'package:cryptography/cryptography.dart';
+import 'package:flutter/services.dart';
+import 'package:path_provider/path_provider.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+import '../database/app_database.dart';
+import 'base_shared_preferences_service.dart';
+import 'credential_vault.dart';
+import 'vision_smb.dart';
+
+/// Both settings entry points use the same format, storage and restore path.
+class VisionBackupService {
+  static const fileName = 'PlezyVision_full_backup.json';
+  static const publicDirectory = '/sdcard/Download/PlezyVision';
+  static const _channel = MethodChannel('plezy/vision_backup');
+  static const _smb = MethodChannel('plezy/vision_smb');
+  static const _format = 'PlezyVision-full';
+  static const _rounds = 210000;
+  static const maxBytes = 10 * 1024 * 1024;
+
+  static bool _validValue(Object? v) => v is String || v is bool || v is int ||
+      v is double || v is List && v.every((e) => e is String);
+
+  static bool _portableKey(String key) =>
+      key != 'vision_iptv_backup_path' &&
+      key != 'vision_remote_restore_enabled' &&
+      !key.startsWith('tvos_db_recovery_');
+
+  static Map<String, dynamic> _legacyValues(SharedPreferences prefs) => {
+    for (final k in prefs.getKeys())
+      if (_portableKey(k) && _validValue(prefs.get(k))) k: prefs.get(k),
+  };
+  static Map<String, dynamic> _cacheValues(SharedPreferencesWithCache prefs) => {
+    for (final k in prefs.keys)
+      if (_portableKey(k) && _validValue(prefs.get(k))) k: prefs.get(k),
+  };
+
+  static Map<String,dynamic> _map(Object? raw) {
+    if (raw is! Map || raw.keys.any((k) => k is! String)) {
+      throw const FormatException('Copia de seguridad no válida');
+    }
+    return Map<String,dynamic>.from(raw);
+  }
+
+  static Map<String,dynamic> _prefsMap(Object? raw) {
+    final map = _map(raw);
+    if (map.entries.any((e) => !_validValue(e.value) || !_portableKey(e.key))) {
+      throw const FormatException('Preferencias no válidas');
+    }
+    return map;
+  }
+
+  static Future<SecretKey> _key(String password, List<int> salt) =>
+      Pbkdf2(macAlgorithm: Hmac.sha256(), iterations: _rounds, bits: 256)
+          .deriveKey(secretKey: SecretKey(utf8.encode(password)), nonce: salt);
+
+  static Future<Uint8List> create(AppDatabase database, String password) async {
+    if (password.length < 8) throw const FormatException('Usa al menos 8 caracteres');
+    // Export identity first, since migrating older credential rows may create
+    // the vault key that must accompany the encrypted tokens.
+    final identity = await database.exportVisionIdentity();
+    final legacy = await SharedPreferences.getInstance();
+    await legacy.reload();
+    final cache = await BaseSharedPreferencesService.sharedCache();
+    await cache.reloadCache();
+    final smb = Platform.isAndroid ? _map(await _smb.invokeMethod<Map>('backupConfig')) : <String,dynamic>{};
+    final native = Platform.isAndroid ? _map(await _channel.invokeMethod<Map>('nativeExport')) : <String,dynamic>{};
+    final payload = {
+      'version': 2,
+      'legacy': _legacyValues(legacy),
+      'preferences': _cacheValues(cache),
+      'identity': identity,
+      'smb': smb,
+      'native': native,
+    };
+    final random = Random.secure();
+    final salt = List<int>.generate(16, (_) => random.nextInt(256));
+    final box = await AesGcm.with256bits().encrypt(utf8.encode(jsonEncode(payload)), secretKey: await _key(password,salt));
+    final bytes = Uint8List.fromList(utf8.encode(jsonEncode({
+      'format': _format, 'version': 2,
+      'createdAt': DateTime.now().toUtc().toIso8601String(),
+      'salt': base64Encode(salt), 'nonce': base64Encode(box.nonce),
+      'data': base64Encode(box.cipherText), 'mac': base64Encode(box.mac.bytes),
+    })));
+    if (bytes.length > maxBytes) throw const FormatException('La copia supera 10 MB');
+    return bytes;
+  }
+
+  static Map<String,dynamic> envelope(Uint8List bytes) {
+    if (bytes.isEmpty || bytes.length > maxBytes) throw const FormatException('Tamaño de copia no válido');
+    final root = _map(jsonDecode(utf8.decode(bytes)));
+    if (root['format'] == _format && root['version'] == 2) return root;
+    if (root['version'] == 1 && root['settings'] is Map) return root;
+    throw const FormatException('Formato de copia no compatible');
+  }
+
+  static bool isLegacy(Map<String,dynamic> root) => root['version'] == 1;
+
+  static Future<Map<String,dynamic>> decode(Map<String,dynamic> root, String password) async {
+    if (isLegacy(root)) {
+      final values = _map(root['settings'])..remove('vision_iptv_backup_path');
+      if (values.isEmpty || values.entries.any((e) => !e.key.startsWith('vision_iptv_') || !_validValue(e.value))) {
+        throw const FormatException('Copia IPTV antigua no válida');
+      }
+      return {'version':1, 'legacy':values};
+    }
+    try {
+      final salt = base64Decode(root['salt'] as String);
+      if (salt.length != 16) throw const FormatException('Sal inválida');
+      final box = SecretBox(base64Decode(root['data'] as String),
+          nonce: base64Decode(root['nonce'] as String), mac: Mac(base64Decode(root['mac'] as String)));
+      final bytes = await AesGcm.with256bits().decrypt(box, secretKey:await _key(password,salt));
+      final payload = _map(jsonDecode(utf8.decode(bytes)));
+      _validate(payload);
+      return payload;
+    } catch (_) {
+      throw const FormatException('Contraseña incorrecta o copia dañada');
+    }
+  }
+
+  static void _validate(Map<String,dynamic> data) {
+    if (data['version'] != 2) throw const FormatException('Versión no válida');
+    _prefsMap(data['legacy']);
+    _prefsMap(data['preferences']);
+    final identity = _map(data['identity']);
+    for (final k in ['connections','profiles','profileConnections']) {
+      if (identity[k] is! List || (identity[k] as List).any((v) => v is! Map)) {
+        throw const FormatException('Perfiles o conexiones no válidos');
+      }
+    }
+    final smb = _map(data['smb']);
+    if (smb.values.any((v) => v is! String)) throw const FormatException('SMB no válido');
+    _map(data['native']);
+  }
+
+  static Future<File> _pendingFile() async => File('${(await getApplicationSupportDirectory()).path}/vision_restore_pending.json');
+  static Future<File> _statusFile() async => File('${(await getApplicationSupportDirectory()).path}/vision_restore_status.txt');
+  static Future<String?> lastRestoreStatus() async {
+    final file = await _statusFile();
+    if (!await file.exists()) return null;
+    return file.readAsString();
+  }
+
+  static Future<bool> activeRecording() async =>
+      Platform.isAndroid && await _channel.invokeMethod<bool>('activeRecording') == true;
+
+  static Future<void> stageAndClose(Map<String,dynamic> data) async {
+    if (await activeRecording()) throw const FormatException('Detén las grabaciones activas antes de restaurar');
+    final file = await _pendingFile();
+    await file.parent.create(recursive:true);
+    final tmp = File('${file.path}.tmp');
+    await tmp.writeAsString(jsonEncode(data),flush:true);
+    await tmp.rename(file.path);
+    try {
+      await _channel.invokeMethod<bool>('closeForRestore');
+    } catch (_) {
+      await file.delete();
+      rethrow;
+    }
+  }
+
+  static Future<void> _writeLegacy(SharedPreferences prefs, String key, dynamic value) async {
+    final bool ok;
+    if (value is String) { ok=await prefs.setString(key,value); }
+    else if (value is bool) { ok=await prefs.setBool(key,value); }
+    else if (value is int) { ok=await prefs.setInt(key,value); }
+    else if (value is double) { ok=await prefs.setDouble(key,value); }
+    else { ok=await prefs.setStringList(key,(value as List).cast<String>()); }
+    if (!ok) throw StateError('No se pudo guardar una preferencia');
+  }
+
+  static Future<void> _replaceLegacy(SharedPreferences prefs, Map<String,dynamic> values, {bool iptvOnly=false}) async {
+    for (final key in prefs.getKeys().toList()) {
+      if ((iptvOnly ? key.startsWith('vision_iptv_') : _portableKey(key)) && !values.containsKey(key)) {
+        if (!await prefs.remove(key)) throw StateError('No se pudo sustituir una preferencia');
+      }
+    }
+    for (final e in values.entries) { await _writeLegacy(prefs,e.key,e.value); }
+  }
+
+  static Future<void> _replaceCache(SharedPreferencesWithCache prefs, Map<String,dynamic> values) async {
+    for (final key in prefs.keys.toList()) {
+      if (_portableKey(key) && !values.containsKey(key)) await prefs.remove(key);
+    }
+    for (final e in values.entries) {
+      final v=e.value;
+      if (v is String) { await prefs.setString(e.key,v); }
+      else if (v is bool) { await prefs.setBool(e.key,v); }
+      else if (v is int) { await prefs.setInt(e.key,v); }
+      else if (v is double) { await prefs.setDouble(e.key,v); }
+      else { await prefs.setStringList(e.key,(v as List).cast<String>()); }
+    }
+  }
+
+  /// Applied once on a cold Android start, before any provider reads settings.
+  /// Pending plaintext exists only in private app storage and is deleted.
+  static Future<void> applyPending() async {
+    File? file;
+    try {
+      file=await _pendingFile();
+      if (!await file.exists()) return;
+      final data=_map(jsonDecode(await file.readAsString()));
+      if (await activeRecording()) throw const FormatException('Hay grabaciones activas');
+      final legacy=await SharedPreferences.getInstance();
+      await legacy.reload();
+      final previousLegacy=_legacyValues(legacy);
+      if (data['version']==1) {
+        final values=_prefsMap(data['legacy']);
+        if (values.keys.any((k)=>!k.startsWith('vision_iptv_'))) throw const FormatException('Copia IPTV no válida');
+        try { await _replaceLegacy(legacy,values,iptvOnly:true); }
+        catch (_) { await _replaceLegacy(legacy,previousLegacy); rethrow; }
+      } else {
+        _validate(data);
+        final cache=await BaseSharedPreferencesService.sharedCache();
+        await cache.reloadCache();
+        final previousCache=_cacheValues(cache);
+        final previousSmb=_map(await _smb.invokeMethod<Map>('backupConfig'));
+        final previousNative=_map(await _channel.invokeMethod<Map>('nativeExport'));
+        final db=(await AppDatabase.open(isTvos:false,preferences:cache)).database;
+        try {
+          await db.transaction(() async {
+            await db.restoreVisionIdentity(_map(data['identity']));
+            await _replaceLegacy(legacy,_prefsMap(data['legacy']));
+            await _replaceCache(cache,_prefsMap(data['preferences']));
+            CredentialVault.invalidateCache();
+            await _smb.invokeMethod<bool>('restoreBackupConfig',_map(data['smb']));
+            final native=_map(data['native']);
+            await _channel.invokeMethod<bool>('nativeRestore',native);
+            await legacy.setBool('vision_remote_restore_enabled',native['remoteEnabled']==true);
+          });
+        } catch (_) {
+          await _replaceLegacy(legacy,previousLegacy);
+          await _replaceCache(cache,previousCache);
+          CredentialVault.invalidateCache();
+          await _smb.invokeMethod<bool>('restoreBackupConfig',previousSmb);
+          await _channel.invokeMethod<bool>('nativeRestore',previousNative);
+          await legacy.setBool('vision_remote_restore_enabled',previousNative['remoteEnabled']==true);
+          rethrow;
+        } finally { await db.close(); }
+      }
+      await (await _statusFile()).writeAsString('Configuración restaurada correctamente.');
+    } catch (_) {
+      try { await (await _statusFile()).writeAsString('No se pudo completar la restauración. Revisa la copia y vuelve a intentarlo.'); } catch (_) {}
+    } finally {
+      if (file!=null) { try { if (await file.exists()) await file.delete(); } catch (_) {} }
+    }
+  }
+
+  static Future<bool> requestPublicPermission() async =>
+      !Platform.isAndroid || await _channel.invokeMethod<bool>('publicPermission') == true;
+
+  static Future<File> publicFile() async {
+    if (Platform.isAndroid) return File('$publicDirectory/$fileName');
+    final dir=await getDownloadsDirectory();
+    if (dir==null) throw const FileSystemException('No hay carpeta Descargas');
+    return File('${dir.path}/PlezyVision/$fileName');
+  }
+
+  static Future<List<File>> localBackups() async {
+    final target=await publicFile();
+    final files=<File>[];
+    try {
+      if (await target.parent.exists()) {
+        await for (final entry in target.parent.list()) {
+          if (entry is File && entry.path.toLowerCase().endsWith('.json')) files.add(entry);
+        }
+      }
+    } catch (_) {}
+    // Legacy private copies may be imported while the old installation still exists.
+    final external=Platform.isAndroid?await getExternalStorageDirectory():null;
+    final docs=await getApplicationDocumentsDirectory();
+    final prefs=await SharedPreferences.getInstance();
+    final saved=prefs.getString('vision_iptv_backup_path');
+    for (final candidate in [
+      if (saved!=null) File(saved),
+      if (external!=null) File('${external.path}/IPTV_backup.json'),
+      File('${docs.path}/IPTV_backup.json'),
+    ]) {
+      if (await candidate.exists() && !files.any((f)=>f.path==candidate.path)) files.add(candidate);
+    }
+    files.sort((a,b)=>a.path.compareTo(b.path));
+    return files;
+  }
+
+  static Future<Uint8List> readLocal(File file) async {
+    if (await file.length()>maxBytes) throw const FormatException('La copia supera 10 MB');
+    return file.readAsBytes();
+  }
+
+  static Future<void> writeLocal(File file, Uint8List bytes) async {
+    await file.parent.create(recursive:true);
+    final temp=File('${file.path}.tmp');
+    try {
+      await temp.writeAsBytes(bytes,flush:true);
+      await temp.rename(file.path);
+    } finally {
+      if (await temp.exists()) await temp.delete();
+    }
+  }
+
+  static Future<List<String>> networkBackups()=>VisionSmb.list();
+  static Future<Uint8List> readNetwork(String name)=>VisionSmb.read(name);
+  static Future<void> writeNetwork(Uint8List bytes,{required bool overwrite})=>
+      VisionSmb.write(fileName,bytes,overwrite:overwrite);
+}

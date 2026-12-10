@@ -21,6 +21,7 @@ import '../../providers/multi_server_provider.dart';
 import '../../services/playback_coordinator.dart';
 import '../../services/vision_smb.dart';
 import '../settings/vision_smb_settings_screen.dart';
+import '../settings/vision_backup_screen.dart';
 import 'package:crypto/crypto.dart';
 import 'package:qr_flutter/qr_flutter.dart';
 import '../video_player/player_output_format.dart';
@@ -3386,8 +3387,22 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
   Future<void> _refreshRemoteCatalog()async{
     if(!mounted||widget.settingsOnly||_preparingCatalog)return;
     try{
-      if(await _nativeRemote.invokeMethod<bool>('enabled')!=true||!mounted)return;
+      final prefs=await SharedPreferences.getInstance();
+      final restoring=prefs.getBool('vision_remote_restore_enabled')==true;
+      if(await _nativeRemote.invokeMethod<bool>('enabled')!=true&&!restoring)return;
+      if(!mounted)return;
       final signature=_remoteSettingsSignature();
+      if(restoring){
+        final key=prefs.getString('vision_remote_secret')??'';
+        if(key.isEmpty||widget.channels.isEmpty)return;
+        final path=await _writeRemoteCatalog(List<_Channel>.of(widget.channels));
+        if(await _nativeRemote.invokeMethod<bool>('start',{'secret':key,'catalog':path})==true){
+          await prefs.remove('vision_remote_restore_enabled');
+          _remoteCatalogSignature=signature;
+          await _readNativeRemoteState();
+        }
+        return;
+      }
       if(signature==_remoteCatalogSignature)return;
       await _writeRemoteCatalog(List<_Channel>.of(widget.channels));
       _remoteCatalogSignature=signature;
@@ -4815,6 +4830,12 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
     }
     if(key=='rec_before'||key=='rec_after'){await _chooseRecMargin(key=='rec_before');return;}
     if(key=='rec_manage'){await _manageRecordings();return;}
+    if (key == 'section_backup' && Platform.isAndroid) {
+      _externalPicker=true;
+      try { await Navigator.of(context).push(MaterialPageRoute(builder:(_)=>const VisionBackupScreen())); }
+      finally { _externalPicker=false; if(mounted)_playerFocus.requestFocus(); }
+      return;
+    }
     if (key == 'section_remote_help') { await _showIptvRemoteHelp(context); return; }
     if (_settingsSections.contains(key)) { setState(() { _settingsSection = key; _settingsIndex = 0; }); _resetSettingsScroll(); return; }
     if (key == 'back') { _closeSettings(); return; }
@@ -5978,7 +5999,16 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
       ]),
     ]))));
   }
-  Widget _recordingMark(_Channel c,_Programme p){final marker=_visionRecorder.marker(c,p);return marker=='rec'?Icon(Icons.fiber_manual_record,color:Colors.redAccent,size:13):marker=='scheduled'?Icon(Icons.schedule,color:_iptvColors.focus,size:13):SizedBox.shrink();}
+  Widget _recordingMark(_Channel c,_Programme p){
+    final marker=_visionRecorder.marker(c,p);
+    if(marker=='rec')return const Padding(padding:EdgeInsets.only(right:3),child:Icon(Icons.fiber_manual_record,color:Colors.redAccent,size:13));
+    if(marker!='scheduled')return const SizedBox.shrink();
+    return Padding(padding:const EdgeInsets.only(right:3),child:Container(
+      width:16,height:16,alignment:Alignment.center,
+      decoration:BoxDecoration(color:const Color(0xFFB91C1C),shape:BoxShape.circle,border:Border.all(color:Colors.white,width:1)),
+      child:const Icon(Icons.schedule,color:Colors.white,size:12),
+    ));
+  }
   Future<void> _manageRecordings() async {
     await _visionRecorder.initialize();
     if(!mounted)return;
@@ -8414,7 +8444,8 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
                           border: Border.all(color: _iptvLegacy(const Color(0xFF485467),_iptvColors.secondary)), borderRadius: BorderRadius.horizontal(left: programmes[j].start.isBefore(start) ? Radius.zero : const Radius.circular(6), right: programmes[j].stop.isAfter(end) ? Radius.zero : const Radius.circular(6))),
                         child: Align(alignment: Alignment.centerLeft, child: Row(children:[
                           if(_reminders.containsKey(_reminderId(channel,programmes[j])))Padding(padding:const EdgeInsets.only(right:3),child:Icon(Icons.notifications,size:13,color:focused && _inProgrammes && _programmeIndex == j ? _iptvColors.focusedText : Colors.amber)),
-                          Expanded(child:EpgColorText((_visionRecorder.marker(channel,programmes[j])=='rec'?'🔴 ':_visionRecorder.marker(channel,programmes[j])=='scheduled'?'◷ ':'')+programmes[j].title, maxLines: 2, overflow: TextOverflow.ellipsis,
+                          _recordingMark(channel,programmes[j]),
+                          Expanded(child:EpgColorText(programmes[j].title, maxLines: 2, overflow: TextOverflow.ellipsis,
                           style: TextStyle(color: focused && _inProgrammes && _programmeIndex == j ? _iptvColors.focusedText : _iptvColors.text, fontSize: 12)))])))),
                   if (focused && _inProgrammes && _programmeIndex < 0 && programmes.isNotEmpty)
                     Builder(builder: (_) {

@@ -230,6 +230,31 @@ class AppDatabase extends _$AppDatabase {
     return servers is List && servers.any((server) => server is Map && isPlaintext(server['accessToken']));
   }
 
+  /// Vision's encrypted user backup includes the identity rows and the matching
+  /// credential vault key from preferences, but never cached media or downloads.
+  Future<Map<String, Object?>> exportVisionIdentity() =>
+      transaction(_readProtectedIdentityRecoveryRows);
+
+  Future<void> restoreVisionIdentity(Map<String, dynamic> snapshot) async {
+    final connectionRows = _decodeRecoveryRows(snapshot, 'connections', ConnectionRow.fromJson);
+    final profileRows = _decodeRecoveryRows(snapshot, 'profiles', ProfileRow.fromJson);
+    final joinRows = _decodeRecoveryRows(snapshot, 'profileConnections', ProfileConnectionRow.fromJson);
+    await transaction(() async {
+      await delete(profileConnections).go();
+      await delete(profiles).go();
+      await delete(connections).go();
+      for (final row in connectionRows) {
+        await into(connections).insert(row.toCompanion(false));
+      }
+      for (final row in profileRows) {
+        await into(profiles).insert(row.toCompanion(false));
+      }
+      for (final row in joinRows) {
+        await into(profileConnections).insert(row.toCompanion(false));
+      }
+    });
+  }
+
   Future<Map<String, Object?>> _readIdentityRecoveryRows() async {
     final connectionRows = await (select(connections)..orderBy([(t) => OrderingTerm.asc(t.id)])).get();
     final profileRows = await (select(profiles)..orderBy([(t) => OrderingTerm.asc(t.id)])).get();
