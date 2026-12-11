@@ -1423,6 +1423,64 @@ class _GuideData {
   final Map<String, String> names;
 }
 
+// Shared, bounded RAM cache: stores raw XMLTV ids (not channel assignments).
+// A new player can reuse the last guide page without reopening the database.
+class _VisionGuideRamSource {
+  _VisionGuideRamSource(this.path,this.stamp);
+  final String path,stamp;
+  _GuideData? catalogue;
+  Future<_GuideData>? catalogueTask;
+  final pages=<String,List<_Programme>>{};
+}
+final _visionGuideRam=<String,_VisionGuideRamSource>{};
+final _visionGuideRamOrder=<String,(String,String)>{};
+final _visionGuidePrincipalRam=<String,_Channel>{};
+String? _visionGuidePrincipalSignature;
+const _visionGuideRamChannels=96;
+const _visionGuideRamProgrammes=12000;
+void _forgetGuideRam(String source){
+  _visionGuideRam.remove(source);
+  _visionGuideRamOrder.removeWhere((_,v)=>v.$1==source);
+}
+Future<_VisionGuideRamSource?> _guideRamSource(String source,String path)async{
+  try{
+    final stat=await File(path).stat();
+    if(stat.type!=FileSystemEntityType.file){_forgetGuideRam(source);return null;}
+    final stamp='${stat.modified.microsecondsSinceEpoch}:${stat.changed.microsecondsSinceEpoch}:${stat.size}';
+    final cached=_visionGuideRam[source];
+    if(cached!=null&&cached.path==path&&cached.stamp==stamp)return cached;
+    _forgetGuideRam(source);
+    final next=_VisionGuideRamSource(path,stamp);
+    _visionGuideRam[source]=next;
+    while(_visionGuideRam.length>8){_forgetGuideRam(_visionGuideRam.keys.first);}
+    return next;
+  }catch(_){_forgetGuideRam(source);return null;}
+}
+Future<_GuideData> _guideRamCatalogue(String source,_VisionGuideRamSource ram)async{
+  if(ram.catalogue!=null)return ram.catalogue!;
+  final task=ram.catalogueTask??=compute(_readIndexedGuide,(ram.path,<String>[],true));
+  try{
+    final data=await task;
+    if(identical(_visionGuideRam[source],ram))ram.catalogue=data;
+    return data;
+  }finally{if(identical(ram.catalogueTask,task))ram.catalogueTask=null;}
+}
+void _touchGuideRam(String source,String id){
+  final key=_epgKey(source,id);
+  _visionGuideRamOrder.remove(key);
+  _visionGuideRamOrder[key]=(source,id);
+}
+void _storeGuideRam(String source,_VisionGuideRamSource ram,Map<String,List<_Programme>> pages){
+  if(!identical(_visionGuideRam[source],ram))return;
+  for(final p in pages.entries){ram.pages[p.key]=p.value;_touchGuideRam(source,p.key);}
+  var total=_visionGuideRam.values.fold<int>(0,(n,v)=>n+v.pages.values.fold<int>(0,(m,p)=>m+p.length));
+  while(_visionGuideRamOrder.length>_visionGuideRamChannels||total>_visionGuideRamProgrammes){
+    if(_visionGuideRamOrder.isEmpty)break;
+    final key=_visionGuideRamOrder.keys.first,old=_visionGuideRamOrder.remove(key)!;
+    total-=_visionGuideRam[old.$1]?.pages.remove(old.$2)?.length??0;
+  }
+}
+
 // Import one XML element at a time into a disk-backed index. Never build a
 // document tree or retain the whole decompressed XMLTV in the Dart heap.
 Future<int> _indexGuide((String, String) input) async {
@@ -2264,6 +2322,30 @@ Future<List<VisionDiscoverSport>> loadVisionDiscoverSports()async{
   final byId={for(final c in channels)c.favoriteId:c};
   final last=custom['lastWorkingSources'];
   final preferLast=custom['failoverEnabled']!=false&&custom['preferLastSource']==true;
+  final logoCatalogues=<String,Map<String,String>>{};
+  Future<Map<String,String>> logoCatalogue(String url)async{
+    if(url.isEmpty)return const {};
+    if(logoCatalogues.containsKey(url))return logoCatalogues[url]!;
+    final path='${cache.path}/vision_epg_${_sourceId(url)}.sqlite';
+    try{
+      final ram=await _guideRamSource(url,path);
+      if(ram!=null)return logoCatalogues[url]=(await _guideRamCatalogue(url,ram)).logos;
+    }catch(_){}
+    return logoCatalogues[url]=const {};
+  }
+  Future<String> sportSourceLogo(_Channel source,_Channel logical)async{
+    final principal=byId[principals[logical.favoriteId]]??logical;
+    final choices=custom['logos'] as Map?;
+    final choice=choices?[source.favoriteId] as String? ?? choices?[principal.favoriteId] as String? ?? prefs.getString('vision_iptv_logo_source')??'epg';
+    if(choice=='m3u'&&source.logo.isNotEmpty)return source.logo;
+    final sourceId=overrides[source.favoriteId] as String? ?? source.tvgId;
+    var epg=(await logoCatalogue(source.epgSource))[sourceId]??'';
+    if(epg.isEmpty){
+      final id=overrides[principal.favoriteId] as String? ?? principal.tvgId;
+      epg=(await logoCatalogue(principal.epgSource))[id]??'';
+    }
+    return epg.isNotEmpty?epg:source.logo;
+  }
   // Match IPTV's source order and remembered-source preference without
   // changing the logical channel used by the EPG or persisted reminders.
   _Channel initialSource(_Channel c){
@@ -2323,7 +2405,7 @@ Future<List<VisionDiscoverSport>> loadVisionDiscoverSports()async{
     final source=initialSource(c);
     final ids=associationMembers[c.favoriteId]??[c.favoriteId];
     result.add(VisionDiscoverSport(channel,available.first.$3,eventId,reminded:reminded,
-      sourceName:source.name,sourceLogo:source.logo,sourceList:source.sourceName,sourceGroup:source.group,
+      sourceName:source.name,sourceLogo:await sportSourceLogo(source,c),sourceList:source.sourceName,sourceGroup:source.group,
       sourceCount:ids.length,favorite:ids.any(favorites.contains)));
   }
   result.sort((a,b){if(a.live!=b.live)return a.live?-1:1;return a.channel.start!.compareTo(b.channel.start!);});
@@ -2947,6 +3029,11 @@ class _VisionIptvScreenState extends State<VisionIptvScreen> implements Focusabl
       final effective = individual.isNotEmpty ? individual : _epgUrl;
       if (effective.isNotEmpty && effective != resume.epgSource) _resumeChannel = resume.withSource(resume.source, resume.sourceName, effective);
     }
+    if(!widget.settingsOnly){
+      // Warm start only touches files whose guide was already in RAM.
+      await _restoreWarmGuide();
+      if(!mounted)return;
+    }
     _restoring = false;
     if (widget.settingsOnly) { if (mounted) setState(() => _settingsPrefs = prefs); return; }
     if (!widget.settingsOnly && _openWhenLoaded && !_guideOpen) { _scheduleEntry(); return; }
@@ -3079,7 +3166,7 @@ class _VisionIptvScreenState extends State<VisionIptvScreen> implements Focusabl
           onAssociationsChanged: () async {_setAssociationPrincipals(custom);await _requestGuidePage(_requestedGuideChannels);},
           epgPrincipal: _epgPrincipal,
           onBulkAssignEpg: _bulkAssignEpg,
-          onAssignEpg: (c, id) async { c=_epgPrincipal(c); if (id == null) { _epgOverrides.remove(c.favoriteId); } else { _epgOverrides[c.favoriteId] = id; } final prefs = await SharedPreferences.getInstance(); await prefs.setString('vision_iptv_epg_overrides', jsonEncode(_epgOverrides)); await _reloadIndexedGuide(); },
+          onAssignEpg: (c, id) async { c=_epgPrincipal(c); if (id == null) { _epgOverrides.remove(c.favoriteId); } else { _epgOverrides[c.favoriteId] = id; } final prefs = await SharedPreferences.getInstance(); await prefs.setString('vision_iptv_epg_overrides', jsonEncode(_epgOverrides)); await _requestGuidePage(_requestedGuideChannels); visionDiscoverIptvChanged.value++; },
           useExoPlayer: _useExoPlayer, tunneling: _tunneling, buffer: _buffer, forceHls: _forceHls ));
 
   Future<int> _bulkAssignEpg(Map<_Channel,String> assignments) async {
@@ -3249,8 +3336,47 @@ class _VisionIptvScreenState extends State<VisionIptvScreen> implements Focusabl
     hits.sort((a,b)=>a.programme!.start.compareTo(b.programme!.start));
     return hits.take(300).toList();
   }
+  Future<void> _restoreWarmGuide()async{
+    if(_visionGuideRam.isEmpty||!mounted)return;
+    final sources=<String>{for(final c in _channels)c.epgSource,if(_resumeChannel!=null)_resumeChannel!.epgSource,
+      for(final l in _lists.where((v)=>v['active']=='true')) (l['epg']??'').isNotEmpty?l['epg']!:_epgUrl}..remove('');
+    if(_associationCatalog.isEmpty&&_visionGuidePrincipalSignature==_listSignature){
+      _associationCatalog={..._visionGuidePrincipalRam};
+    }
+    if(widget.discoverChannel!=null){
+      for(final c in widget.discoverChannel!.sources){_associationCatalog.putIfAbsent(c.favoriteId,()=>c);}
+    }
+    final programmes=<String,List<_Programme>>{},logos=<String,String>{};
+    final catalogues=<String,Map<String,String>>{};
+    final generation=_guideGeneration;
+    for(final source in sources){
+      final cached=_visionGuideRam[source];
+      if(cached==null)continue;
+      final ram=await _guideRamSource(source,cached.path);
+      if(!mounted||generation!=_guideGeneration)return;
+      if(ram==null||!identical(ram,cached))continue;
+      _guidePaths[source]=ram.path;
+      if(ram.catalogue!=null){
+        catalogues[source]=ram.catalogue!.names;
+        for(final e in ram.catalogue!.logos.entries){logos[_epgKey(source,e.key)]=e.value;}
+      }
+      for(final e in ram.pages.entries){programmes[_epgKey(source,e.key)]=e.value;}
+    }
+    if(!mounted||generation!=_guideGeneration)return;
+    if(catalogues.isNotEmpty){_epgCatalogues.addAll(catalogues);_epgLogos={..._epgLogos,...logos};}
+    if(programmes.isNotEmpty&&_guide.isEmpty){_guide=programmes;_guideNotifier.value=programmes;}
+  }
+
   Future<void> _requestGuidePage(List<_Channel> channels) async {
     _requestedGuideChannels = channels.take(32).toList();
+    if(_visionGuidePrincipalSignature!=_listSignature){_visionGuidePrincipalRam.clear();_visionGuidePrincipalSignature=_listSignature;}
+    for(final c in _requestedGuideChannels){
+      final p=_epgPrincipal(c);
+      if(_associationPrincipals[c.favoriteId]==p.favoriteId){
+        _visionGuidePrincipalRam.remove(p.favoriteId);_visionGuidePrincipalRam[p.favoriteId]=p;
+      }
+    }
+    while(_visionGuidePrincipalRam.length>96){_visionGuidePrincipalRam.remove(_visionGuidePrincipalRam.keys.first);}
     _guidePageVersion++;
     _guidePagePending = true;
     if (_readingGuidePage) return;
@@ -3265,12 +3391,38 @@ class _VisionIptvScreenState extends State<VisionIptvScreen> implements Focusabl
           if (principal.epgSource.isNotEmpty) (bySource[principal.epgSource] ??= {}).add(_rawEpgId(c));
         }
         final programmes = <String,List<_Programme>>{};
+        // Publish hits before disk I/O, then fetch only the missing XMLTV ids.
+        for(final entry in bySource.entries){
+          final ram=_visionGuideRam[entry.key];
+          if(ram==null||ram.path!=_guidePaths[entry.key])continue;
+          for(final id in entry.value){
+            final page=ram.pages[id];
+            if(page!=null){programmes[_epgKey(entry.key,id)]=page;_touchGuideRam(entry.key,id);}
+          }
+        }
+        if(programmes.isNotEmpty&&mounted&&generation==_guideGeneration&&version==_guidePageVersion){
+          _guide=programmes;_guideNotifier.value=Map.of(programmes);
+        }
         for (final entry in bySource.entries) {
           final path = _guidePaths[entry.key];
           if (path == null) continue;
           try {
-            final data = await compute(_readIndexedGuide,(path,entry.value.toList(),false));
-            for (final p in data.programmes.entries) programmes[_epgKey(entry.key,p.key)] = p.value;
+            final ram=await _guideRamSource(entry.key,path);
+            if(!mounted||generation!=_guideGeneration||version!=_guidePageVersion)break;
+            if(ram==null){for(final id in entry.value){programmes.remove(_epgKey(entry.key,id));}continue;}
+            final missing=<String>[];
+            for(final id in entry.value){
+              final key=_epgKey(entry.key,id),page=ram.pages[id];
+              if(page==null){programmes.remove(key);missing.add(id);}
+              else{programmes[key]=page;_touchGuideRam(entry.key,id);}
+            }
+            if(missing.isNotEmpty){
+              final data=await compute(_readIndexedGuide,(path,missing,false));
+              if(identical(_visionGuideRam[entry.key],ram)){
+                _storeGuideRam(entry.key,ram,data.programmes);
+                for(final p in data.programmes.entries)programmes[_epgKey(entry.key,p.key)]=p.value;
+              }
+            }
           } catch (_) {}
           if (!mounted || generation != _guideGeneration || version != _guidePageVersion) break;
         }
@@ -3290,7 +3442,9 @@ class _VisionIptvScreenState extends State<VisionIptvScreen> implements Focusabl
     final catalogues = <String,Map<String,String>>{};
     for (final entry in _guidePaths.entries.toList()) {
       try {
-        final data = await compute(_readIndexedGuide,(entry.value,<String>[],true));
+        final ram=await _guideRamSource(entry.key,entry.value);
+        if(ram==null)continue;
+        final data=await _guideRamCatalogue(entry.key,ram);
         if (!mounted || generation != _guideGeneration) return;
         catalogues[entry.key] = data.names;
         for (final l in data.logos.entries) logos[_epgKey(entry.key,l.key)] = l.value;
@@ -3341,6 +3495,7 @@ class _VisionIptvScreenState extends State<VisionIptvScreen> implements Focusabl
             if (_guidePaths[url] != cache.path) changed = true;
             _guidePaths[url] = cache.path;
             final updated = await cache.lastModified();
+            if(cacheOnly)continue;
             final needsSportsIndex=(prefs.getStringList(_sportsPref)??const <String>[]).isNotEmpty && !await compute(_sportsIndexReady,cache.path);
             if (!force && !needsSportsIndex && (!automatic || hours == 0 || DateTime.now().difference(updated) < Duration(hours:hours))) continue;
           }
@@ -3358,6 +3513,7 @@ class _VisionIptvScreenState extends State<VisionIptvScreen> implements Focusabl
           final count = await compute(_indexGuide, (xml.path, temp.path));
           debugPrint('[VisionIPTV] indexed $count programmes');
           await temp.rename(cache.path);
+          _forgetGuideRam(url);
           if (!mounted || signature != _loadedPlaylist) return;
           _guidePaths[url] = cache.path;
           changed = true;
@@ -3369,7 +3525,7 @@ class _VisionIptvScreenState extends State<VisionIptvScreen> implements Focusabl
         if (automatic) break;
       }
       if (mounted && signature == _loadedPlaylist) {
-        if (changed || (!automatic && _guide.isEmpty)) await _reloadIndexedGuide();
+        if (changed || (!automatic && _guidePaths.isNotEmpty && _epgCatalogues.isEmpty)) await _reloadIndexedGuide();
         if(changed)visionDiscoverIptvChanged.value++;
         DateTime? oldest;
         for (final url in sources) { final path = _guidePaths[url]; if (path == null) continue; try { final updated = await File(path).lastModified(); if (oldest == null || updated.isBefore(oldest)) oldest = updated; } catch (_) {} }
@@ -3555,7 +3711,16 @@ class _VisionIptvScreenState extends State<VisionIptvScreen> implements Focusabl
       final sources = channels.map((c) => c.epgSource).toSet();
       _guidePaths.removeWhere((k,v) => !sources.contains(k));
       _playlistGroups.removeWhere((k,v) => !active.any((l) => _playlistKey(l) == k));
-      if (!background) { _guide = {}; _guideNotifier.value = {}; _epgCatalogues.clear(); _epgLogos = {}; }
+      if (!background) {
+        // Keep only raw cached pages from active sources; assignments are
+        // resolved anew against the current channel catalogue.
+        final validKeys=<String>{for(final c in channels)_resolvedEpgId(c)};
+        _guide=Map.of(_guide)..removeWhere((k,_)=>!validKeys.contains(k));
+        _guideNotifier.value=_guide;
+        _epgCatalogues.removeWhere((k,_)=>!sources.contains(k));
+        await _restoreWarmGuide();
+        if(!mounted)return;
+      }
       if (_openWhenLoaded && !_guideOpen) _scheduleEntry();
       if (!background) unawaited(_loadGuide(cacheOnly:true));
     } catch (_) {
@@ -4183,6 +4348,7 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
         if (_verticalGuide) { _verticalChannelIndex = _channelIndex; _verticalGroupKey=_tunedGroup??_verticalGroupKey??_groupKey(_channel.source,_channel.group); _syncVerticalProgramme(reset:true); }
       });
       _queueRemoteCatalog();
+      _scheduleGuidePage();
       _scrollPreview();
       if (_verticalGuide) _scrollVerticalBoth();
     } catch (_) {
