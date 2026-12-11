@@ -52,6 +52,7 @@ import '../profiles/profile.dart';
 import '../profiles/profile_activation.dart';
 import '../profiles/profile_avatar.dart';
 import '../services/settings_service.dart';
+import '../services/vision_football_api.dart';
 import '../services/playback_track_preview.dart';
 import '../providers/account_preferences_controller.dart';
 import '../widgets/settings_builder.dart';
@@ -509,6 +510,68 @@ class _DiscoverScreenState extends State<DiscoverScreen>
   List<VisionDiscoverSport> _sports=[];
   List<MediaItem> _sportsItems=[];
   VisionDiscoverSport? _sportsSelected;
+  Timer? _footballTimer;
+  int _footballGeneration=0;
+  String? _footballEventId;
+  VisionFootballFixture? _footballScore;
+  bool _footballTest=false;
+  bool _footballEligible(VisionDiscoverSport e)=>VisionFootballFixture.normalize(e.sport)=='futbol';
+  bool _footballActive(String id,int generation)=>mounted&&!_liveDisposed&&_isTabVisible&&!_openingLive&&
+      _footballGeneration==generation&&_sportsSelected?.id==id&&_footballEligible(_sportsSelected!)&&
+      _tvBrowseRailKey.currentState?.hasRailFocus==true&&ModalRoute.of(context)?.isCurrent==true&&
+      (WidgetsBinding.instance.lifecycleState==null||WidgetsBinding.instance.lifecycleState==AppLifecycleState.resumed);
+  void _stopFootball(){
+    _footballTimer?.cancel();_footballTimer=null;_footballGeneration++;_footballEventId=null;_footballScore=null;_footballTest=false;
+  }
+  void _startFootball(VisionDiscoverSport event){
+    if(!mounted||!_isTabVisible||_openingLive||_tvBrowseRailKey.currentState?.hasRailFocus!=true||ModalRoute.of(context)?.isCurrent!=true||!_footballEligible(event)||_footballEventId==event.id)return;
+    _stopFootball();
+    _footballEventId=event.id;
+    final generation=_footballGeneration;
+    _footballTimer=Timer(const Duration(seconds:1),()=>unawaited(_pollFootball(event.id,generation)));
+  }
+  Future<void> _pollFootball(String id,int generation)async{
+    bool active()=>_footballActive(id,generation);
+    if(!active()){if(generation==_footballGeneration&&mounted)setState(_stopFootball);return;}
+    try{
+      final settings=await VisionFootballApi.settings();
+      if(!active())return;
+      final event=_sportsSelected!;
+      if(!settings.enabled||(!settings.test&&!event.live)){
+        if(_footballScore!=null)setState(()=>_footballScore=null);
+        return;
+      }
+      bool queryActive()=>active()&&(settings.test||_sportsSelected!.live);
+      final fixtures=await VisionFootballApi.liveFixtures(queryActive);
+      if(!queryActive())return;
+      VisionFootballFixture? score;
+      if(settings.test){
+        score=fixtures.isNotEmpty?fixtures.first:await VisionFootballApi.recentExample(queryActive);
+      }else{
+        score=VisionFootballFixture.match(fixtures,epgPlainText(event.channel.programme),event.channel.start!,event.channel.stop!);
+      }
+      if(!queryActive())return;
+      setState((){_footballScore=score;_footballTest=settings.test;});
+    }catch(_){if(active())setState(()=>_footballScore=null);}
+    finally{
+      if(active())_footballTimer=Timer(VisionFootballApi.interval,()=>unawaited(_pollFootball(id,generation)));
+      else if(generation==_footballGeneration&&mounted)setState(_stopFootball);
+    }
+  }
+
+  Widget _footballStrip(VisionFootballFixture score,double height){
+    Widget crest(String url)=>SizedBox(width:height,height:height,child:url.startsWith('https://')
+      ? Image.network(url,fit:BoxFit.contain,cacheWidth:96,errorBuilder:(_,__,___)=>const Icon(Icons.shield_outlined,color:Colors.white70))
+      : const Icon(Icons.shield_outlined,color:Colors.white70));
+    return SizedBox(height:height,child:Row(children:[
+      crest(score.homeLogo),const SizedBox(width:8),
+      Text('${score.homeGoals} – ${score.awayGoals}',style:const TextStyle(color:Colors.white,fontSize:23,fontWeight:FontWeight.bold)),
+      const SizedBox(width:8),crest(score.awayLogo),
+      const SizedBox(width:12),Text(score.clock,style:const TextStyle(color:Color(0xFF90CAF9),fontSize:13,fontWeight:FontWeight.w600)),
+      if(_footballTest)...[const SizedBox(width:10),Expanded(child:Text('PRUEBA · ${score.home} – ${score.away}',maxLines:2,overflow:TextOverflow.ellipsis,style:const TextStyle(color:Colors.amber,fontSize:11,height:1.15)))],
+    ]));
+  }
+
   bool _sportsLoading=false,_sportsReload=false;
   int _sportsDays=3;
   Timer? _sportsReminderTimer;
@@ -527,7 +590,7 @@ class _DiscoverScreenState extends State<DiscoverScreen>
         final selected=_sportsSelected;
         final updated=selected==null?null:events.where((e)=>e.id==selected.id).firstOrNull;
         _sports=events;
-        if(updated!=null&&selected!.sourceSignature!=updated.sourceSignature){setState(()=>_sportsSelected=updated);}
+        if(updated!=null){if(selected!.sourceSignature!=updated.sourceSignature){setState(()=>_sportsSelected=updated);}else{_sportsSelected=updated;} _startFootball(updated);}
         return;
       }
       if(_sportsSelected!=null&&!events.any((e)=>e.id==_sportsSelected!.id))_leaveLiveRow();
@@ -535,6 +598,7 @@ class _DiscoverScreenState extends State<DiscoverScreen>
         _sports=events;_sportsItems=next;_sportsDays=days;_tvBrowseHubsCache=null;
         if(_sportsSelected!=null){_sportsSelected=events.where((e)=>e.id==_sportsSelected!.id).firstOrNull;}
       });
+      if(_sportsSelected!=null)_startFootball(_sportsSelected!);
     }catch(_){}finally{
       _sportsLoading=false;
       if(_sportsReload&&!_liveDisposed){_sportsReload=false;unawaited(_loadSportsRow());}
@@ -615,7 +679,7 @@ class _DiscoverScreenState extends State<DiscoverScreen>
     _pendingTvBrowseRailFocus=false;
     ++_liveFocusGeneration;
     if(!rail.prepareItemFocus(hub,_liveItems[index])){_preparedLiveReturn=null;return false;}
-    setState((){_liveSelected=_liveChannels[index];_recordingSelected=null;_sportsSelected=null;_livePlaying=true;_liveTransition=false;});
+    setState((){_stopFootball();_liveSelected=_liveChannels[index];_recordingSelected=null;_sportsSelected=null;_livePlaying=true;_liveTransition=false;});
     // Prepare layout without moving the native video until Discover is visible.
     await WidgetsBinding.instance.endOfFrame;
     await WidgetsBinding.instance.endOfFrame;
@@ -647,7 +711,7 @@ class _DiscoverScreenState extends State<DiscoverScreen>
           if(hub!=null&&rail!=null){
             ++_liveFocusGeneration;
             _pendingTvBrowseRailFocus=false;
-            setState((){_liveSelected=_liveChannels[index];_recordingSelected=null;_sportsSelected=null;_livePlaying=true;_liveTransition=false;});
+            setState((){_stopFootball();_liveSelected=_liveChannels[index];_recordingSelected=null;_sportsSelected=null;_livePlaying=true;_liveTransition=false;});
             if(!rail.prepareItemFocus(hub,_liveItems[index]))continue;
             rail.requestFocus();
             consumeVisionDiscoverReturn(id);
@@ -687,7 +751,7 @@ class _DiscoverScreenState extends State<DiscoverScreen>
     if(_preparedLiveReturn!=null&&visionDiscoverReturnId==_preparedLiveReturn)return;
     if (_liveDisposed || !mounted || (_liveSelected == null && _recordingSelected==null && _sportsSelected==null && !_liveTransition)) return;
     final generation = ++_liveFocusGeneration;
-    setState(() { _liveSelected = null; _recordingSelected=null; _sportsSelected=null; _livePlaying = false; _liveTransition = true; });
+    setState(() { _stopFootball(); _liveSelected = null; _recordingSelected=null; _sportsSelected=null; _livePlaying = false; _liveTransition = true; });
     WidgetsBinding.instance.addPostFrameCallback((_) async {
       await waitVisionDiscoverPreviewClosed();
       if (mounted && !_liveDisposed && generation == _liveFocusGeneration) setState(() => _liveTransition = false);
@@ -699,13 +763,14 @@ class _DiscoverScreenState extends State<DiscoverScreen>
     if(si>=0){
       if(!_isTabVisible||_liveDisposed||_tvBrowseRailKey.currentState?.hasRailFocus!=true||ModalRoute.of(context)?.isCurrent!=true)return;
       final event=_sports[si];
-      if(_sportsSelected?.id==event.id)return;
+      if(_sportsSelected?.id==event.id){_startFootball(event);return;}
       ++_liveFocusGeneration;
-      setState((){_sportsSelected=event;_liveSelected=null;_recordingSelected=null;_livePlaying=false;_liveTransition=false;});
+      setState((){_stopFootball();_sportsSelected=event;_liveSelected=null;_recordingSelected=null;_livePlaying=false;_liveTransition=false;});
+      _startFootball(event);
       unawaited(PlexTrailerPreview.stop());unawaited(SeriesAmbienceSession.stopForPlayback());return;
     }
     final ri=_recordingItems.indexWhere((i)=>i.id==item.id);
-    if(ri>=0){if(_openingLive||!_isTabVisible||_liveDisposed||_tvBrowseRailKey.currentState?.hasRailFocus!=true||ModalRoute.of(context)?.isCurrent!=true)return;final r=_recordings[ri];if(_recordingSelected?.id==r.id)return;unawaited(SeriesAmbienceSession.stopForPlayback());++_liveFocusGeneration;setState((){_liveSelected=null;_recordingSelected=r;_sportsSelected=null;_livePlaying=_liveAuto;_liveTransition=false;});unawaited(PlexTrailerPreview.stop());return;}
+    if(ri>=0){if(_openingLive||!_isTabVisible||_liveDisposed||_tvBrowseRailKey.currentState?.hasRailFocus!=true||ModalRoute.of(context)?.isCurrent!=true)return;final r=_recordings[ri];if(_recordingSelected?.id==r.id)return;unawaited(SeriesAmbienceSession.stopForPlayback());++_liveFocusGeneration;setState((){_stopFootball();_liveSelected=null;_recordingSelected=r;_sportsSelected=null;_livePlaying=_liveAuto;_liveTransition=false;});unawaited(PlexTrailerPreview.stop());return;}
     final index = _liveItems.indexWhere((i) => i.id == item.id);
     if (index < 0) { _leaveLiveRow(); _setSpotlightItem(item); return; }
     if (_openingLive || _restoringLiveReturn || !_isTabVisible || _liveDisposed || _tvBrowseRailKey.currentState?.hasRailFocus != true || ModalRoute.of(context)?.isCurrent != true) return;
@@ -713,7 +778,7 @@ class _DiscoverScreenState extends State<DiscoverScreen>
     if (_liveSelected?.id == channel.id) return;
     unawaited(SeriesAmbienceSession.stopForPlayback());
     ++_liveFocusGeneration;
-    setState(() { _liveSelected = channel; _recordingSelected=null; _sportsSelected=null; _livePlaying = _liveAuto; _liveTransition = false; });
+    setState(() { _stopFootball(); _liveSelected = channel; _recordingSelected=null; _sportsSelected=null; _livePlaying = _liveAuto; _liveTransition = false; });
     unawaited(PlexTrailerPreview.stop());
   }
   Future<bool> _activateLiveItem(MediaItem item) async {
@@ -780,8 +845,21 @@ class _DiscoverScreenState extends State<DiscoverScreen>
             if (channel.subtitle.isNotEmpty) EpgColorText(channel.subtitle, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(color: Colors.white70, fontSize: 12)),
             const SizedBox(height: 8),
             Flexible(child: LayoutBuilder(builder: (context, bounds) {
-              final lines = (bounds.maxHeight / 19.0).floor().clamp(1, 5).toInt();
-              return EpgColorText(channel.description, maxLines: lines, overflow: TextOverflow.ellipsis, style: const TextStyle(color: Colors.white70, fontSize: 14, height: 19 / 14));
+              final score=sport!=null&&_footballEventId==sport.id&&(_footballTest||sport.live)?_footballScore:null;
+              if(score==null||bounds.maxHeight<26){
+                final lines=(bounds.maxHeight/19.0).floor().clamp(1,5).toInt();
+                return EpgColorText(channel.description,maxLines:lines,overflow:TextOverflow.ellipsis,style:const TextStyle(color:Colors.white70,fontSize:14,height:19/14));
+              }
+              final scoreHeight=math.min(34.0,bounds.maxHeight);
+              final descriptionHeight=math.max(0.0,bounds.maxHeight-scoreHeight-4);
+              final lines=(descriptionHeight/19.0).floor().clamp(1,5).toInt();
+              return Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
+                _footballStrip(score,scoreHeight),
+                if(descriptionHeight>=19)...[
+                  const SizedBox(height:4),
+                  Flexible(child:EpgColorText(channel.description,maxLines:lines,overflow:TextOverflow.ellipsis,style:const TextStyle(color:Colors.white70,fontSize:14,height:19/14))),
+                ],
+              ]);
             })),
           ])),
         Positioned(top: videoTop, right: videoRight, width: videoWidth, height: videoHeight,
@@ -1551,6 +1629,7 @@ class _DiscoverScreenState extends State<DiscoverScreen>
     visionDiscoverRecordingsChanged.removeListener(_recordingRowChanged);
     _liveRefreshTimer?.cancel();
     _sportsReminderTimer?.cancel();
+    _stopFootball();
     HardwareKeyboard.instance.removeHandler(_onContinueCycleRemoteKey);
     _continueCycleTimer?.cancel();
     _discover.removeListener(_onDiscoverChanged);

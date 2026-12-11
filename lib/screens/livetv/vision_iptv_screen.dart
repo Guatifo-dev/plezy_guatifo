@@ -5302,12 +5302,13 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
       if(!mounted)return;
       final enabled=prefs.getBool(VisionFootballApi.enabledPref)??false;
       final choice=await _consultationDialog<int>(builder:(_)=>_VisionReminderMenu(
-        title:'Marcadores de fútbol',subtitle:'API-Football · Solo fútbol · Diagnóstico inicial',initialIndex:selected,
+        title:'Marcadores de fútbol',subtitle:'API-Football · Solo fútbol',initialIndex:selected,
         rows:[
           (0,'Activar marcadores',enabled?'Sí':'No',Icons.sports_soccer),
           (1,'Clave API-Football',key.isEmpty?'Sin configurar':'Guardada · ••••••••',Icons.key),
           (2,'Comprobar conexión API',VisionFootballApi.quota,Icons.cloud_done),
           (3,'Probar partidos en directo','Una consulta a la API',Icons.scoreboard),
+          (4,'Modo de prueba con datos reales',(prefs.getBool(VisionFootballApi.testPref)??false)?'Activado':'Desactivado',Icons.science_outlined),
         ]));
       if(choice==null||!mounted)return;
       selected=choice;
@@ -5343,6 +5344,9 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
           try{await VisionFootballApi.saveKey(value);visionDiscoverIptvChanged.value++;}
           catch(_){if(mounted)await _consultationDialog<int>(builder:(_)=>const _VisionReminderMenu(title:'No se pudo guardar la clave',subtitle:'Comprueba el formato de la clave API.',rows:[(0,'OK','',Icons.check)]));}
         }
+      }else if(choice==4){
+        if(key.isEmpty){await _consultationDialog<int>(builder:(_)=>const _VisionReminderMenu(title:'Introduce la clave API primero',rows:[(0,'OK','',Icons.check)]));}
+        else{final testing=!(prefs.getBool(VisionFootballApi.testPref)??false);await prefs.setBool(VisionFootballApi.testPref,testing);if(testing)await prefs.setBool(VisionFootballApi.enabledPref,true);visionDiscoverIptvChanged.value++;}
       }else if(choice==2||choice==3){
         if(!mounted)return;
         await _consultationDialog<void>(builder:(_)=>_VisionFootballDiagnostic(live:choice==3));
