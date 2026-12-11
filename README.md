@@ -14,7 +14,19 @@ Cliente de Plex basado en [Plezy](https://github.com/edde746/plezy), adaptado y 
 
 ---
 
-## Nueva versión 2.1.0 — Failover automático, Grabaciones, Timeshift y Chase Play
+## Nueva versión 2.2.0 — Deportes en Discover, PiP y mejoras de IPTV
+
+- **Deportes en Discover:** eventos en directo y próximos, con pósteres, selección de deportes, horizonte de hasta siete días, recordatorios e información de fuentes.
+- **PiP IPTV:** dos canales y control de foco, audio y posición mediante el mando.
+- **EPG:** asignación automática por grupos con revisión manual y caché compartida para acelerar el regreso a IPTV.
+- **Reproducción:** transiciones entre Discover e IPTV más fluidas, failover y última fuente válida.
+- **Grabaciones:** recuperación de interrupciones, diagnósticos y gestión mejorada.
+- **Copias de seguridad:** configuración unificada y restauración mejorada.
+- **PlezyVision Remote:** servidor nativo opcional para el cliente móvil independiente.
+
+[Consultar todas las novedades de 2.2.0](CHANGELOG.md#220--11-de-diciembre-de-2026)
+
+## Versión 2.1.0 — Failover automático, Grabaciones, Timeshift y Chase Play
 
 **La gran novedad: Failover inteligente.** Asocia varias fuentes de un canal, incluso de distintos proveedores, para que Plezy Vision pueda cambiar automáticamente a una alternativa cuando la reproducción falla, manteniendo el nombre, el logo y la EPG del canal.
 

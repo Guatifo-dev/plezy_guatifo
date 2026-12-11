@@ -210,7 +210,7 @@ jobs:
       - name: Build release APK (persistent signing)
         env:
           GUA_ARM32: "1"
-        run: flutter build apk --release --target-platform android-arm --build-number="$((160 + GITHUB_RUN_NUMBER))" --build-name=2.1.0 --dart-define=GIT_COMMIT=${{ github.sha }}
+        run: flutter build apk --release --target-platform android-arm --build-number="$((160 + GITHUB_RUN_NUMBER))" --build-name=2.2.0 --dart-define=GIT_COMMIT=${{ github.sha }}
 
       - name: Publish APK artifact
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
@@ -284,4 +284,19 @@ jobs:
             --repo "$GITHUB_REPOSITORY" \
             --target "$GITHUB_SHA" \
             --title "Plezy Vision 2.1.0" \
+            --notes-file /tmp/plezyvision-release.md
+
+      - name: Publish Plezy Vision v2.2.0 release
+        if: ${{ github.ref == 'refs/heads/main' && contains(github.event.head_commit.message, '[publish-v2.2.0]') }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          cp build/app/outputs/flutter-apk/app-release.apk build/app/outputs/flutter-apk/PlezyVision-2.2.0.apk
+          awk '/^## 2\.2\.0 / {emit=1} /^## 2\.1\.0 / {emit=0} emit' CHANGELOG.md > /tmp/plezyvision-release.md
+          test -s /tmp/plezyvision-release.md
+          gh release create v2.2.0 build/app/outputs/flutter-apk/PlezyVision-2.2.0.apk \
+            --repo "$GITHUB_REPOSITORY" \
+            --target "$GITHUB_SHA" \
+            --title "Plezy Vision 2.2.0 — Deportes en Discover, PiP y mejoras de IPTV" \
             --notes-file /tmp/plezyvision-release.md

@@ -6,7 +6,7 @@ import '../../theme/mono_tokens.dart';
 class AboutScreen extends StatelessWidget {
   const AboutScreen({super.key});
 
-  static const String _visionVersion = '2.0.0';
+  static const String _visionVersion = '2.2.0';
 
   @override
   Widget build(BuildContext context) {

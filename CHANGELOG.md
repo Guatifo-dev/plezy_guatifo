@@ -1,5 +1,53 @@
 # Changelog — Plezy Vision
 
+## 2.2.0 — 11 de diciembre de 2026
+
+### Deportes en Discover — novedad destacada
+
+- Nueva fila configurable de eventos deportivos en directo y próximos, obtenidos de la EPG de los canales disponibles.
+- Selección de deportes y horizonte de hoy, 3, 5 o 7 días; eventos en emisión primero y próximos en orden cronológico.
+- Pósteres verticales, horarios, sinopsis, indicador de directo y recordatorios.
+- Acceso al canal desde el evento en emisión, respetando favoritos, asociaciones y prioridad de fuentes. Recordatorios para eventos futuros, con opción de cambio automático.
+- Logo del canal según configuración M3U/EPG, lista y grupo IPTV, favorito e indicador de fuentes asociadas.
+
+### IPTV, EPG y reproducción
+
+- Asignación automática de EPG por grupo, con revisión de coincidencias, selección individual y corrección manual antes de guardar.
+- Búsqueda EPG mejorada, navegación del mando corregida y caché en memoria limitada para reutilizar la programación al volver desde Discover.
+- Transiciones más fluidas entre los favoritos en Discover y la televisión a pantalla completa, reutilizando el reproductor cuando es posible.
+- Failover en la vista previa de Discover, detección de pantalla negra persistente y preferencia configurable de última fuente válida.
+- Menú de reproducción a pantalla completa renovado, con iconos y acceso directo a favoritos, fuentes, EPG, grabación y PiP.
+
+### Picture-in-Picture (PiP)
+
+- Segundo canal IPTV dentro de la propia aplicación, en dispositivos compatibles.
+- Cambio de foco y audio, intercambio de pantallas, cambio de canal y desplazamiento del recuadro mediante el mando.
+
+### Grabaciones y almacenamiento
+
+- Mejoras en la recuperación de interrupciones, conservación de archivos parciales y diagnóstico de grabaciones.
+- Priorización de fuentes en uso y última fuente válida para grabaciones cuando corresponde.
+- Listado de grabaciones ordenado, actualización de estados y acciones integradas, con limpieza confirmada.
+- Controles de reproducción, velocidad y navegación temporal mejorados; diagnóstico de duración y discontinuidades MPEG-TS y opciones experimentales de reparación.
+
+### Copias de seguridad y Plex
+
+- Copia de seguridad unificada de configuración, con archivos fechados, restauración y gestión de copias locales o en SMB.
+- Mejoras de navegación en restauración y conservación de sesiones Plex.
+- Ambientación musical de series, modos de reproducción de tema y tráiler y transiciones suavizadas.
+
+### PlezyVision Remote
+
+- Servidor nativo Kotlin opcional para la aplicación móvil independiente, con emparejamiento, catálogo, EPG y gestión de grabaciones.
+- Mejoras de persistencia del servidor, sincronización del catálogo, conectividad y compatibilidad con el modo autónomo del cliente.
+- El APK de esta release corresponde a Plezy Vision para Fire TV; el cliente móvil es independiente.
+
+### Compatibilidad
+
+APK ARM32 (armeabi-v7a), firmado con la clave habitual para actualizar la instalación anterior. Funciones sujetas al dispositivo, formato y límites del proveedor. No incluye listas IPTV ni suscripciones.
+
+Gracias a [David dobleM](https://github.com/davidmuma) por su EPG y a [edde746](https://github.com/edde746/plezy) por el proyecto original.
+
 ## 2.1.0 — 3 de diciembre de 2026
 
 ### Failover inteligente y fuentes alternativas — novedad destacada
