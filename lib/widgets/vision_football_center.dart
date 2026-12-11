@@ -79,20 +79,21 @@ class _VisionFootballCenterState extends State<VisionFootballCenter>{
   }
   VisionDiscoverSport? _broadcast(VisionFootballFixture game){
     if(!game.live)return null;
-    final matches=_tv.where((e)=>e.live&&VisionFootballFixture.match([game],epgPlainText(e.channel.programme),e.channel.start!,e.channel.stop!)!=null).toList();
+    final matches=_tv.where((e)=>e.live&&VisionFootballFixture.match([game],epgPlainText(e.channel.programme),e.channel.start!,e.channel.stop!,recordDiagnostic:false)!=null).toList();
     return matches.length==1?matches.single:null;
   }
-  Future<void> _load()async{
+  Future<void> _load({bool keepRound=false})async{
     final league=_league;
     if(!_enabled||league==null||!mounted)return;
     final generation=++_generation;
     bool active()=>mounted&&generation==_generation&&_league==league&&ModalRoute.of(context)?.isCurrent==true;
-    setState((){_round=VisionFootballApi.cachedRound(league);_loading=true;_message='';});
+    final selected=keepRound?_round:null;
+    setState((){_round=selected??VisionFootballApi.cachedRound(league);_loading=true;_message='';});
     try{
       await VisionFootballApi.rememberLeague(league);
       if(!active())return;
       final data=await VisionFootballApi.currentRound(league,active);
-      if(active())setState((){_round=data;_message=data.games.isEmpty?'No hay partidos disponibles en esta jornada.':'';});
+      if(active())setState((){_round=selected==null?data:VisionFootballApi.retainedRound(selected)??data;_message=_round!.games.isEmpty?'No hay partidos disponibles en esta jornada.':'';});
       // Only a deliberate opening/refresh/league selection may use live quota.
       // The clock timer below never makes requests.
       if(active()&&data.games.any((f)=>!f.finished&&DateTime.now().difference(f.kickoff).inMinutes>=-10&&DateTime.now().difference(f.kickoff).inMinutes<=180)){
@@ -115,8 +116,14 @@ class _VisionFootballCenterState extends State<VisionFootballCenter>{
     if(_scroll.hasClients)_scroll.jumpTo(0);
     _debounce=Timer(const Duration(milliseconds:700),()=>unawaited(_load()));
   }
+  void _changeRound(int delta){
+    final round=_round;if(round==null||_loading)return;
+    final next=VisionFootballApi.adjacentRound(round,delta);if(next==null)return;
+    setState((){_round=next;_index=-2;_message='';});
+    if(_scroll.hasClients)_scroll.jumpTo(0);
+  }
   void _move(int delta){
-    setState(()=>_index=(_index+delta).clamp(-1,_games.length-1).toInt());
+    setState(()=>_index=(_index+delta).clamp(_round==null?-1:-2,_games.length-1).toInt());
     if(_index>=0&&_scroll.hasClients){
       final pos=_scroll.position;
       final offset=(_index*62.0-pos.viewportDimension/2+31).clamp(0.0,pos.maxScrollExtent).toDouble();
@@ -152,7 +159,8 @@ class _VisionFootballCenterState extends State<VisionFootballCenter>{
     _focus.requestFocus();
   }
   void _activate(){
-    if(_index<0){if(!_loading)unawaited(_load());return;}
+    if(_index==-2){final league=_league;if(league!=null)setState(()=>_round=VisionFootballApi.cachedRound(league)??_round);return;}
+    if(_index==-1){if(!_loading)unawaited(_load(keepRound:true));return;}
     final games=_games;
     if(_index<games.length)unawaited(_details(games[_index]));
   }
@@ -168,8 +176,8 @@ class _VisionFootballCenterState extends State<VisionFootballCenter>{
       return KeyEventResult.handled;
     }
     if(e is KeyDownEvent||e is KeyRepeatEvent){
-      if(k==LogicalKeyboardKey.arrowLeft){_changeLeague(-1);return KeyEventResult.handled;}
-      if(k==LogicalKeyboardKey.arrowRight){_changeLeague(1);return KeyEventResult.handled;}
+      if(k==LogicalKeyboardKey.arrowLeft){if(_index==-2)_changeRound(-1);else _changeLeague(-1);return KeyEventResult.handled;}
+      if(k==LogicalKeyboardKey.arrowRight){if(_index==-2)_changeRound(1);else _changeLeague(1);return KeyEventResult.handled;}
       if(k==LogicalKeyboardKey.arrowUp){_move(-1);return KeyEventResult.handled;}
       if(k==LogicalKeyboardKey.arrowDown){_move(1);return KeyEventResult.handled;}
     }
@@ -191,11 +199,15 @@ class _VisionFootballCenterState extends State<VisionFootballCenter>{
           Expanded(child:Text(name,textAlign:TextAlign.center,style:const TextStyle(color:Colors.white,fontSize:20,fontWeight:FontWeight.bold))),
           GestureDetector(onTap:()=>_changeLeague(1),child:const Icon(Icons.chevron_right,color:Colors.white70)),
         ]),
-        if(_round!=null)Text('${_round!.round} · ${_round!.season}/${(_round!.season+1)%100}',style:const TextStyle(color:Color(0xFF90CAF9),fontSize:13)),
+        if(_round!=null)Container(padding:const EdgeInsets.symmetric(vertical:6,horizontal:10),decoration:BoxDecoration(color:_index==-2?const Color(0xFF303E51):Colors.transparent,border:Border.all(color:_index==-2?const Color(0xFF90CAF9):Colors.transparent),borderRadius:BorderRadius.circular(7)),child:Row(children:[
+          GestureDetector(onTap:()=>_changeRound(-1),child:Icon(Icons.chevron_left,color:VisionFootballApi.adjacentRound(_round!,-1)==null?Colors.white24:const Color(0xFF90CAF9))),
+          Expanded(child:Text('${_round!.round} · ${_round!.season}/${(_round!.season+1)%100}',textAlign:TextAlign.center,style:const TextStyle(color:Color(0xFF90CAF9),fontSize:15,fontWeight:FontWeight.w600))),
+          GestureDetector(onTap:()=>_changeRound(1),child:Icon(Icons.chevron_right,color:VisionFootballApi.adjacentRound(_round!,1)==null?Colors.white24:const Color(0xFF90CAF9))),
+        ])),
         const SizedBox(height:8),
-        GestureDetector(onTap:(){if(!_loading)unawaited(_load());},child:Container(
-          width:double.infinity,padding:const EdgeInsets.symmetric(vertical:8,horizontal:10),decoration:BoxDecoration(color:_index<0?const Color(0xFF90CAF9):const Color(0xFF242A36),borderRadius:BorderRadius.circular(7)),
-          child:Row(children:[Icon(Icons.refresh,size:18,color:_index<0?Colors.black:Colors.white70),const SizedBox(width:8),Text(_loading?'Consultando…':'Actualizar jornada',style:TextStyle(color:_index<0?Colors.black:Colors.white,fontWeight:FontWeight.w600))]),
+        GestureDetector(onTap:(){if(!_loading)unawaited(_load(keepRound:true));},child:Container(
+          width:double.infinity,padding:const EdgeInsets.symmetric(vertical:8,horizontal:10),decoration:BoxDecoration(color:_index==-1?const Color(0xFF90CAF9):const Color(0xFF242A36),borderRadius:BorderRadius.circular(7)),
+          child:Row(children:[Icon(Icons.refresh,size:18,color:_index==-1?Colors.black:Colors.white70),const SizedBox(width:8),Text(_loading?'Consultando…':'Actualizar jornada',style:TextStyle(color:_index==-1?Colors.black:Colors.white,fontWeight:FontWeight.w600))]),
         )),
         if(_loading)const LinearProgressIndicator(minHeight:2),
         if(_message.isNotEmpty)Padding(padding:const EdgeInsets.all(8),child:Text(_message,style:const TextStyle(color:Colors.amber,fontSize:13))),
@@ -212,7 +224,7 @@ class _VisionFootballCenterState extends State<VisionFootballCenter>{
         const Divider(color:Colors.white24),
         if(_round!=null)Text('Jornada · Actualizado hace ${DateTime.now().difference(_round!.updatedAt).inMinutes.clamp(0,9999)} min',style:const TextStyle(color:Colors.white54,fontSize:11)),
         const Text('Football data provided by football-data.org · Directo: API-Football',textAlign:TextAlign.center,style:TextStyle(color:Colors.white54,fontSize:10)),
-        const Text('← → Competición    ↑ ↓ Seleccionar    OK Información / Actualizar    ATRÁS Cerrar',textAlign:TextAlign.center,style:TextStyle(color:Colors.white70,fontSize:12)),
+        const Text('↑ ↓ Seleccionar · ← → Jornada (en cabecera) / Competición · OK Jornada actual / Actualizar / Info · ATRÁS Cerrar',textAlign:TextAlign.center,style:TextStyle(color:Colors.white70,fontSize:12)),
       ])),
     )));
   }

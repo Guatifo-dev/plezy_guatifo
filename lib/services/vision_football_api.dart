@@ -32,9 +32,16 @@ class VisionFootballApi {
       if(!RegExp(r'^[A-Za-z0-9_-]{10,128}$').hasMatch(key))throw const FormatException('Clave no válida');
       final temp=File('${f.path}.tmp');await temp.writeAsString(await CredentialVault.protect(key),flush:true);await temp.rename(f.path);
     }
-    _dataGeneration++;_dataRoundCache.clear();dataRemaining=null;_dataRetryAfter=null;
+    _dataGeneration++;_dataRoundCache.clear();_dataSeasonCache.clear();dataRemaining=null;_dataRetryAfter=null;
   }
   static final _dataRoundCache=<int,VisionFootballRound>{};
+  static final _dataSeasonCache=<int,List<VisionFootballRound>>{};
+  static VisionFootballRound? adjacentRound(VisionFootballRound round,int delta){
+    final rounds=_dataSeasonCache[round.league];if(rounds==null)return null;
+    final i=rounds.indexWhere((r)=>r.season==round.season&&r.round==round.round);
+    final next=i+delta;return i<0||next<0||next>=rounds.length?null:rounds[next];
+  }
+  static VisionFootballRound? retainedRound(VisionFootballRound round)=>_dataSeasonCache[round.league]?.where((r)=>r.season==round.season&&r.round==round.round).firstOrNull;
   static Future<List<int>> favoriteLeagues()async{
     final p=await SharedPreferences.getInstance();
     final saved=p.getStringList(favoritesPref);
@@ -101,27 +108,55 @@ class VisionFootballApi {
     if(!active())throw const VisionFootballError('Consulta cancelada.');
     final rows=data['matches'];
     if(rows is! List||rows.isEmpty)throw const VisionFootballError('No hay partidos de la temporada actual disponibles.');
-    final items=<({VisionFootballFixture fixture,int? day,int? current,String stage,int season})>[];
+    final groups=<({String stage,int? day,int season}),List<VisionFootballFixture>>{};
     for(final row in rows.whereType<Map>()){
       final f=VisionFootballFixture.parseData(row,league);
       if(f==null)continue;
       final season=row['season'];
       final year=season is Map?DateTime.tryParse(season['startDate']?.toString()??'')?.year:null;
-      items.add((fixture:f,day:_number(row['matchday']),current:season is Map?_number(season['currentMatchday']):null,stage:row['stage']?.toString()??'',season:year??currentEuropeanSeason));
+      groups.putIfAbsent((stage:row['stage']?.toString()??'',day:_number(row['matchday']),season:year??currentEuropeanSeason),()=>[]).add(f);
     }
-    if(items.isEmpty)throw const VisionFootballError('No hay partidos válidos.');
+    if(groups.isEmpty)throw const VisionFootballError('No hay partidos válidos.');
     final now=DateTime.now();
-    final activeGames=items.where((x)=>x.fixture.live&&now.difference(x.fixture.kickoff).inHours.abs()<6).toList();
-    final ordered=List.of(items)..sort((a,b)=>a.fixture.kickoff.difference(now).abs().compareTo(b.fixture.kickoff.difference(now).abs()));
-    final anchor=activeGames.isNotEmpty?activeGames.first:ordered.first;
-    final leagueSeason=anchor.stage=='REGULAR_SEASON';
-    final day=leagueSeason?(anchor.current??anchor.day):anchor.day;
-    final stage=anchor.stage;
-    final chosen=items.where((x)=>x.stage==stage&&(day==null||x.day==day)).map((x)=>x.fixture).toList()..sort((a,b)=>a.kickoff.compareTo(b.kickoff));
-    final stageLabel=switch(stage){'REGULAR_SEASON'=>'','LEAGUE_STAGE'=>'Fase liga','GROUP_STAGE'=>'Fase de grupos','ROUND_OF_16'=>'Octavos','QUARTER_FINALS'=>'Cuartos','SEMI_FINALS'=>'Semifinales','FINAL'=>'Final','PLAYOFFS'=>'Playoffs',_=>stage.replaceAll('_',' ')};
-    final label=[if(stageLabel.isNotEmpty)stageLabel,if(day!=null)'Jornada $day'].join(' · ');
-    final result=VisionFootballRound(league,label.isEmpty?'Fase actual':label,anchor.season,chosen,DateTime.now());
-    if(active())_dataRoundCache[league]=result;
+    // Use the main cluster of fixtures, rather than the provider matchday
+    // counter or a single rescheduled fixture.
+    final entries=<({VisionFootballRound round,DateTime first,DateTime last,int count})>[];
+    for(final e in groups.entries){
+      final k=e.key,games=e.value..sort((a,b)=>a.kickoff.compareTo(b.kickoff));
+      final dated=games.where((f)=>!const {'PST','CANC','TBD','ABD'}.contains(f.status)).toList();
+      final dates=dated.isEmpty?games:dated;
+      var bestStart=0,bestEnd=0;
+      for(var left=0,right=0;left<dates.length;left++){
+        if(right<left)right=left;
+        while(right+1<dates.length&&dates[right+1].kickoff.difference(dates[left].kickoff)<=const Duration(hours:96)){right++;}
+        if(right-left>bestEnd-bestStart||
+          (right-left==bestEnd-bestStart&&dates[right].kickoff.difference(dates[left].kickoff)<dates[bestEnd].kickoff.difference(dates[bestStart].kickoff))){
+          bestStart=left;bestEnd=right;
+        }
+      }
+      final stageLabel=switch(k.stage){'REGULAR_SEASON'=>'','LEAGUE_STAGE'=>'Fase liga','GROUP_STAGE'=>'Fase de grupos','ROUND_OF_16'=>'Octavos','QUARTER_FINALS'=>'Cuartos','SEMI_FINALS'=>'Semifinales','FINAL'=>'Final','PLAYOFFS'=>'Playoffs',_=>k.stage.replaceAll('_',' ')};
+      final label=[if(stageLabel.isNotEmpty)stageLabel,if(k.day!=null)'Jornada ${k.day}'].join(' · ');
+      final round=VisionFootballRound(league,label.isEmpty?'Fase actual':label,k.season,List.unmodifiable(games),now);
+      entries.add((round:round,first:dates[bestStart].kickoff,last:dates[bestEnd].kickoff,count:bestEnd-bestStart+1));
+    }
+    entries.sort((a,b)=>a.first.compareTo(b.first));
+    int distance(DateTime first,DateTime last){
+      final end=last.add(const Duration(hours:3));
+      if(now.isBefore(first))return first.difference(now).inMinutes;
+      if(now.isAfter(end))return now.difference(end).inMinutes;
+      return 0;
+    }
+    final ranked=List.of(entries)..sort((a,b){
+      final ad=distance(a.first,a.last),bd=distance(b.first,b.last);
+      if(ad!=bd)return ad.compareTo(bd);
+      if(a.count!=b.count)return b.count.compareTo(a.count);
+      return a.first.compareTo(b.first);
+    });
+    final result=ranked.first.round;
+    if(active()){
+      _dataSeasonCache[league]=entries.map((e)=>e.round).toList(growable:false);
+      _dataRoundCache[league]=result;
+    }
     return result;
   }
   static List<VisionFootballFixture> _live=const [],_recent=const [];
@@ -523,13 +558,15 @@ class VisionFootballFixture {
     final result=matched.length==1?'Asociado correctamente':matched.length>1?'No asociado: varias coincidencias válidas':'No asociado: ninguna coincidencia válida';
     return '$title\nEPG: ${VisionFootballApi._localTime(start)} – ${VisionFootballApi._localTime(stop)}\n$result · ${fixtures.length} candidatos${close.isEmpty?'':'\n${close.join('\n')}'}';
   }
-  static VisionFootballFixture? match(List<VisionFootballFixture> fixtures,String title,DateTime start,DateTime stop){
+  static VisionFootballFixture? match(List<VisionFootballFixture> fixtures,String title,DateTime start,DateTime stop,{bool recordDiagnostic=true}){
     final matches=<int,VisionFootballFixture>{};
     for(final f in fixtures){
       if(_matchReason(f,title,start,stop)=='Coincidencia válida')matches[f.id]=f;
     }
-    VisionFootballApi._lastEpg=(title:title,start:start,stop:stop);
-    VisionFootballApi._lastMatchReport=_report(fixtures,title,start,stop);
+    if(recordDiagnostic){
+      VisionFootballApi._lastEpg=(title:title,start:start,stop:stop);
+      VisionFootballApi._lastMatchReport=_report(fixtures,title,start,stop);
+    }
     return matches.length==1?matches.values.single:null;
   }
 }

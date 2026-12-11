@@ -2263,31 +2263,27 @@ String _sportCompetition(_Programme p,String sport){
   String clean(String v)=>epgPlainText(v).replaceAll(RegExp(r'\s+'),' ').trim();
   String valid(String v){
     final value=clean(v).replaceFirst(RegExp(r'^[\s·|,;:–—-]+'),'').replaceFirst(RegExp(r'[\s·|,;:–—-]+$'),'').trim();
-    if(value.isEmpty||value.length>100||_sportKey(value)==_sportKey(sport)||RegExp(r'^(?:temporada|episodio|cap[ií]tulo|jornada)\b',caseSensitive:false).hasMatch(value))return '';
+    final key=_sportKey(value);
+    if(value.isEmpty||value.length>100||key==_sportKey(sport)||key=='deportes'||RegExp(r'^(?:temporada|episodio|cap[ií]tulo|jornada|T\s*\d|E\s*\d)\b',caseSensitive:false).hasMatch(value)||RegExp(r'^\d+(?:[/.-]\d+)*$').hasMatch(value))return '';
     return value;
   }
-  final season=RegExp(r'\bTemporada\s*:?\s*(?:\d{4}(?:\s*[/–-]\s*\d{2,4})?|\d{1,2}(?:\s*[/–-]\s*\d{2,4})?)\s*(?:[·|,;:–—-]\s*)?',caseSensitive:false);
-  final lines=[...p.subtitle.split('\n'),...p.description.split('\n').take(4),p.episode];
-  for(final raw in lines){
+  // DobleM plain titles: DIRECTO ... T26/27 · Premier League.
+  // The colored variant can split season and competition into separate spans.
+  final season=RegExp(r'\b(?:Temporada\s*:?\s*|T\s*)(?:\d{4}|\d{1,2})(?:\s*[/–-]\s*\d{2,4})?(?:\s+E\s*\d+)?\b',caseSensitive:false);
+  final fields=[p.rawTitle,p.episode,p.subtitle,...p.description.split('\n').take(4)];
+  for(final raw in fields){
     final line=clean(raw);
     final m=season.firstMatch(line);
-    if(m!=null){
-      final value=valid(line.substring(m.end).split(RegExp(r'\s+[·|]\s+')).first);
-      if(value.isNotEmpty)return value;
-    }
+    if(m==null)continue;
+    final tail=line.substring(m.end).trim().replaceFirst(RegExp(r'^[\s·|,;:–—-]+'),'');
+    final value=valid(tail.split(RegExp(r'\s+[·|]\s+')).first);
+    if(value.isNotEmpty)return value;
   }
-  final spans=RegExp(r'\[COLOR\s+[^\]]+\]([^\[]*)\[/COLOR\]',caseSensitive:false).allMatches(lines.take(5).join('\n')).map((m)=>clean(m.group(1)??'')).toList();
+  final spans=RegExp(r'\[COLOR\s+[^\]]+\]([^\[]*)\[/COLOR\]',caseSensitive:false).allMatches(fields.join('\n')).map((m)=>clean(m.group(1)??'')).toList();
   for(var i=0;i+1<spans.length;i++){
     final match=season.firstMatch(spans[i]);
     if(match!=null&&spans[i].substring(match.end).trim().isEmpty){
       final value=valid(spans[i+1]);
-      if(value.isNotEmpty)return value;
-    }
-  }
-  for(var i=0;i+1<lines.length;i++){
-    final line=clean(lines[i]),m=season.firstMatch(line);
-    if(m!=null&&line.substring(m.end).trim().isEmpty&&lines[i+1].toLowerCase().contains('[color')){
-      final value=valid(lines[i+1]);
       if(value.isNotEmpty)return value;
     }
   }
