@@ -510,19 +510,23 @@ class _DiscoverScreenState extends State<DiscoverScreen>
   List<MediaItem> _sportsItems=[];
   VisionDiscoverSport? _sportsSelected;
   bool _sportsLoading=false,_sportsReload=false;
+  int _sportsDays=3;
+  Timer? _sportsReminderTimer;
+  bool _sportsReminderBusy=false;
   Future<void> _loadSportsRow()async{
     if(_liveDisposed||!mounted)return;
     if(_sportsLoading){_sportsReload=true;return;}
     _sportsLoading=true;
     try{
+      final days=await visionDiscoverSportsDays();
       final events=await loadVisionDiscoverSports();
       if(!mounted||_liveDisposed)return;
-      final next=[for(final e in events)MediaItem.plex(id:'sport:${e.id}',kind:MediaKind.episode,title:epgPlainText(e.channel.programme),thumbPath:e.channel.poster,summary:epgPlainText(e.channel.description),tagline:e.channel.schedule)];
+      final next=[for(final e in events)MediaItem.plex(id:'sport:${e.id}',kind:MediaKind.movie,title:epgPlainText(e.channel.programme),thumbPath:e.channel.poster,summary:epgPlainText(e.channel.description),tagline:'${e.reminded?'🔔 ':''}${e.channel.schedule}')];
       String signature(List<MediaItem> items)=>items.map((i)=>'${i.id}|${i.tagline}|${i.thumbPath}').join('\n');
-      if(signature(next)==signature(_sportsItems)){_sports=events;return;}
+      if(days==_sportsDays&&signature(next)==signature(_sportsItems)){_sports=events;return;}
       if(_sportsSelected!=null&&!events.any((e)=>e.id==_sportsSelected!.id))_leaveLiveRow();
       setState((){
-        _sports=events;_sportsItems=next;_tvBrowseHubsCache=null;
+        _sports=events;_sportsItems=next;_sportsDays=days;_tvBrowseHubsCache=null;
         if(_sportsSelected!=null){_sportsSelected=events.where((e)=>e.id==_sportsSelected!.id).firstOrNull;}
       });
     }catch(_){}finally{
@@ -534,6 +538,13 @@ class _DiscoverScreenState extends State<DiscoverScreen>
     final index=_sportsItems.indexWhere((v)=>v.id==item.id);
     if(index<0||_openingLive)return true;
     final event=_sports[index];
+    if(event.channel.start!.isAfter(DateTime.now())){
+      _openingLive=true;
+      try{await editVisionSportReminder(context,event);}finally{_openingLive=false;}
+      if(mounted&&!_liveDisposed){await _loadSportsRow();WidgetsBinding.instance.addPostFrameCallback((_){if(mounted)_tvBrowseRailKey.currentState?.restoreMovieFocus(hub,item);});}
+      return true;
+    }
+    if(!event.live){await _loadSportsRow();return true;}
     _openingLive=true;
     try{
       _leaveLiveRow();
@@ -551,6 +562,24 @@ class _DiscoverScreenState extends State<DiscoverScreen>
       WidgetsBinding.instance.addPostFrameCallback((_){if(mounted)_tvBrowseRailKey.currentState?.restoreMovieFocus(hub,item);});
     }
     return true;
+  }
+
+  Future<void> _checkSportsReminders()async{
+    if(!mounted||_liveDisposed||!_isTabVisible||_openingLive||_sportsReminderBusy||ModalRoute.of(context)?.isCurrent!=true)return;
+    _sportsReminderBusy=true;
+    try{
+      final channel=await checkVisionDiscoverReminders(context);
+      if(channel==null||!mounted||!_isTabVisible||_openingLive||ModalRoute.of(context)?.isCurrent!=true)return;
+      _openingLive=true;
+      try{
+        _leaveLiveRow();
+        if(mounted)setState(()=>_openingLiveChannel=channel);
+        await WidgetsBinding.instance.endOfFrame;
+        await waitVisionDiscoverPreviewClosed();
+        if(mounted)await openVisionDiscoverChannel(context,channel);
+      }finally{_openingLive=false;_openingLiveChannel=null;if(mounted)setState((){});}
+      if(mounted){await _loadSportsRow();_tvBrowseRailKey.currentState?.requestFocus();}
+    }finally{_sportsReminderBusy=false;}
   }
 
   List<VisionDiscoverChannel> _liveChannels = [];
@@ -756,7 +785,7 @@ class _DiscoverScreenState extends State<DiscoverScreen>
     }
     hubs.addAll(_hubs.where((hub) => hub.items.isNotEmpty));
     if (_liveItems.isNotEmpty) hubs.add(MediaHub(id: 'discover.iptv', title: 'TV en vivo (Favoritos)', type: 'episode', size: _liveItems.length, more: false, items: _liveItems));
-    if(_sportsItems.isNotEmpty)hubs.add(MediaHub(id:'discover.sports',title:'Deportes hoy',type:'episode',size:_sportsItems.length,more:false,items:_sportsItems));
+    if(_sportsItems.isNotEmpty)hubs.add(MediaHub(id:'discover.sports',title:_sportsDays==1?'Deportes hoy':'Próximos eventos deportivos',type:'movie',size:_sportsItems.length,more:false,items:_sportsItems));
     if(_recordingItems.isNotEmpty)hubs.add(MediaHub(id:'discover.recordings',title:'Grabaciones',type:'movie',size:_recordingItems.length,more:false,items:_recordingItems));
     _tvBrowseHubsCache = hubs;
     _tvBrowseHubsCacheKey = key;
@@ -1367,6 +1396,7 @@ class _DiscoverScreenState extends State<DiscoverScreen>
       visionDiscoverRecordingsChanged.addListener(_recordingRowChanged);
       unawaited(_loadRecordingRow(network:true));
       unawaited(_loadLiveRow());
+      _sportsReminderTimer=Timer.periodic(const Duration(seconds:5),(_)=>unawaited(_checkSportsReminders()));
       _liveRefreshTimer = Timer.periodic(const Duration(minutes: 1), (_) { if (_isTabVisible) {unawaited(_loadLiveRow());unawaited(_loadRecordingRow(network:true));} });
     }
     _heroFocusNode = FocusNode(debugLabel: 'hero_section');
@@ -1503,6 +1533,7 @@ class _DiscoverScreenState extends State<DiscoverScreen>
     visionDiscoverIptvChanged.removeListener(_liveRowChanged);
     visionDiscoverRecordingsChanged.removeListener(_recordingRowChanged);
     _liveRefreshTimer?.cancel();
+    _sportsReminderTimer?.cancel();
     HardwareKeyboard.instance.removeHandler(_onContinueCycleRemoteKey);
     _continueCycleTimer?.cancel();
     _discover.removeListener(_onDiscoverChanged);

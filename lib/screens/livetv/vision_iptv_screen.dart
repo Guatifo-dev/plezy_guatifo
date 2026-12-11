@@ -1435,7 +1435,7 @@ Future<int> _indexGuide((String, String) input) async {
     final programme = db.prepare('INSERT INTO programmes VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)');
     final now = DateTime.now();
     final earliest = now.subtract(const Duration(days: 1));
-    final latest = now.add(const Duration(days: 3));
+    final latest = DateTime(now.year,now.month,now.day+7);
     int count = 0;
     try {
       final signature = await file.openRead(0, 2).expand((x) => x).toList();
@@ -1464,6 +1464,7 @@ Future<int> _indexGuide((String, String) input) async {
       }
       db.execute('COMMIT');
       db.execute('CREATE INDEX programme_channel_start ON programmes(channel, start)');
+      db.execute('PRAGMA user_version=2');
       db.execute("INSERT OR IGNORE INTO channels SELECT DISTINCT channel, channel, '' FROM programmes");
       return count;
     } finally {
@@ -2150,10 +2151,14 @@ Future<List<VisionDiscoverChannel>> loadVisionDiscoverChannels() async {
 
 const _sportsPref='vision_iptv_discover_sports';
 const _sportsEnabledPref='vision_iptv_discover_sports_enabled';
+const _sportsDaysPref='vision_iptv_discover_sports_days';
+int _sportsDays(SharedPreferences prefs){final n=prefs.getInt(_sportsDaysPref)??3;return const [1,3,5,7].contains(n)?n:3;}
+Future<int> visionDiscoverSportsDays()async=>_sportsDays(await SharedPreferences.getInstance());
+const _sportsReminderPref='vision_iptv_programme_reminders';
 const _sportsDefaults=['Fútbol','Baloncesto','Tenis','Pádel','Fórmula 1','Motociclismo','Motor','Ciclismo','Balonmano','Rugby','Golf','Atletismo','Boxeo','Snooker','Deportes de invierno','Fútbol americano','Hípica','Artes marciales mixtas','Vela','Esquí alpino','Esquí de fondo','Luge','Snowboard','Patinaje artístico','Saltos de esquí'];
 String _sportKey(String v)=>_normalizeIptvSearch(v.trim());
 bool _sportsIndexReady(String path){
-  try{final db=sqlite3.open(path,mode:OpenMode.readOnly);try{return db.select('PRAGMA table_info(programmes)').any((r)=>r['name']=='categories');}finally{db.dispose();}}catch(_){return false;}
+  try{final db=sqlite3.open(path,mode:OpenMode.readOnly);try{return db.select('PRAGMA table_info(programmes)').any((r)=>r['name']=='categories')&&db.select('PRAGMA user_version').first.values.first==2;}finally{db.dispose();}}catch(_){return false;}
 }
 List<String> _sportsCategories(String raw){
   try{
@@ -2192,7 +2197,8 @@ Future<List<String>> _discoverSportOptions(SharedPreferences prefs)async{
   return options.values.toList()..sort((a,b)=>_sportKey(a).compareTo(_sportKey(b)));
 }
 class VisionDiscoverSport {
-  const VisionDiscoverSport(this.channel,this.sport,this.id);
+  const VisionDiscoverSport(this.channel,this.sport,this.id,{this.reminded=false});
+  final bool reminded;
   final VisionDiscoverChannel channel;
   final String sport,id;
   bool get live=>!DateTime.now().isBefore(channel.start!)&&DateTime.now().isBefore(channel.stop!);
@@ -2219,13 +2225,17 @@ Future<List<VisionDiscoverSport>> loadVisionDiscoverSports()async{
   final selected=(prefs.getStringList(_sportsPref)??const <String>[]).map(_sportKey).toSet();
   if(!(prefs.getBool(_sportsEnabledPref)??true)||selected.isEmpty)return [];
   final now=DateTime.now();
-  final midnight=DateTime(now.year,now.month,now.day),tomorrow=DateTime(now.year,now.month,now.day+1);
+  final midnight=DateTime(now.year,now.month,now.day),tomorrow=DateTime(now.year,now.month,now.day+_sportsDays(prefs));
   final support=await getApplicationSupportDirectory(),cache=await getApplicationCacheDirectory();
   final favorites=(prefs.getStringList('vision_iptv_favorites')??const <String>[]).toSet();
   final custom=_readIptvMap(prefs.getString('vision_iptv_custom_multi_v1'));
   final overrides=_readIptvMap(prefs.getString('vision_iptv_epg_overrides'));
   final principals=_iptvAssociationPrincipals(custom);
   final favoriteGroups=favorites.map((id)=>principals[id]??id).toSet();
+  final reminders=_readIptvMap(prefs.getString(_sportsReminderPref));
+  final associationOrder=<String,int>{};
+  final rawGroups=custom['sourceAssociations'];
+  if(rawGroups is List){for(final g in rawGroups.whereType<List>()){var i=0;for(final id in g.whereType<String>()){associationOrder[id]=i++;}}}
   final channels=<_Channel>[];
   for(final list in _iptvLists(prefs).where((l)=>l['active']=='true')){
     final id=list['id']!,disk=File('${support.path}/vision_playlist_${_playlistKey(list)}.sqlite');
@@ -2276,15 +2286,140 @@ Future<List<VisionDiscoverSport>> loadVisionDiscoverSports()async{
     final first=g.first.$2;
     final available=g.where((v)=>v.$2.stop.isAfter(now)).toList();
     if(available.isEmpty)continue;
-    available.sort((a,b){final al=!now.isBefore(a.$2.start),bl=!now.isBefore(b.$2.start);if(al!=bl)return al?-1:1;return a.$4.compareTo(b.$4);});
+    available.sort((a,b){final al=!now.isBefore(a.$2.start),bl=!now.isBefore(b.$2.start);if(al!=bl)return al?-1:1;final ag=principals[a.$1.favoriteId]??a.$1.favoriteId,bg=principals[b.$1.favoriteId]??b.$1.favoriteId;if(ag==bg)return (associationOrder[a.$1.favoriteId]??0).compareTo(associationOrder[b.$1.favoriteId]??0);final ar=favoriteGroups.contains(ag)?0:2,br=favoriteGroups.contains(bg)?0:2;return ar!=br?ar.compareTo(br):a.$4.compareTo(b.$4);});
     final c=available.first.$1,p=available.first.$2;
     final name=_applyIptvNameRules((custom['names'] as Map?)?[c.favoriteId] as String? ?? c.name,c,custom);
     final isLive=!now.isBefore(p.start);
-    final channel=VisionDiscoverChannel(c,name,c.logo,p.title,p.displayDescription,'${isLive?'EN DIRECTO · ':''}${clock(p.start)} – ${clock(p.stop)}',p.poster,p.subtitle,start:p.start,stop:p.stop);
-    result.add(VisionDiscoverSport(channel,available.first.$3,'${key(first)}|${first.start.millisecondsSinceEpoch}'));
+    final local=p.start.toLocal();
+    final date=local.year==now.year&&local.month==now.month&&local.day==now.day?'Hoy':'${local.day}/${local.month}';
+    final channel=VisionDiscoverChannel(c,name,c.logo,p.title,p.displayDescription,'${isLive?'EN DIRECTO · ':''}$date · ${clock(p.start)} – ${clock(p.stop)}',p.poster,p.subtitle,start:p.start,stop:p.stop);
+    final eventId='${key(first)}|${first.start.millisecondsSinceEpoch}';
+    final reminded=reminders.values.whereType<Map>().any((r)=>r['sportEvent']==eventId||g.any((v)=>r['channel']==v.$1.favoriteId&&r['start']==v.$2.start.millisecondsSinceEpoch));
+    result.add(VisionDiscoverSport(channel,available.first.$3,eventId,reminded:reminded));
   }
   result.sort((a,b){if(a.live!=b.live)return a.live?-1:1;return a.channel.start!.compareTo(b.channel.start!);});
   return result;
+}
+
+
+String _sportReminderId(VisionDiscoverChannel c)=>jsonEncode([c.id,c.start!.millisecondsSinceEpoch]);
+
+// Use the same persisted reminders as the IPTV guide; never persist a stream URL.
+Future<void> editVisionSportReminder(BuildContext context,VisionDiscoverSport event)async{
+  final c=event.channel,prefs=await SharedPreferences.getInstance();
+  if(!context.mounted||!c.start!.isAfter(DateTime.now()))return;
+  final reminders=_readIptvMap(prefs.getString(_sportsReminderPref));
+  final id=_sportReminderId(c);
+  final existing=reminders.entries.where((e)=>e.key==id||(e.value is Map&&e.value['sportEvent']==event.id)).firstOrNull;
+  var minutes=(existing?.value as Map?)?['minutes'] as int? ?? prefs.getInt('vision_iptv_reminder_minutes')??5;
+  var automatic=(existing?.value as Map?)?['auto'] as bool? ?? prefs.getBool('vision_iptv_reminder_auto')??false;
+  while(context.mounted){
+    final choice=await showDialog<int>(context:context,builder:(_)=>_VisionReminderMenu(title:epgPlainText(c.programme),subtitle:'${c.name} · ${c.schedule}',rows:[
+      (1,'Antelación del aviso',minutes==0?'Al comenzar':'$minutes min',Icons.timer),
+      (2,'Cambiar automáticamente al comenzar',automatic?'Sí':'No',Icons.swap_horiz),
+      (3,existing==null?'Guardar recordatorio':'Guardar cambios','',Icons.notifications_active),
+      if(existing!=null)(4,'Cancelar recordatorio','',Icons.notifications_off),
+      (0,'Cerrar','',Icons.close),
+    ],submenuIds:const {1}));
+    if(!context.mounted||choice==null||choice==0)return;
+    if(choice==1){
+      final value=await showDialog<int>(context:context,builder:(_)=>_VisionReminderMenu(title:'Antelación del aviso',rows:[
+        for(final n in [0,5,10,20])(n,n==0?'Al comenzar':'$n minutos',n==minutes?'Actual':'',Icons.timer),
+        (-1,'Personalizada','',Icons.edit),
+      ],submenuIds:const {-1}));
+      if(!context.mounted)return;
+      if(value==-1){final n=await showDialog<int>(context:context,builder:(_)=>_VisionReminderMinutes(initial:minutes));if(n!=null)minutes=n;}
+      else if(value!=null)minutes=value;
+      continue;
+    }
+    if(choice==2){automatic=!automatic;continue;}
+    final current=_readIptvMap(prefs.getString(_sportsReminderPref));
+    if(existing!=null)current.remove(existing.key);
+    if(choice==3&&c.start!.isAfter(DateTime.now())){
+      current[id]={'channel':c.id,'name':c.name,'title':c.programme,'poster':c.poster,'description':c.description,'logo':c.logo,'start':c.start!.millisecondsSinceEpoch,'stop':c.stop!.millisecondsSinceEpoch,'minutes':minutes,'auto':automatic,'notified':false,'sportEvent':event.id};
+    }
+    await prefs.setString(_sportsReminderPref,jsonEncode(current));
+    visionDiscoverIptvChanged.value++;
+    return;
+  }
+}
+
+// Resolve the logical channel using current associations and list snapshots,
+// so changes to the source priority after scheduling are respected by IPTV.
+Future<VisionDiscoverChannel?> _resolveDiscoverReminder(Map r)async{
+  final id=r['channel'] as String?;
+  if(id==null)return null;
+  final prefs=await SharedPreferences.getInstance();
+  final custom=_readIptvMap(prefs.getString('vision_iptv_custom_multi_v1'));
+  final groups=custom['sourceAssociations'];
+  final ids=<String>[id];
+  if(groups is List){for(final g in groups.whereType<List>()){if(g.contains(id)){ids.addAll(g.whereType<String>().where((v)=>v!=id));break;}}}
+  final support=await getApplicationSupportDirectory();
+  final found=<String,_Channel>{};
+  for(final list in _iptvLists(prefs).where((l)=>l['active']=='true')){
+    final listId=list['id']!,disk=File('${support.path}/vision_playlist_${_playlistKey(list)}.sqlite');
+    if(!await disk.exists())continue;
+    try{
+      var epg=list['epg']??'';if(epg.isEmpty)epg=_defaultEpgUrl(prefs);
+      final channels=await compute(_readDiscoverRecent,(disk.path,listId,list['name']??'Lista IPTV',epg,ids));
+      final hidden=_hiddenChannels(list);
+      for(final c in channels){if(!hidden.contains(c.favoriteId))found[c.favoriteId]=c;}
+    }catch(_){}
+  }
+  final favorites=(prefs.getStringList('vision_iptv_favorites')??const <String>[]).toSet();
+  final c=found[id]??ids.map((v)=>found[v]).whereType<_Channel>().where((v)=>favorites.contains(v.favoriteId)).firstOrNull??ids.map((v)=>found[v]).whereType<_Channel>().firstOrNull;
+  if(c==null)return null;
+  return VisionDiscoverChannel(c,r['name'] as String? ?? c.name,r['logo'] as String? ?? c.logo,r['title'] as String? ?? '',r['description'] as String? ?? '', '',r['poster'] as String? ?? '', '',start:DateTime.fromMillisecondsSinceEpoch(r['start'] as int),stop:DateTime.fromMillisecondsSinceEpoch(r['stop'] as int));
+}
+
+bool _discoverReminderChecking=false;
+Future<VisionDiscoverChannel?> checkVisionDiscoverReminders(BuildContext context)async{
+  if(_discoverReminderChecking||!context.mounted||ModalRoute.of(context)?.isCurrent!=true)return null;
+  _discoverReminderChecking=true;
+  try{
+    final prefs=await SharedPreferences.getInstance();
+    final reminders=_readIptvMap(prefs.getString(_sportsReminderPref));
+    final now=DateTime.now().millisecondsSinceEpoch;
+    final entries=reminders.entries.where((e)=>e.value is Map&&e.value['sportEvent']!=null).toList()..sort((a,b)=>(a.value['start'] as int).compareTo(b.value['start'] as int));
+    Future<void> save(String id,Map? value)async{
+      final current=_readIptvMap(prefs.getString(_sportsReminderPref));
+      if(!current.containsKey(id))return;
+      if(value==null){current.remove(id);}else{current[id]=value;}
+      await prefs.setString(_sportsReminderPref,jsonEncode(current));visionDiscoverIptvChanged.value++;
+    }
+    for(final e in entries){
+      final r=Map<String,dynamic>.from(e.value as Map),start=r['start'] as int,stop=r['stop'] as int;
+      if(now>=stop){await save(e.key,null);continue;}
+      if(!context.mounted||ModalRoute.of(context)?.isCurrent!=true)return null;
+      if(now>=start&&r['auto']==true){
+        final channel=await _resolveDiscoverReminder(r);
+        if(channel!=null){await save(e.key,null);return channel;}
+        continue;
+      }
+      if(r['notified']==true||now<start-(r['minutes'] as int? ?? 5)*60000)continue;
+      r['notified']=true;await save(e.key,r);
+      if(!context.mounted||ModalRoute.of(context)?.isCurrent!=true)return null;
+      ModalRoute<dynamic>? route;
+      final timer=Timer.periodic(const Duration(seconds:1),(_){
+        if(r['auto']==true&&DateTime.now().millisecondsSinceEpoch>=start&&route?.isCurrent==true)route?.navigator?.pop(3);
+      });
+      int? choice;
+      try{
+        choice=await showDialog<int>(context:context,barrierDismissible:false,builder:(ctx){
+          route=ModalRoute.of(ctx);
+          return _VisionReminderMenu(title:epgPlainText(r['title'] as String),subtitle:r['name'] as String? ?? '',programmeAlert:true,poster:r['poster'] as String? ?? '',description:r['description'] as String? ?? '',logo:r['logo'] as String? ?? '',automatic:r['auto']==true,
+            rows:const [(4,'Ir al canal','',Icons.play_arrow),(1,'Cambiar al comenzar','',Icons.swap_horiz),(0,'Cerrar aviso','',Icons.check),(2,'Cancelar recordatorio','',Icons.notifications_off)]);
+        });
+      }finally{timer.cancel();}
+      if(choice==3||choice==4){
+        final channel=await _resolveDiscoverReminder(r);
+        if(channel!=null){await save(e.key,null);return channel;}
+      }else if(choice==1){r['auto']=true;await save(e.key,r);}
+      else if(choice==2||r['auto']!=true){await save(e.key,null);}
+      return null;
+    }
+    return null;
+  }finally{_discoverReminderChecking=false;}
 }
 
 Future<void> openVisionDiscoverChannel(BuildContext context, VisionDiscoverChannel channel) async {
@@ -4969,14 +5104,16 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
       if(!mounted)return;
       final selected=(prefs.getStringList(_sportsPref)??const <String>[]).map(_sportKey).toSet();
       var enabled=prefs.getBool(_sportsEnabledPref)??true;
+      var days=_sportsDays(prefs);
       final previousReview=_epgBatchReview;
       _epgBatchReview=true;
       bool? saved;
       try{
         saved=await _consultationDialog<bool>(builder:(ctx)=>StatefulBuilder(builder:(ctx,refresh)=>AlertDialog(
-          backgroundColor:_iptvColors.panel,title:const Text('Deportes hoy'),
+          backgroundColor:_iptvColors.panel,title:const Text('Deportes'),
           content:SizedBox(width:560,height:(MediaQuery.sizeOf(ctx).height*.60).clamp(180.0,450.0).toDouble(),child:Column(children:[
             CheckboxListTile(autofocus:true,value:enabled,title:const Text('Mostrar fila en Discover'),onChanged:(v)=>refresh(()=>enabled=v??false)),
+            ListTile(title:const Text('Días de programación'),subtitle:Text(days==1?'Solo hoy':'$days días (incluido hoy)'),trailing:const Icon(Icons.chevron_right),onTap:()async{final choice=await showDialog<int>(context:ctx,builder:(_)=>_VisionReminderMenu(title:'Días de programación',rows:[for(final n in [1,3,5,7])(n,n==1?'Solo hoy':'$n días (incluido hoy)',n==days?'Actual':'',Icons.calendar_today)]));if(choice!=null&&ctx.mounted)refresh(()=>days=choice);}),
             const Divider(),
             Expanded(child:ListView(children:[for(final s in options)CheckboxListTile(value:selected.contains(_sportKey(s)),title:Text(s),onChanged:(v)=>refresh((){if(v==true){selected.add(_sportKey(s));}else{selected.remove(_sportKey(s));}}))])),
           ])),
@@ -4986,6 +5123,7 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
       if(saved==true){
         await prefs.setStringList(_sportsPref,options.where((s)=>selected.contains(_sportKey(s))).toList());
         await prefs.setBool(_sportsEnabledPref,enabled);
+        await prefs.setInt(_sportsDaysPref,days);
         visionDiscoverIptvChanged.value++;
         if(mounted){setState(()=>_menuStatus='Deportes guardados. Actualiza la EPG si aún no aparecen.');}
       }
@@ -5289,7 +5427,7 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
   }
 
   Widget _iptvSettingsPanel() {
-    final labels = <String, String>{..._settingsSectionLabels,'sports_today':'Deportes hoy','remote_setup':'PlezyVision Remote','ts_storage':'Almacenamiento Timeshift','ts_size':'Tamaño máximo del búfer','seek_seconds':'Salto de avance y retroceso','failover':'Failover automático','auto_boot':'Iniciar al arrancar el dispositivo','auto_wake':'Iniciar al salir de suspensión','theme':'Tema','timeshift':'Timeshift', 'discover_recordings':'Mostrar Grabaciones en Discover','rec_storage':'Carpeta de grabaciones','rec_before':'Margen antes','rec_after':'Margen después','rec_manage':'Gestionar grabaciones','rec_total':'Máximo de grabaciones simultáneas','rec_provider':'Límite si no se detecta','rec_notice':'Avisar al iniciar grabación','rec_alarm':'Permiso para iniciar grabaciones programadas','rec_files':'Gestionar almacenamiento','rec_diagnostics':'Diagnóstico de grabaciones','rec_auto_repair':'Reparar automáticamente índice temporal','reminders':'Gestionar recordatorios','reminder_minutes':'Antelación del aviso','reminder_auto':'Cambio automático de canal', 'guide_preview':'Mostrar vista previa', 'banner_opacity':'Transparencia del panel de información', 'banner_poster':'Mostrar póster en panel de información', 'banner_technical':'Mostrar propiedades de vídeo y audio', 'show_recent':'Mostrar canales recientes', 'recent_limit':'Número de canales recientes', 'show_all_groups':'Mostrar Todos los canales', 'loading_indicator':'Mostrar indicador de carga', 'list_refresh_entry':'Actualizar al iniciar TV en vivo','epg_refresh_entry':'Actualizar al iniciar TV en vivo','list_refresh_hours':'Intervalo predeterminado', 'refresh_all':'Actualizar todas las listas','epg_refresh_hours':'Intervalo de actualización','epg_updated':'Última actualización EPG', 'm3u': 'Lista M3U activa', 'epg': 'EPG predeterminada', 'lists': 'Listas IPTV', 'quick_start': 'Inicio rápido en último canal', 'banner': 'Duración barra de información', 'player': 'Reproductor IPTV', 'format': 'Formato', 'tunnel': 'Tunneling', 'buffer': 'Búfer MPV', 'passthrough': 'Audio passthrough', 'afr': 'AFR', 'logos': 'Origen de logotipos', 'epg_names': 'Renombrar canales según EPG', 'backup': 'Guardar copia local', 'restore': 'Restaurar copia local','smb_config':'Configurar servidor SMB','smb_test':'Comprobar conexión SMB','smb_backup':'Guardar copia en red','smb_restore':'Restaurar copia desde red', 'refresh': 'Actualizar programación', 'back': 'Volver al menú'};
+    final labels = <String, String>{..._settingsSectionLabels,'sports_today':'Deportes','remote_setup':'PlezyVision Remote','ts_storage':'Almacenamiento Timeshift','ts_size':'Tamaño máximo del búfer','seek_seconds':'Salto de avance y retroceso','failover':'Failover automático','auto_boot':'Iniciar al arrancar el dispositivo','auto_wake':'Iniciar al salir de suspensión','theme':'Tema','timeshift':'Timeshift', 'discover_recordings':'Mostrar Grabaciones en Discover','rec_storage':'Carpeta de grabaciones','rec_before':'Margen antes','rec_after':'Margen después','rec_manage':'Gestionar grabaciones','rec_total':'Máximo de grabaciones simultáneas','rec_provider':'Límite si no se detecta','rec_notice':'Avisar al iniciar grabación','rec_alarm':'Permiso para iniciar grabaciones programadas','rec_files':'Gestionar almacenamiento','rec_diagnostics':'Diagnóstico de grabaciones','rec_auto_repair':'Reparar automáticamente índice temporal','reminders':'Gestionar recordatorios','reminder_minutes':'Antelación del aviso','reminder_auto':'Cambio automático de canal', 'guide_preview':'Mostrar vista previa', 'banner_opacity':'Transparencia del panel de información', 'banner_poster':'Mostrar póster en panel de información', 'banner_technical':'Mostrar propiedades de vídeo y audio', 'show_recent':'Mostrar canales recientes', 'recent_limit':'Número de canales recientes', 'show_all_groups':'Mostrar Todos los canales', 'loading_indicator':'Mostrar indicador de carga', 'list_refresh_entry':'Actualizar al iniciar TV en vivo','epg_refresh_entry':'Actualizar al iniciar TV en vivo','list_refresh_hours':'Intervalo predeterminado', 'refresh_all':'Actualizar todas las listas','epg_refresh_hours':'Intervalo de actualización','epg_updated':'Última actualización EPG', 'm3u': 'Lista M3U activa', 'epg': 'EPG predeterminada', 'lists': 'Listas IPTV', 'quick_start': 'Inicio rápido en último canal', 'banner': 'Duración barra de información', 'player': 'Reproductor IPTV', 'format': 'Formato', 'tunnel': 'Tunneling', 'buffer': 'Búfer MPV', 'passthrough': 'Audio passthrough', 'afr': 'AFR', 'logos': 'Origen de logotipos', 'epg_names': 'Renombrar canales según EPG', 'backup': 'Guardar copia local', 'restore': 'Restaurar copia local','smb_config':'Configurar servidor SMB','smb_test':'Comprobar conexión SMB','smb_backup':'Guardar copia en red','smb_restore':'Restaurar copia desde red', 'refresh': 'Actualizar programación', 'back': 'Volver al menú'};
     final values = <String, String>{'remote_setup':_nativeRemoteState=='running'?'Activo · 8766':_nativeRemoteState=='enabled'?'Habilitado · sin conexión':_nativeRemoteState=='unknown'&&Platform.isAndroid?'Comprobando…':'Desactivado','ts_storage':_timeshiftSmb?'SMB':'Local','ts_size':'$_timeshiftGb GB','seek_seconds':'$_visionSeekSeconds s','failover':_failoverEnabled?'Sí':'No','auto_boot':_autoBoot?'Sí':'No','auto_wake':_autoWake?'Sí':'No','theme':_palette.name,'timeshift':_settingsTimeshift?'Sí':'No','rec_files':'','rec_diagnostics':'','rec_auto_repair':_visionRecorder.autoRepairTs?'Sí':'No','section_recordings':'REC MPEG-TS','discover_recordings':_discoverRecordingEnabled?'Sí':'No','rec_storage':_visionRecorder.useSmb?'SMB':'Local','rec_before':'${_visionRecorder.before} min','rec_after':'${_visionRecorder.after} min','rec_manage':'${_visionRecorder.jobs.length}','rec_total':'${_visionRecorder.maxTotal}','rec_provider':'${_visionRecorder.maxProvider}','rec_notice':_visionRecorder.notifyStart?'Sí':'No','rec_alarm':_visionRecorder.exactAlarm?'Disponible':'Conceder permiso','section_reminders':'Avisos y cambio de canal','reminder_minutes':_reminderMinutes==0?'Al comenzar':'$_reminderMinutes min','reminder_auto':_reminderAuto?'Sí':'No','reminders':'${_reminders.length}','section_lists':'Listas y grupos', 'section_guide':'EPG y actualización', 'section_appearance':'Aspecto e información', 'section_playback':'Motor y opciones de vídeo/audio', 'section_behavior':'Arranque', 'section_backup':'Guardar y restaurar','section_smb':'SMB2 / SMB3','smb_config':'','smb_test':'','smb_backup':'','smb_restore':'', 'section_remote_help':'Tutorial', 'guide_preview':_showGuidePreview?'Sí':'No', 'banner_opacity':'${100-_bannerOpacity}%', 'banner_poster':_showBannerPoster?'Sí':'No', 'banner_technical':_showBannerTechnical?'Sí':'No', 'show_recent':_showRecent?'Sí':'No', 'recent_limit':'$_recentLimit', 'show_all_groups':_showAllGroups?'Sí':'No', 'loading_indicator':_showLoadingIndicator ? 'Sí' : 'No', 'list_refresh_entry':_listRefreshEntry?'Sí':'No','epg_refresh_entry':_epgRefreshEntry?'Sí':'No','list_refresh_hours':_refreshLabel(_listRefreshHours), 'refresh_all':'','epg_refresh_hours':_refreshLabel(_epgRefreshHours),'epg_updated':widget.epgUpdatedLabel(), 'm3u': _settingsUrl.isEmpty ? 'Sin configurar' : 'Configurada', 'epg': _settingsEpg.isEmpty ? 'Automática desde M3U' : 'Manual', 'lists': 'Gestionar', 'quick_start': _quickStartSetting ? 'Sí' : 'No', 'banner': _bannerSeconds == 0 ? 'Permanente' : '${_bannerSeconds} s', 'player': _settingsExo ? 'ExoPlayer' : 'MPV', 'format': _settingsHls ? 'HLS' : 'Auto', 'tunnel': _settingsTunnel ? 'Sí' : 'No', 'buffer': _settingsBuffer == 'minimum' ? 'Mínimo (0)' : _settingsBuffer == 'small' ? 'Pequeño' : 'Normal', 'passthrough': _settingsPassthrough ? 'Sí' : 'No', 'afr': _settingsAfr ? 'Sí' : 'No', 'logos': _logoSource == 'epg' ? 'EPG' : 'M3U', 'epg_names': _useEpgNames ? 'Sí' : 'No', 'backup': '', 'restore': '', 'refresh': widget.guideStatus(), 'back': ''};
     final icons = <String, IconData>{'sports_today':Icons.sports_soccer,'remote_setup':Icons.phone_android,'ts_storage':Icons.folder_shared,'ts_size':Icons.storage,'seek_seconds':Icons.fast_forward,'failover':Icons.swap_horiz,'auto_boot':Icons.power_settings_new,'auto_wake':Icons.wb_sunny_outlined,'theme':Icons.palette,'timeshift':Icons.pause_circle_outline,'section_recordings':Icons.fiber_manual_record,'discover_recordings':Icons.video_library,'rec_storage':Icons.folder,'rec_before':Icons.timer,'rec_after':Icons.timer,'rec_manage':Icons.video_library,'rec_total':Icons.fiber_manual_record,'rec_provider':Icons.dns,'rec_notice':Icons.notifications,'rec_alarm':Icons.schedule,'rec_files':Icons.storage,'rec_diagnostics':Icons.description,'rec_auto_repair':Icons.build,'section_reminders':Icons.notifications,'reminder_minutes':Icons.timer,'reminder_auto':Icons.swap_horiz,'reminders':Icons.notifications,'section_lists':Icons.list, 'section_guide':Icons.calendar_today, 'section_appearance':Icons.monitor, 'section_playback':Icons.play_circle_outline, 'section_behavior':Icons.flash_on, 'section_backup':Icons.save,'section_smb':Icons.folder_shared,'smb_config':Icons.settings,'smb_test':Icons.network_check,'smb_backup':Icons.cloud_upload,'smb_restore':Icons.cloud_download, 'section_remote_help':Icons.help_outline, 'guide_preview':Icons.tv, 'banner_opacity':Icons.opacity, 'banner_poster':Icons.image, 'banner_technical':Icons.info_outline, 'show_recent':Icons.history, 'recent_limit':Icons.format_list_numbered, 'show_all_groups':Icons.list, 'loading_indicator':Icons.hourglass_empty, 'list_refresh_entry':Icons.flash_on,'epg_refresh_entry':Icons.flash_on,'list_refresh_hours':Icons.timer, 'refresh_all':Icons.refresh,'epg_refresh_hours':Icons.timer,'epg_updated':Icons.calendar_today, 'm3u': Icons.list, 'epg': Icons.calendar_today, 'lists': Icons.playlist_add, 'quick_start': Icons.flash_on, 'banner': Icons.timer, 'player': Icons.play_circle_outline, 'format': Icons.video_settings, 'tunnel': Icons.settings_ethernet, 'buffer': Icons.memory, 'passthrough': Icons.volume_up, 'afr': Icons.monitor, 'logos': Icons.image, 'epg_names': Icons.edit, 'backup': Icons.save, 'restore': Icons.folder_open, 'refresh': Icons.refresh, 'back': Icons.arrow_back};
     final keys = _settingKeys;
@@ -5869,6 +6007,7 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
   Future<void> _saveReminders() async {
     final prefs=await SharedPreferences.getInstance();
     await prefs.setString(_reminderPref,jsonEncode(_reminders));
+    visionDiscoverIptvChanged.value++;
   }
   int _reminderMinutes=5;
   bool _reminderAuto=false;
@@ -7510,20 +7649,20 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
         await _visionRecorder.refreshConnections();
         if(!mounted||_closing!=null)return;
         _resetSourceSession();
-        if(widget.startFullscreen&&!widget.fromDiscover&&_autoFirstReady==null){
+        if(widget.startFullscreen&&_autoFirstReady==null&&(!widget.fromDiscover||_fullscreenHandoff==null)){
           final prefs=await SharedPreferences.getInstance();
           final saved=_readIptvMap(prefs.getString('vision_iptv_tune_context'));
           final ids=_associatedIds(_channel.favoriteId);
-          final matches=saved['id']==_channel.favoriteId;
+          final matches=!widget.fromDiscover&&saved['id']==_channel.favoriteId;
           if(matches){
             _tunedGroup=saved['group'] as String?;_tunedRecent=saved['recent']==true;_restoreTuneContext();
           }
           final remembered=matches&&saved['source'] is Map?_Channel.fromResumeJson(jsonEncode(saved['source'])):null;
-          final validRemembered=_preferLastSource&&remembered!=null&&ids.contains(remembered.favoriteId)&&_iptvLists(prefs).any((l)=>l['id']==remembered.source&&l['active']=='true');
+          final validRemembered=_failoverEnabled&&_preferLastSource&&remembered!=null&&ids.contains(remembered.favoriteId)&&_iptvLists(prefs).any((l)=>l['id']==remembered.source&&l['active']=='true');
           final last=widget.custom['lastWorkingSources'];
           final anchor=_iptvAssociationPrincipals(widget.custom)[_channel.favoriteId]??_channel.favoriteId;
           final lastId=last is Map?last[anchor]??last[_channel.favoriteId]:null;
-          final desiredId=_preferLastSource?(validRemembered?remembered!.favoriteId:(ids.contains(lastId)?lastId:ids.first)):ids.first;
+          final desiredId=_failoverEnabled&&_preferLastSource?(validRemembered?remembered!.favoriteId:(ids.contains(lastId)?lastId:ids.first)):ids.first;
           // Quick start initially contains only the logical channel, not its alternatives.
           // Reuse a validated snapshot immediately; load the catalogue if necessary.
           if(_preparingCatalog&&ids.length>1&&((!validRemembered&&!widget.channels.any((c)=>c.favoriteId==desiredId))||_visionRecorder.jobs.values.any((j)=>j['state']=='recording'))){

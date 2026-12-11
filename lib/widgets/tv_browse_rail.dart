@@ -187,7 +187,7 @@ class TvBrowseRailLayout {
         (emptyEpisodeThumbnailHub || hub.items.any((item) => item.usesWideAspectRatio(episodePosterMode)));
     final hasTall = !isPersonHub && hub.items.any((item) => !item.usesWideAspectRatio(episodePosterMode));
     final isMixedHub = hasWide && hasTall;
-    final useWideLayout = hub.id == 'discover.iptv' || hub.id=='discover.sports' || (hasWide && (!hasTall || episodePosterMode == EpisodePosterMode.episodeThumbnail));
+    final useWideLayout = hub.id!='discover.sports' && (hub.id == 'discover.iptv' || (hasWide && (!hasTall || episodePosterMode == EpisodePosterMode.episodeThumbnail)));
     // Music hubs render square album/artist artwork (person hubs are already square).
     final isSquareHub =
         !isPersonHub &&
@@ -201,7 +201,7 @@ class TvBrowseRailLayout {
       horizontalPadding: railEdgePadding * 2,
       itemGap: itemGap,
     );
-    final cardWidth = (hub.id == 'discover.iptv' || hub.id=='discover.sports')
+    final cardWidth = hub.id == 'discover.iptv'
         ? ((availableWidth - railEdgePadding * 2 - itemGap * 6) / 6.0).clamp(1.0, double.infinity).toDouble()
         : baseCardWidth * (useWideLayout ? widePosterScale : tallPosterScale) +
             (compactDetailRail && useWideLayout ? 8.0 : 0.0);
@@ -2029,18 +2029,20 @@ class TvBrowseRailState extends State<TvBrowseRail> with TickerProviderStateMixi
     if(hub.id=='discover.sports'){
       final poster=item.thumbPath??'';
       final decodeWidth=(metrics.posterWidth*MediaQuery.devicePixelRatioOf(context)).round().clamp(128,512).toInt();
-      final live=(item.tagline??'').startsWith('EN DIRECTO');
+      final live=(item.tagline??'').contains('EN DIRECTO');
+      final reminded=(item.tagline??'').startsWith('🔔 ');
       return SizedBox(width:metrics.cardWidth,height:metrics.containerHeight,child:Column(children:[
         SizedBox(width:metrics.posterWidth,height:metrics.posterHeight,child:Stack(fit:StackFit.expand,children:[
           ClipRRect(borderRadius:BorderRadius.circular(8),child:Stack(fit:StackFit.expand,children:[
-            ColoredBox(color:const Color(0xFF242A36),child:poster.startsWith('http')?Image.network(poster,fit:BoxFit.cover,cacheWidth:decodeWidth,errorBuilder:(_,__,___)=>const Icon(Icons.sports_soccer,color:Colors.white70)):const Icon(Icons.sports_soccer,color:Colors.white70)),
+            ColoredBox(color:const Color(0xFF242A36),child:poster.startsWith('http')?Image.network(poster,fit:BoxFit.contain,cacheWidth:decodeWidth,errorBuilder:(_,__,___)=>const Icon(Icons.sports_soccer,color:Colors.white70)):const Icon(Icons.sports_soccer,color:Colors.white70)),
+            if(reminded)const Positioned(top:5,right:5,child:Icon(Icons.notifications_active,color:Colors.amber,size:20)),
             if(live)Positioned(top:5,left:5,child:Container(padding:const EdgeInsets.symmetric(horizontal:5,vertical:2),color:Colors.red.shade800,child:Text('DIRECTO',style:TextStyle(color:Colors.white,fontSize:10*scale)))),
           ])),
           ListenableSelector<bool>(listenable:_focusModel,selector:()=>_focusModel.railHasFocus&&_focusModel.position==(hubIndex,itemIndex),builder:(context,focused,child)=>IgnorePointer(child:DecoratedBox(decoration:BoxDecoration(borderRadius:BorderRadius.circular(8),border:Border.all(color:focused?Colors.white:Colors.transparent,width:FocusTheme.focusBorderWidth))))),
         ])),
         Expanded(child:Column(mainAxisAlignment:MainAxisAlignment.center,children:[
           Text(item.title??'',maxLines:1,overflow:TextOverflow.ellipsis,style:TextStyle(color:Colors.white,fontSize:12*scale)),
-          Text(item.tagline??'',maxLines:1,overflow:TextOverflow.ellipsis,style:TextStyle(color:live?Colors.redAccent:Colors.white70,fontSize:11*scale)),
+          Text((item.tagline??'').replaceFirst('🔔 ','').replaceFirst('EN DIRECTO · ',''),maxLines:1,overflow:TextOverflow.ellipsis,style:TextStyle(color:live?Colors.redAccent:Colors.white70,fontSize:11*scale)),
         ])),
       ]));
     }
