@@ -125,6 +125,10 @@ class VisionFootballApi {
     return result;
   }
   static List<VisionFootballFixture> _live=const [],_recent=const [];
+  static ({String title,DateTime start,DateTime stop})? _lastEpg;
+  static String _lastMatchReport='';
+  static String _liveDiagnostic='Todavía no se ha consultado desde Discover.';
+  static String _localTime(DateTime d){final l=d.toLocal();return '${l.day.toString().padLeft(2,'0')}/${l.month.toString().padLeft(2,'0')} ${l.hour.toString().padLeft(2,'0')}:${l.minute.toString().padLeft(2,'0')}';}
   static DateTime? _lastAttempt,_recentAttempt,_quotaDay,_lastLiveSuccess;
   static final _finishedCache=<int,VisionFootballFixture>{};
   static final _finishedAttempts=<int,DateTime>{};
@@ -152,10 +156,10 @@ class VisionFootballApi {
   }
 
   static Future<List<VisionFootballFixture>> liveFixtures(bool Function() active)async{
-    if(!active())return const [];
-    if(_pending!=null)return _pending!;
-    if(_lastAttempt!=null&&DateTime.now().difference(_lastAttempt!)<interval)return _live;
-    if(_busy)return _live;
+    if(!active()){_liveDiagnostic='Consulta cancelada (foco o actividad).';return const [];}
+    if(_pending!=null){_liveDiagnostic='Reutilizando consulta en curso.';return _pending!;}
+    if(_lastAttempt!=null&&DateTime.now().difference(_lastAttempt!)<interval){_liveDiagnostic='Caché de 60 s · ${_live.length} partidos válidos.';return _live;}
+    if(_busy){_liveDiagnostic='Otra consulta en curso.';return _live;}
     final generation=_generation;
     final task=_fetchLive(()=>active()&&generation==_generation,generation);
     _pending=task;
@@ -164,7 +168,7 @@ class VisionFootballApi {
   static Future<List<VisionFootballFixture>> _fetchLive(bool Function() active,int generation)async{
     _lastAttempt=DateTime.now();
     try{
-      if(!await _budget(active)){if(generation==_generation)_live=const [];return const [];}
+      if(!await _budget(active)){if(generation==_generation){_live=const [];_liveDiagnostic='Consulta bloqueada: cuota no disponible o foco perdido.';}return const [];}
       final data=await _get('/fixtures',{'live':'all'},active:active);
       if(generation!=_generation)return const [];
       final rows=data['response'];
@@ -176,8 +180,10 @@ class VisionFootballApi {
       }
       fixtures.sort((a,b)=>a.id.compareTo(b.id));
       _lastLiveSuccess=DateTime.now();
+      _liveDiagnostic='API-Football ${_localTime(_lastLiveSuccess!)} · ${rows.length} devueltos · ${fixtures.length} válidos.';
       return _live=fixtures;
-    }catch(_){if(generation==_generation)_live=const [];return const [];}
+    }on VisionFootballError catch(e){if(generation==_generation){_live=const [];_liveDiagnostic=e.message;}return const [];}
+    catch(_){if(generation==_generation){_live=const [];_liveDiagnostic='Error al procesar los partidos.';}return const [];}
   }
 
   // A disappearing live fixture can be finished, not a 0-0 or an error.
@@ -267,6 +273,7 @@ class VisionFootballApi {
     _live=const [];_recent=const [];
     _lastAttempt=null;_recentAttempt=null;_quotaDay=null;
     _finishedCache.clear();_finishedAttempts.clear();_lastLiveSuccess=null;
+    _lastEpg=null;_lastMatchReport='';_liveDiagnostic='Todavía no se ha consultado desde Discover.';
     remaining = null;
     limit = null;
   }
@@ -330,17 +337,25 @@ class VisionFootballApi {
         final data = await _get('/fixtures', {'live':'all'});
         final raw = data['response'];
         if (raw is! List) throw const VisionFootballError('Respuesta de partidos no reconocida.');
-        final lines = <String>[];
-        for (final item in raw.take(5).whereType<Map>()) {
-          final teams = item['teams'], goals = item['goals'], fixture = item['fixture'];
-          if (teams is! Map || goals is! Map || fixture is! Map) continue;
-          final home = teams['home'], away = teams['away'], status = fixture['status'];
-          if (home is! Map || away is! Map) continue;
-          final minute = status is Map ? status['elapsed'] : null;
-          if(home['logo']!=null&&home['logo']==away['logo'])debugPrint('[VisionFootball] Duplicated crest URL: teams ${home['id']} / ${away['id']}');
-          lines.add('${home['name']} ${goals['home'] ?? '–'} - ${goals['away'] ?? '–'} ${away['name']}${minute == null ? '' : ' · $minute min'}');
+        final lines=<String>[];
+        final fixtures=<VisionFootballFixture>[];
+        final epg=_lastEpg;
+        for(var i=0;i<raw.length;i++){
+          final item=raw[i];
+          if(item is! Map){lines.add('${i+1}. Datos no reconocidos');continue;}
+          final teams=item['teams'],goals=item['goals'],fixture=item['fixture'],league=item['league'];
+          final home=teams is Map?teams['home']:null,away=teams is Map?teams['away']:null;
+          final status=fixture is Map?fixture['status']:null;
+          final minute=status is Map?status['elapsed']:null;
+          final stamp=fixture is Map?_number(fixture['timestamp']):null;
+          final parsed=VisionFootballFixture.parse(item);
+          if(parsed!=null&&parsed.live)fixtures.add(parsed);
+          final reason=parsed==null?'Descartado: datos incompletos o marcador no disponible':!parsed.live?'Descartado: estado no activo':epg==null?'':VisionFootballFixture._matchReason(parsed,epg.title,epg.start,epg.stop);
+          lines.add('${i+1}. ${home is Map?home['name']??'Local':'Local'} ${goals is Map?goals['home']??'–':'–'} - ${goals is Map?goals['away']??'–':'–'} ${away is Map?away['name']??'Visitante':'Visitante'}'
+            '\n${league is Map?league['name']??'Competición desconocida':'Competición desconocida'} · ${stamp==null?'Sin hora':_localTime(DateTime.fromMillisecondsSinceEpoch(stamp*1000,isUtc:true))} · ${status is Map?status['short']??'–':'–'}${minute==null?'':' · $minute min'}${reason.isEmpty?'':'\n$reason'}');
         }
-        return 'Partidos devueltos en directo: ${raw.length}\nCuota: $quota${lines.isEmpty ? '' : '\n\n${lines.join('\n')}'}';
+        final evaluation=epg==null?'Sin evento de Discover evaluado en esta sesión.':VisionFootballFixture._report(fixtures,epg.title,epg.start,epg.stop);
+        return 'Partidos devueltos en directo: ${raw.length}\nVálidos: ${fixtures.length} · Cuota: $quota\n\nÚltima consulta automática: $_liveDiagnostic\n${_lastMatchReport.isEmpty?'': 'Última asociación en Discover:\n$_lastMatchReport\n\n'}Evaluación del último evento con esta consulta:\n$evaluation\n\nLISTADO COMPLETO\n\n${lines.join('\n\n')}';
       }
       final data = await _get('/status', {});
       final status = data['response'];
@@ -465,27 +480,57 @@ class VisionFootballFixture {
       'espanyol':['espanol','rcd espanyol'],
       'deportivo la coruna':['deportivo de la coruna','deportivo'],
       'sporting gijon':['sporting de gijon','sporting'],
+      'al kholood':['al kholoud','al khulood','al khuloud','alkholood','alkholoud','al kholood club'],
+      'al hilal':['alhilal','al hilal saudi','al hilal saudi fc','al hilal riyadh','al hilal sfc'],
     };
     yield* aliases[n]??aliases[simplified]??const <String>[];
+    // Resolve known variants in either direction, without fuzzy matching unrelated teams.
+    for(final entry in aliases.entries){
+      if(entry.value.contains(n)||entry.value.contains(simplified)){
+        yield entry.key;
+        yield* entry.value.where((v)=>v.length>=4);
+      }
+    }
+  }
+  static String _matchReason(VisionFootballFixture f,String title,DateTime start,DateTime stop){
+    final text=' ${normalize(title)} ';
+    final homes={..._names(f.home),..._names(f.homeShort)};
+    final aways={..._names(f.away),..._names(f.awayShort)};
+    final hFound=homes.any((h)=>text.contains(' $h '));
+    final aFound=aways.any((a)=>text.contains(' $a '));
+    if(!hFound||!aFound)return !hFound&&!aFound?'No coinciden los equipos':!hFound?'No coincide el local: ${f.home}':'No coincide el visitante: ${f.away}';
+    var both=false;
+    for(final h in homes){
+      for(final a in aways){
+        if(h==a)continue;
+        final hi=text.indexOf(' $h '),ai=text.indexOf(' $a ');
+        if(hi>=0&&ai>=0&&(hi+h.length<ai||ai+a.length<hi)){both=true;break;}
+      }
+      if(both)break;
+    }
+    if(!both)return 'Nombres ambiguos o solapados';
+    if(!f.live)return 'Partido no activo';
+    if(f.kickoff.isBefore(start.subtract(const Duration(minutes:40)))||f.kickoff.isAfter(start.add(const Duration(minutes:75)))||!f.kickoff.isBefore(stop))return 'Equipos coinciden, horario fuera de margen (${f.kickoff.difference(start).inMinutes} min respecto a la EPG)';
+    return 'Coincidencia válida';
+  }
+  static String _report(List<VisionFootballFixture> fixtures,String title,DateTime start,DateTime stop){
+    final matched=fixtures.where((f)=>_matchReason(f,title,start,stop)=='Coincidencia válida').map((f)=>f.id).toSet();
+    final close=<String>[];
+    for(final f in fixtures){
+      final reason=_matchReason(f,title,start,stop);
+      if(reason!='No coinciden los equipos')close.add('${f.home} - ${f.away} · ${VisionFootballApi._localTime(f.kickoff)}: $reason');
+    }
+    final result=matched.length==1?'Asociado correctamente':matched.length>1?'No asociado: varias coincidencias válidas':'No asociado: ninguna coincidencia válida';
+    return '$title\nEPG: ${VisionFootballApi._localTime(start)} – ${VisionFootballApi._localTime(stop)}\n$result · ${fixtures.length} candidatos${close.isEmpty?'':'\n${close.join('\n')}'}';
   }
   static VisionFootballFixture? match(List<VisionFootballFixture> fixtures,String title,DateTime start,DateTime stop){
-    final text=' ${normalize(title)} ';
-    final matches=<VisionFootballFixture>[];
+    final matches=<int,VisionFootballFixture>{};
     for(final f in fixtures){
-      if(!f.live||f.kickoff.isBefore(start.subtract(const Duration(minutes:40)))||
-         f.kickoff.isAfter(start.add(const Duration(minutes:75)))||!f.kickoff.isBefore(stop))continue;
-      bool both=false;
-      for(final h in {..._names(f.home),..._names(f.homeShort)}){
-        for(final a in {..._names(f.away),..._names(f.awayShort)}){
-          if(h==a)continue;
-          final hi=text.indexOf(' $h '),ai=text.indexOf(' $a ');
-          if(hi>=0&&ai>=0&&(hi+h.length<ai||ai+a.length<hi)){both=true;break;}
-        }
-        if(both)break;
-      }
-      if(both&&!matches.any((m)=>m.id==f.id))matches.add(f);
+      if(_matchReason(f,title,start,stop)=='Coincidencia válida')matches[f.id]=f;
     }
-    return matches.length==1?matches.single:null;
+    VisionFootballApi._lastEpg=(title:title,start:start,stop:stop);
+    VisionFootballApi._lastMatchReport=_report(fixtures,title,start,stop);
+    return matches.length==1?matches.values.single:null;
   }
 }
 

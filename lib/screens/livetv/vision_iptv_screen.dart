@@ -11052,14 +11052,28 @@ class _VisionFootballDiagnostic extends StatefulWidget {
 }
 class _VisionFootballDiagnosticState extends State<_VisionFootballDiagnostic>{
   late final Future<String> _result=VisionFootballApi.diagnose(live:widget.live);
-  @override Widget build(BuildContext context)=>AlertDialog(
-    backgroundColor:_iptvColors.panel,
-    title:Text(widget.live?'Partidos de fútbol en directo':'Comprobar conexión API'),
-    content:SizedBox(width:560,child:FutureBuilder<String>(future:_result,builder:(_,snapshot){
-      if(snapshot.connectionState!=ConnectionState.done)return const Row(children:[SizedBox(width:24,height:24,child:CircularProgressIndicator()),SizedBox(width:16),Text('Consultando API-Football…')]);
-      return SingleChildScrollView(child:Text(snapshot.data??'No se pudo completar la consulta.'));
-    })),
-    actions:[TextButton(autofocus:true,style:_iptvDialogButtonStyle,onPressed:()=>Navigator.pop(context),child:const Text('Cerrar'))],
+  final _scroll=ScrollController();
+  @override void dispose(){_scroll.dispose();super.dispose();}
+  @override Widget build(BuildContext context)=>Focus(
+    onKeyEvent:(_,event){
+      if(event is! KeyDownEvent&&event is! KeyRepeatEvent)return KeyEventResult.ignored;
+      final key=event.logicalKey;
+      if(key!=LogicalKeyboardKey.arrowUp&&key!=LogicalKeyboardKey.arrowDown)return KeyEventResult.ignored;
+      if(!_scroll.hasClients)return KeyEventResult.ignored;
+      final p=_scroll.position;
+      final delta=key==LogicalKeyboardKey.arrowDown?100.0:-100.0;
+      _scroll.jumpTo((p.pixels+delta).clamp(0.0,p.maxScrollExtent).toDouble());
+      return KeyEventResult.handled;
+    },
+    child:AlertDialog(
+      backgroundColor:_iptvColors.panel,
+      title:Text(widget.live?'Partidos de fútbol en directo':'Comprobar conexión API'),
+      content:SizedBox(width:560,child:FutureBuilder<String>(future:_result,builder:(_,snapshot){
+        if(snapshot.connectionState!=ConnectionState.done)return const Row(children:[SizedBox(width:24,height:24,child:CircularProgressIndicator()),SizedBox(width:16),Text('Consultando API-Football…')]);
+        return Scrollbar(controller:_scroll,thumbVisibility:true,child:SingleChildScrollView(controller:_scroll,child:Text(snapshot.data??'No se pudo completar la consulta.')));
+      })),
+      actions:[TextButton(autofocus:true,style:_iptvDialogButtonStyle,onPressed:()=>Navigator.pop(context),child:const Text('Cerrar'))],
+    ),
   );
 }
 
