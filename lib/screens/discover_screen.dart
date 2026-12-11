@@ -505,6 +505,54 @@ class _DiscoverScreenState extends State<DiscoverScreen>
     }));
   }
 
+
+  List<VisionDiscoverSport> _sports=[];
+  List<MediaItem> _sportsItems=[];
+  VisionDiscoverSport? _sportsSelected;
+  bool _sportsLoading=false,_sportsReload=false;
+  Future<void> _loadSportsRow()async{
+    if(_liveDisposed||!mounted)return;
+    if(_sportsLoading){_sportsReload=true;return;}
+    _sportsLoading=true;
+    try{
+      final events=await loadVisionDiscoverSports();
+      if(!mounted||_liveDisposed)return;
+      final next=[for(final e in events)MediaItem.plex(id:'sport:${e.id}',kind:MediaKind.episode,title:epgPlainText(e.channel.programme),thumbPath:e.channel.poster,summary:epgPlainText(e.channel.description),tagline:e.channel.schedule)];
+      String signature(List<MediaItem> items)=>items.map((i)=>'${i.id}|${i.tagline}|${i.thumbPath}').join('\n');
+      if(signature(next)==signature(_sportsItems)){_sports=events;return;}
+      if(_sportsSelected!=null&&!events.any((e)=>e.id==_sportsSelected!.id))_leaveLiveRow();
+      setState((){
+        _sports=events;_sportsItems=next;_tvBrowseHubsCache=null;
+        if(_sportsSelected!=null){_sportsSelected=events.where((e)=>e.id==_sportsSelected!.id).firstOrNull;}
+      });
+    }catch(_){}finally{
+      _sportsLoading=false;
+      if(_sportsReload&&!_liveDisposed){_sportsReload=false;unawaited(_loadSportsRow());}
+    }
+  }
+  Future<bool> _activateSport(MediaHub hub,MediaItem item)async{
+    final index=_sportsItems.indexWhere((v)=>v.id==item.id);
+    if(index<0||_openingLive)return true;
+    final event=_sports[index];
+    _openingLive=true;
+    try{
+      _leaveLiveRow();
+      if(mounted)setState(()=>_openingLiveChannel=event.channel);
+      await WidgetsBinding.instance.endOfFrame;
+      await waitVisionDiscoverPreviewClosed();
+      if(mounted)await openVisionDiscoverChannel(context,event.channel);
+    }finally{
+      _openingLive=false;_openingLiveChannel=null;
+      if(mounted)setState((){});
+    }
+    if(mounted&&!_liveDisposed){
+      if(await _restoreLiveReturn())return true;
+      await _loadSportsRow();
+      WidgetsBinding.instance.addPostFrameCallback((_){if(mounted)_tvBrowseRailKey.currentState?.restoreMovieFocus(hub,item);});
+    }
+    return true;
+  }
+
   List<VisionDiscoverChannel> _liveChannels = [];
   List<MediaItem> _liveItems = [];
   VisionDiscoverChannel? _liveSelected;
@@ -532,7 +580,7 @@ class _DiscoverScreenState extends State<DiscoverScreen>
     _pendingTvBrowseRailFocus=false;
     ++_liveFocusGeneration;
     if(!rail.prepareItemFocus(hub,_liveItems[index])){_preparedLiveReturn=null;return false;}
-    setState((){_liveSelected=_liveChannels[index];_recordingSelected=null;_livePlaying=true;_liveTransition=false;});
+    setState((){_liveSelected=_liveChannels[index];_recordingSelected=null;_sportsSelected=null;_livePlaying=true;_liveTransition=false;});
     // Prepare layout without moving the native video until Discover is visible.
     await WidgetsBinding.instance.endOfFrame;
     await WidgetsBinding.instance.endOfFrame;
@@ -564,7 +612,7 @@ class _DiscoverScreenState extends State<DiscoverScreen>
           if(hub!=null&&rail!=null){
             ++_liveFocusGeneration;
             _pendingTvBrowseRailFocus=false;
-            setState((){_liveSelected=_liveChannels[index];_recordingSelected=null;_livePlaying=true;_liveTransition=false;});
+            setState((){_liveSelected=_liveChannels[index];_recordingSelected=null;_sportsSelected=null;_livePlaying=true;_liveTransition=false;});
             if(!rail.prepareItemFocus(hub,_liveItems[index]))continue;
             rail.requestFocus();
             consumeVisionDiscoverReturn(id);
@@ -581,6 +629,7 @@ class _DiscoverScreenState extends State<DiscoverScreen>
   Future<void> _loadLiveRow() async {
     final generation = ++_liveLoadGeneration;
     try {
+      unawaited(_loadSportsRow());
       final auto = await visionDiscoverAuto();
       final programme=await visionDiscoverProgramme();
       final channels = await loadVisionDiscoverChannels();
@@ -601,9 +650,9 @@ class _DiscoverScreenState extends State<DiscoverScreen>
   void _liveRowChanged() { if (PlatformDetector.isTV()) {unawaited(_loadLiveRow());unawaited(_loadRecordingRow(network:true));} }
   void _leaveLiveRow() {
     if(_preparedLiveReturn!=null&&visionDiscoverReturnId==_preparedLiveReturn)return;
-    if (_liveDisposed || !mounted || (_liveSelected == null && _recordingSelected==null && !_liveTransition)) return;
+    if (_liveDisposed || !mounted || (_liveSelected == null && _recordingSelected==null && _sportsSelected==null && !_liveTransition)) return;
     final generation = ++_liveFocusGeneration;
-    setState(() { _liveSelected = null; _recordingSelected=null; _livePlaying = false; _liveTransition = true; });
+    setState(() { _liveSelected = null; _recordingSelected=null; _sportsSelected=null; _livePlaying = false; _liveTransition = true; });
     WidgetsBinding.instance.addPostFrameCallback((_) async {
       await waitVisionDiscoverPreviewClosed();
       if (mounted && !_liveDisposed && generation == _liveFocusGeneration) setState(() => _liveTransition = false);
@@ -611,8 +660,17 @@ class _DiscoverScreenState extends State<DiscoverScreen>
   }
   void _focusLiveOrMedia(MediaItem item) {
     if(_openingLive||_preparedLiveReturn!=null||_restoringLiveReturn)return;
+    final si=_sportsItems.indexWhere((i)=>i.id==item.id);
+    if(si>=0){
+      if(!_isTabVisible||_liveDisposed||_tvBrowseRailKey.currentState?.hasRailFocus!=true||ModalRoute.of(context)?.isCurrent!=true)return;
+      final event=_sports[si];
+      if(_sportsSelected?.id==event.id)return;
+      ++_liveFocusGeneration;
+      setState((){_sportsSelected=event;_liveSelected=null;_recordingSelected=null;_livePlaying=false;_liveTransition=false;});
+      unawaited(PlexTrailerPreview.stop());unawaited(SeriesAmbienceSession.stopForPlayback());return;
+    }
     final ri=_recordingItems.indexWhere((i)=>i.id==item.id);
-    if(ri>=0){if(_openingLive||!_isTabVisible||_liveDisposed||_tvBrowseRailKey.currentState?.hasRailFocus!=true||ModalRoute.of(context)?.isCurrent!=true)return;final r=_recordings[ri];if(_recordingSelected?.id==r.id)return;unawaited(SeriesAmbienceSession.stopForPlayback());++_liveFocusGeneration;setState((){_liveSelected=null;_recordingSelected=r;_livePlaying=_liveAuto;_liveTransition=false;});unawaited(PlexTrailerPreview.stop());return;}
+    if(ri>=0){if(_openingLive||!_isTabVisible||_liveDisposed||_tvBrowseRailKey.currentState?.hasRailFocus!=true||ModalRoute.of(context)?.isCurrent!=true)return;final r=_recordings[ri];if(_recordingSelected?.id==r.id)return;unawaited(SeriesAmbienceSession.stopForPlayback());++_liveFocusGeneration;setState((){_liveSelected=null;_recordingSelected=r;_sportsSelected=null;_livePlaying=_liveAuto;_liveTransition=false;});unawaited(PlexTrailerPreview.stop());return;}
     final index = _liveItems.indexWhere((i) => i.id == item.id);
     if (index < 0) { _leaveLiveRow(); _setSpotlightItem(item); return; }
     if (_openingLive || _restoringLiveReturn || !_isTabVisible || _liveDisposed || _tvBrowseRailKey.currentState?.hasRailFocus != true || ModalRoute.of(context)?.isCurrent != true) return;
@@ -620,7 +678,7 @@ class _DiscoverScreenState extends State<DiscoverScreen>
     if (_liveSelected?.id == channel.id) return;
     unawaited(SeriesAmbienceSession.stopForPlayback());
     ++_liveFocusGeneration;
-    setState(() { _liveSelected = channel; _recordingSelected=null; _livePlaying = _liveAuto; _liveTransition = false; });
+    setState(() { _liveSelected = channel; _recordingSelected=null; _sportsSelected=null; _livePlaying = _liveAuto; _liveTransition = false; });
     unawaited(PlexTrailerPreview.stop());
   }
   Future<bool> _activateLiveItem(MediaItem item) async {
@@ -698,6 +756,7 @@ class _DiscoverScreenState extends State<DiscoverScreen>
     }
     hubs.addAll(_hubs.where((hub) => hub.items.isNotEmpty));
     if (_liveItems.isNotEmpty) hubs.add(MediaHub(id: 'discover.iptv', title: 'TV en vivo (Favoritos)', type: 'episode', size: _liveItems.length, more: false, items: _liveItems));
+    if(_sportsItems.isNotEmpty)hubs.add(MediaHub(id:'discover.sports',title:'Deportes hoy',type:'episode',size:_sportsItems.length,more:false,items:_sportsItems));
     if(_recordingItems.isNotEmpty)hubs.add(MediaHub(id:'discover.recordings',title:'Grabaciones',type:'movie',size:_recordingItems.length,more:false,items:_recordingItems));
     _tvBrowseHubsCache = hubs;
     _tvBrowseHubsCacheKey = key;
@@ -2103,12 +2162,13 @@ class _DiscoverScreenState extends State<DiscoverScreen>
       continueCycleInterval: Duration(seconds: _continueCycleSeconds),
       focusMemory: _hubFocusMemory,
       showServerName: showServerName,
-      iconForHub: (hub, _) => hub.id == 'discover.iptv' ? Icons.tv : hub.id=='discover.recordings'?Icons.video_library:hubIconFor(hub),
+      iconForHub: (hub, _) => hub.id == 'discover.iptv' ? Icons.tv : hub.id=='discover.recordings'?Icons.video_library:hub.id=='discover.sports'?Icons.sports_soccer:hubIconFor(hub),
       onFocusedItemChanged: _focusLiveOrMedia,
       onRailFocusLost: _leaveLiveRow,
       onLongPressItem: (item){if(item.id.startsWith('recording:')){unawaited(_manageRecordingItem(item));}else{_openSynopsisPanel(item);}},
       onActivateItem: (hub, item) async {
         if (hub.id == 'discover.iptv') return _activateLiveItem(item);
+        if(hub.id=='discover.sports')return _activateSport(hub,item);
         if(hub.id=='discover.recordings')return _activateRecordingItem(hub,item);
         // Recently-added Plex seasons are sparse season records, not full shows.
         // Open the canonical show while retaining the selected season ID.
@@ -2219,10 +2279,10 @@ class _DiscoverScreenState extends State<DiscoverScreen>
       resolveClient: _getMediaClientForItem,
       hideSpoilers: hideSpoilers,
       seriesAmbience: true,
-      allowTrailerPreview: _isTabVisible && !_continueCycleActive && _liveSelected == null && _recordingSelected==null && !_liveTransition && !_openingLive,
+      allowTrailerPreview: _isTabVisible && !_continueCycleActive && _liveSelected == null && _recordingSelected==null && _sportsSelected==null && !_liveTransition && !_openingLive,
       customSpotlight: _openingLiveChannel != null && _liveSelected == null
           ? _liveSpotlight(_openingLiveChannel!, showPreview: false)
-          : _recordingSelected!=null?_recordingSpotlight(_recordingSelected!):_liveSelected == null ? null : _liveSpotlight(_liveSelected!),
+          : _sportsSelected!=null?_liveSpotlight(_sportsSelected!.channel,showPreview:false):_recordingSelected!=null?_recordingSpotlight(_recordingSelected!):_liveSelected == null ? null : _liveSpotlight(_liveSelected!),
       foreground: Stack(
         fit: StackFit.expand,
         clipBehavior: Clip.none,

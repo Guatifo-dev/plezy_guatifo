@@ -187,7 +187,7 @@ class TvBrowseRailLayout {
         (emptyEpisodeThumbnailHub || hub.items.any((item) => item.usesWideAspectRatio(episodePosterMode)));
     final hasTall = !isPersonHub && hub.items.any((item) => !item.usesWideAspectRatio(episodePosterMode));
     final isMixedHub = hasWide && hasTall;
-    final useWideLayout = hub.id == 'discover.iptv' || (hasWide && (!hasTall || episodePosterMode == EpisodePosterMode.episodeThumbnail));
+    final useWideLayout = hub.id == 'discover.iptv' || hub.id=='discover.sports' || (hasWide && (!hasTall || episodePosterMode == EpisodePosterMode.episodeThumbnail));
     // Music hubs render square album/artist artwork (person hubs are already square).
     final isSquareHub =
         !isPersonHub &&
@@ -201,7 +201,7 @@ class TvBrowseRailLayout {
       horizontalPadding: railEdgePadding * 2,
       itemGap: itemGap,
     );
-    final cardWidth = hub.id == 'discover.iptv'
+    final cardWidth = (hub.id == 'discover.iptv' || hub.id=='discover.sports')
         ? ((availableWidth - railEdgePadding * 2 - itemGap * 6) / 6.0).clamp(1.0, double.infinity).toDouble()
         : baseCardWidth * (useWideLayout ? widePosterScale : tallPosterScale) +
             (compactDetailRail && useWideLayout ? 8.0 : 0.0);
@@ -212,7 +212,7 @@ class TvBrowseRailLayout {
             (compactDetailRail && useWideLayout ? 3.5 : 0.0);
     // In the compact episode rail, reserve less unused space below
     // the caption so the artwork can grow within the same rail height.
-    final labelHeight = hub.id == 'discover.iptv' ? (hub.items.any((i)=>i.tagline!=null)?24.0*scale:0.0) : fullCardLayout ? 0.0 : ((isPersonHub ? 52 : 36) * scale);
+    final labelHeight = hub.id=='discover.sports'? 36.0*scale : hub.id == 'discover.iptv' ? (hub.items.any((i)=>i.tagline!=null)?24.0*scale:0.0) : fullCardLayout ? 0.0 : ((isPersonHub ? 52 : 36) * scale);
     final containerHeight = (posterHeight + labelHeight).ceilToDouble();
     final height = containerHeight + focusExtra + ((compactDetailRail ? 2 : 22) * scale);
 
@@ -1262,7 +1262,7 @@ class TvBrowseRailState extends State<TvBrowseRail> with TickerProviderStateMixi
     }
     if (_itemAtSlot(hub, _itemIndex) == null) return;
     if(hub.id=='discover.recordings'){final item=_itemAtSlot(hub,_itemIndex);if(item!=null)widget.onLongPressItem?.call(item);return;}
-    if (_isPersonHub(hub) || hub.id == 'discover.iptv') return;
+    if (_isPersonHub(hub) || hub.id == 'discover.iptv' || hub.id=='discover.sports') return;
     _cardKeyFor(hub, _itemIndex).currentState?.showContextMenu();
   }
 
@@ -2024,6 +2024,24 @@ class TvBrowseRailState extends State<TvBrowseRail> with TickerProviderStateMixi
           if(total>0&&pos>0)Positioned(bottom:0,left:0,right:0,child:LinearProgressIndicator(value:(pos/total).clamp(0.0,1.0).toDouble(),minHeight:4,color:Colors.orange,backgroundColor:Colors.black54)),
         ])),ListenableSelector<bool>(listenable:_focusModel,selector:()=>_focusModel.railHasFocus&&_focusModel.position==(hubIndex,itemIndex),builder:(context,focused,child)=>IgnorePointer(child:DecoratedBox(decoration:BoxDecoration(borderRadius:BorderRadius.circular(8),border:Border.all(color:focused?Colors.white:Colors.transparent,width:FocusTheme.focusBorderWidth)))))])),
         if(metrics.containerHeight>metrics.posterHeight)Expanded(child:Column(mainAxisAlignment:MainAxisAlignment.center,children:[Text(item.title??'Grabación',maxLines:1,overflow:TextOverflow.ellipsis,style:TextStyle(color:Colors.white,fontSize:12*scale)),if(item.year!=null)Text(item.year.toString(),maxLines:1,style:TextStyle(color:Colors.white70,fontSize:11*scale))])),
+      ]));
+    }
+    if(hub.id=='discover.sports'){
+      final poster=item.thumbPath??'';
+      final decodeWidth=(metrics.posterWidth*MediaQuery.devicePixelRatioOf(context)).round().clamp(128,512).toInt();
+      final live=(item.tagline??'').startsWith('EN DIRECTO');
+      return SizedBox(width:metrics.cardWidth,height:metrics.containerHeight,child:Column(children:[
+        SizedBox(width:metrics.posterWidth,height:metrics.posterHeight,child:Stack(fit:StackFit.expand,children:[
+          ClipRRect(borderRadius:BorderRadius.circular(8),child:Stack(fit:StackFit.expand,children:[
+            ColoredBox(color:const Color(0xFF242A36),child:poster.startsWith('http')?Image.network(poster,fit:BoxFit.cover,cacheWidth:decodeWidth,errorBuilder:(_,__,___)=>const Icon(Icons.sports_soccer,color:Colors.white70)):const Icon(Icons.sports_soccer,color:Colors.white70)),
+            if(live)Positioned(top:5,left:5,child:Container(padding:const EdgeInsets.symmetric(horizontal:5,vertical:2),color:Colors.red.shade800,child:Text('DIRECTO',style:TextStyle(color:Colors.white,fontSize:10*scale)))),
+          ])),
+          ListenableSelector<bool>(listenable:_focusModel,selector:()=>_focusModel.railHasFocus&&_focusModel.position==(hubIndex,itemIndex),builder:(context,focused,child)=>IgnorePointer(child:DecoratedBox(decoration:BoxDecoration(borderRadius:BorderRadius.circular(8),border:Border.all(color:focused?Colors.white:Colors.transparent,width:FocusTheme.focusBorderWidth))))),
+        ])),
+        Expanded(child:Column(mainAxisAlignment:MainAxisAlignment.center,children:[
+          Text(item.title??'',maxLines:1,overflow:TextOverflow.ellipsis,style:TextStyle(color:Colors.white,fontSize:12*scale)),
+          Text(item.tagline??'',maxLines:1,overflow:TextOverflow.ellipsis,style:TextStyle(color:live?Colors.redAccent:Colors.white70,fontSize:11*scale)),
+        ])),
       ]));
     }
     if (hub.id == 'discover.iptv') {
