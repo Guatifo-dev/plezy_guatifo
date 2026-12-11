@@ -6854,8 +6854,16 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
   Future<void> _assignEpg(_Channel c) async {
     final names = widget.epgNames(c);
     final ids = names.keys.toList();
-    final selected = await showDialog<String>(context: context, barrierColor: Colors.black26,
-      builder: (_) => _EpgChannelPicker(title: _name(c), ids: ids, names: names, selectedId: widget.rawEpgId(c)));
+    String? selected;
+    try{
+      selected=await showDialog<String>(context:context,barrierColor:Colors.black26,builder:(ctx){
+        _epgManualRoute=ModalRoute.of(ctx);
+        return _EpgChannelPicker(title:_name(c),ids:ids,names:names,selectedId:widget.rawEpgId(c));
+      });
+    }finally{
+      _epgManualRoute=null;
+      _lastInteraction=DateTime.now();
+    }
     if (!mounted || selected == null) return;
     await widget.onAssignEpg(c, selected.isEmpty ? null : selected);
     _remoteCatalogSignature=null;_queueRemoteCatalog();
@@ -9442,9 +9450,12 @@ class _EpgChannelPicker extends StatefulWidget {
 class _EpgChannelPickerState extends State<_EpgChannelPicker> {
   final _search = FocusNode();
   final _results = FocusNode();
+  final _cancel = FocusNode();
+  final _reset = FocusNode();
   final _scroll = ScrollController();
   int _index = 0;
   bool _okPressed=false;
+  FocusNode? _actionPressed;
   late final Map<String, String> _searchKeys = {for (final id in widget.ids) id: _normalizeIptvSearch('${widget.names[id] ?? id} $id')};
   late List<String> _filtered = widget.ids;
   late final TextEditingController _queryController;
@@ -9483,8 +9494,34 @@ class _EpgChannelPickerState extends State<_EpgChannelPicker> {
       _scroll.jumpTo((_index * 44.0 - p.viewportDimension / 2 + 22).clamp(0.0, p.maxScrollExtent).toDouble());
     }
   }
+  void _focusFooter(){_okPressed=false;_actionPressed=null;_cancel.requestFocus();}
+  void _focusResultsOrFooter(){if(_filtered.isEmpty){_focusFooter();}else{_results.requestFocus();}}
+  KeyEventResult _footerKey(FocusNode node,KeyEvent e){
+    final k=e.logicalKey;
+    final ok=k==LogicalKeyboardKey.select||k==LogicalKeyboardKey.enter||k==LogicalKeyboardKey.numpadEnter||k==LogicalKeyboardKey.space;
+    if(ok){
+      if(e is KeyDownEvent)_actionPressed=node;
+      if(e is KeyUpEvent){
+        final pressed=identical(_actionPressed,node)&&node.hasFocus;
+        _actionPressed=null;
+        if(pressed){if(identical(node,_reset)&&widget.allowReset){Navigator.pop(context,'');}else if(identical(node,_cancel)){Navigator.pop(context);}}
+      }
+      return KeyEventResult.handled;
+    }
+    if(k==LogicalKeyboardKey.arrowUp||k==LogicalKeyboardKey.arrowDown||k==LogicalKeyboardKey.arrowLeft||k==LogicalKeyboardKey.arrowRight){
+      if(e is KeyDownEvent){
+        _actionPressed=null;
+        if(k==LogicalKeyboardKey.arrowUp){
+          if(_filtered.isEmpty){_search.requestFocus();}else{_results.requestFocus();}
+        }else if(k==LogicalKeyboardKey.arrowRight&&widget.allowReset){_reset.requestFocus();}
+        else if(k==LogicalKeyboardKey.arrowLeft){_cancel.requestFocus();}
+      }
+      return KeyEventResult.handled;
+    }
+    return KeyEventResult.ignored;
+  }
   @override
-  void dispose() { _queryController.dispose(); _search.dispose(); _results.dispose(); _scroll.dispose(); super.dispose(); }
+  void dispose() { _queryController.dispose(); _search.dispose(); _results.dispose(); _cancel.dispose(); _reset.dispose(); _scroll.dispose(); super.dispose(); }
   @override
   Widget build(BuildContext context) {
     final rows = _filtered;
@@ -9492,7 +9529,7 @@ class _EpgChannelPickerState extends State<_EpgChannelPicker> {
       backgroundColor: _iptvColors.panel, shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)), title: Text('Asignar EPG · ${widget.title}', style: TextStyle(color: _iptvColors.text, fontSize: 18, fontWeight: FontWeight.bold)),
       content: SizedBox(width: 500, height: (MediaQuery.sizeOf(context).height - 150).clamp(180.0, 420.0).toDouble(), child: Column(children: [
         Focus(onKeyEvent: (_, e) {
-          if (e is KeyDownEvent && e.logicalKey == LogicalKeyboardKey.arrowDown) { _results.requestFocus(); return KeyEventResult.handled; }
+          if (e is KeyDownEvent && e.logicalKey == LogicalKeyboardKey.arrowDown) { _focusResultsOrFooter(); return KeyEventResult.handled; }
           return KeyEventResult.ignored;
         }, child: TextField(controller: _queryController, focusNode: _search, style: TextStyle(color: _iptvColors.text, fontSize: 14),
           decoration: InputDecoration(prefixIcon: Icon(Icons.search, color: _iptvColors.focus), hintText: 'Buscar canal EPG',
@@ -9501,13 +9538,17 @@ class _EpgChannelPickerState extends State<_EpgChannelPicker> {
             focusedBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(7), borderSide: BorderSide(color: _iptvColors.focus)),
             suffixIcon: IconButton(onPressed: () { _queryController.clear(); _filter(''); }, icon: Icon(Icons.clear, size: 18))),
 
-          onSubmitted: (_) => _results.requestFocus(),
+          onSubmitted: (_) => _focusResultsOrFooter(),
           onChanged: _filter)),
-        Expanded(child: Focus(focusNode: _results, autofocus: true, onFocusChange: (_) => setState(() {}), onKeyEvent: (_, e) {
+        Expanded(child: Focus(focusNode: _results, autofocus: true, onFocusChange: (focused) {if(!focused)_okPressed=false;if(mounted)setState(() {});}, onKeyEvent: (_, e) {
           final k = e.logicalKey;
           if (e is KeyDownEvent || e is KeyRepeatEvent) {
             if (k == LogicalKeyboardKey.arrowUp) { if (_index == 0) { _search.requestFocus(); } else { _move(-1); } return KeyEventResult.handled; }
-            if (k == LogicalKeyboardKey.arrowDown) { _move(1); return KeyEventResult.handled; }
+            if (k == LogicalKeyboardKey.arrowDown) {
+              if(rows.isEmpty||_index>=rows.length-1){if(e is KeyDownEvent)_focusFooter();}else{_move(1);}
+              return KeyEventResult.handled;
+            }
+            if(k==LogicalKeyboardKey.arrowRight){if(e is KeyDownEvent)_focusFooter();return KeyEventResult.handled;}
           }
           if (k == LogicalKeyboardKey.select || k == LogicalKeyboardKey.enter || k == LogicalKeyboardKey.numpadEnter) {
             if (e is KeyDownEvent) _okPressed=true;
@@ -9532,8 +9573,8 @@ class _EpgChannelPickerState extends State<_EpgChannelPicker> {
               ])));
           })))),
       ])),
-      actions: [TextButton(style: _iptvDialogButtonStyle, onPressed: () => Navigator.pop(context), child: Text('Cancelar')),
-        if(widget.allowReset)TextButton(style: _iptvDialogButtonStyle, onPressed: () => Navigator.pop(context, ''), child: Text('Restablecer automática'))],
+      actions: [Focus(canRequestFocus:false,onKeyEvent:(_,e)=>_footerKey(_cancel,e),child:TextButton(focusNode:_cancel,style: _iptvDialogButtonStyle, onPressed: () => Navigator.pop(context), child: Text('Cancelar'))),
+        if(widget.allowReset)Focus(canRequestFocus:false,onKeyEvent:(_,e)=>_footerKey(_reset,e),child:TextButton(focusNode:_reset,style: _iptvDialogButtonStyle, onPressed: () => Navigator.pop(context, ''), child: Text('Restablecer automática')))],
     );
   }
 }
