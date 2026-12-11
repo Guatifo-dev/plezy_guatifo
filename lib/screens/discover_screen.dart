@@ -546,7 +546,8 @@ class _DiscoverScreenState extends State<DiscoverScreen>
       if(!queryActive())return;
       VisionFootballFixture? score;
       if(settings.test){
-        score=fixtures.isNotEmpty?fixtures.first:await VisionFootballApi.recentExample(queryActive);
+        final prior=_footballScore;
+        score=fixtures.isNotEmpty?(fixtures.where((f)=>f.id==prior?.id).firstOrNull??fixtures.first):await VisionFootballApi.recentExample(queryActive);
       }else{
         score=VisionFootballFixture.match(fixtures,epgPlainText(event.channel.programme),event.channel.start!,event.channel.stop!);
       }
@@ -559,17 +560,57 @@ class _DiscoverScreenState extends State<DiscoverScreen>
     }
   }
 
-  Widget _footballStrip(VisionFootballFixture score,double height){
-    Widget crest(String url)=>SizedBox(width:height,height:height,child:url.startsWith('https://')
-      ? Image.network(url,fit:BoxFit.contain,cacheWidth:96,errorBuilder:(_,__,___)=>const Icon(Icons.shield_outlined,color:Colors.white70))
-      : const Icon(Icons.shield_outlined,color:Colors.white70));
-    return SizedBox(height:height,child:Row(children:[
-      crest(score.homeLogo),const SizedBox(width:8),
-      Text('${score.homeGoals} – ${score.awayGoals}',style:const TextStyle(color:Colors.white,fontSize:23,fontWeight:FontWeight.bold)),
-      const SizedBox(width:8),crest(score.awayLogo),
-      const SizedBox(width:12),Text(score.clock,style:const TextStyle(color:Color(0xFF90CAF9),fontSize:13,fontWeight:FontWeight.w600)),
-      if(_footballTest)...[const SizedBox(width:10),Expanded(child:Text('PRUEBA · ${score.home} – ${score.away}',maxLines:2,overflow:TextOverflow.ellipsis,style:const TextStyle(color:Colors.amber,fontSize:11,height:1.15)))],
-    ]));
+  // Display only; preserve the original EPG title for matching and reminders.
+  String _sportTitle(VisionDiscoverSport event){
+    final plain=epgPlainText(event.channel.programme).trim();
+    if(event.live)return plain;
+    return plain.replaceFirst(RegExp(r'^directo(?:\s*[:–—-]\s*|\s+|$)',caseSensitive:false),'').trimLeft();
+  }
+  void _checkSportTitleTransitions(){
+    if(!mounted||!_isTabVisible||_liveDisposed||_sportsLoading)return;
+    if(_sports.length!=_sportsItems.length)return;
+    for(var i=0;i<_sports.length;i++){
+      final event=_sports[i];
+      if(!DateTime.now().isBefore(event.channel.stop!)||_sportsItems[i].title!=_sportTitle(event)){
+        unawaited(_loadSportsRow());return;
+      }
+    }
+  }
+
+  Widget _footballPanel(VisionFootballFixture score){
+    return LayoutBuilder(builder:(context,bounds){
+      if(bounds.maxHeight<24||bounds.maxWidth<80)return const SizedBox.shrink();
+      final height=bounds.maxHeight;
+      final width=bounds.maxWidth;
+      final footerHeight=(_footballTest||score.league.isNotEmpty)&&height>=54?math.min(19.0,height*.18):0.0;
+      final mainHeight=math.max(1.0,height-footerHeight);
+      final crestSize=math.min(80.0,math.min(width*.24,math.max(10.0,mainHeight-31)));
+      Widget team(String url,String name,int? id)=>Expanded(child:Column(mainAxisAlignment:MainAxisAlignment.center,children:[
+        SizedBox(width:crestSize,height:crestSize,child:url.startsWith('https://')
+          ? Image.network(url,key:ValueKey('football-crest:$id:$url'),fit:BoxFit.contain,cacheWidth:180,errorBuilder:(_,__,___)=>Icon(Icons.shield_outlined,color:Colors.white54,size:crestSize*.75))
+          : Icon(Icons.shield_outlined,color:Colors.white54,size:crestSize*.75)),
+        const SizedBox(height:3),
+        Flexible(child:Text(name,maxLines:2,overflow:TextOverflow.ellipsis,textAlign:TextAlign.center,style:TextStyle(color:Colors.white,fontSize:mainHeight<60?12:15,fontWeight:FontWeight.w600,height:1.05))),
+      ]));
+      final duplicated=score.homeLogo.isNotEmpty&&score.homeLogo==score.awayLogo;
+      final matchState=score.stateLabel;
+      final clock=score.clock;
+      return SizedBox(height:height,child:Column(mainAxisSize:MainAxisSize.min,children:[
+        SizedBox(height:mainHeight,child:Row(children:[
+          team(score.homeLogo,score.home,score.homeId),
+          Expanded(child:FittedBox(fit:BoxFit.scaleDown,child:Column(mainAxisSize:MainAxisSize.min,children:[
+            Text(score.finished?'FINALIZADO':score.live?'● EN DIRECTO':matchState.toUpperCase(),style:TextStyle(color:score.finished?Colors.white70:const Color(0xFF81C784),fontSize:11,fontWeight:FontWeight.w600)),
+            Text('${score.homeGoals} – ${score.awayGoals}',style:const TextStyle(color:Colors.white,fontSize:42,fontWeight:FontWeight.bold,height:1.05)),
+            if(clock.toLowerCase()!=matchState.toLowerCase())Text(clock,style:const TextStyle(color:Color(0xFF90CAF9),fontSize:20,fontWeight:FontWeight.w600,height:1.1)),
+            if(!score.finished&&matchState.toLowerCase()!='en directo')Text(matchState,style:const TextStyle(color:Colors.white70,fontSize:12,height:1.2)),
+          ]))),
+          team(duplicated?'':score.awayLogo,score.away,score.awayId),
+        ])),
+        if(footerHeight>0)SizedBox(height:footerHeight,child:Center(child:Text(
+          [if(_footballTest)'PRUEBA',if(score.league.isNotEmpty)score.league].join(' · '),
+          maxLines:1,overflow:TextOverflow.ellipsis,style:TextStyle(color:_footballTest?Colors.amber:Colors.white70,fontSize:12)))),
+      ]));
+    });
   }
 
   bool _sportsLoading=false,_sportsReload=false;
@@ -584,8 +625,8 @@ class _DiscoverScreenState extends State<DiscoverScreen>
       final days=await visionDiscoverSportsDays();
       final events=await loadVisionDiscoverSports();
       if(!mounted||_liveDisposed)return;
-      final next=[for(final e in events)MediaItem.plex(id:'sport:${e.id}',kind:MediaKind.movie,title:epgPlainText(e.channel.programme),thumbPath:e.channel.poster,summary:epgPlainText(e.channel.description),tagline:'${e.reminded?'🔔 ':''}${e.channel.schedule}')];
-      String signature(List<MediaItem> items)=>items.map((i)=>'${i.id}|${i.tagline}|${i.thumbPath}').join('\n');
+      final next=[for(final e in events)MediaItem.plex(id:'sport:${e.id}',kind:MediaKind.movie,title:_sportTitle(e),thumbPath:e.channel.poster,summary:epgPlainText(e.channel.description),tagline:'${e.reminded?'🔔 ':''}${e.channel.schedule}')];
+      String signature(List<MediaItem> items)=>items.map((i)=>'${i.id}|${i.title}|${i.tagline}|${i.thumbPath}').join('\n');
       if(days==_sportsDays&&signature(next)==signature(_sportsItems)){
         final selected=_sportsSelected;
         final updated=selected==null?null:events.where((e)=>e.id==selected.id).firstOrNull;
@@ -822,6 +863,7 @@ class _DiscoverScreenState extends State<DiscoverScreen>
       final infoWidth = (width - videoRight - videoWidth - infoLeft - width * .025).clamp(0.0, double.infinity).toDouble();
       final videoTop = height * .105;
       final infoTop = height * .035;
+      final score=sport!=null&&_footballEventId==sport.id&&(_footballTest||sport.live)?_footballScore:null;
       return Stack(children: [
         Positioned(top: infoTop, left: infoLeft, width: infoWidth, height: height * .415,
           child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
@@ -840,27 +882,19 @@ class _DiscoverScreenState extends State<DiscoverScreen>
                 Expanded(child:Text('${sport.sourceList} / ${sport.sourceGroup}',maxLines:2,overflow:TextOverflow.ellipsis,style:const TextStyle(color:Color(0xFF90CAF9),fontSize:13,height:1.2))),
               ])),
             const SizedBox(height: 8),
-            EpgColorText(channel.programme, maxLines: 2, overflow: TextOverflow.ellipsis, style: const TextStyle(color: Colors.white, fontSize: 20, fontWeight: FontWeight.bold)),
-            if (channel.schedule.isNotEmpty) Text(channel.schedule, style: const TextStyle(color: Color(0xFF90CAF9), fontSize: 13)),
-            if (channel.subtitle.isNotEmpty) EpgColorText(channel.subtitle, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(color: Colors.white70, fontSize: 12)),
-            const SizedBox(height: 8),
-            Flexible(child: LayoutBuilder(builder: (context, bounds) {
-              final score=sport!=null&&_footballEventId==sport.id&&(_footballTest||sport.live)?_footballScore:null;
-              if(score==null||bounds.maxHeight<26){
+            EpgColorText(sport==null?channel.programme:_sportTitle(sport), maxLines: 2, overflow: TextOverflow.ellipsis, style: const TextStyle(color: Colors.white, fontSize: 20, fontWeight: FontWeight.bold)),
+            if(score!=null)...[
+              const SizedBox(height:4),
+              Expanded(child:_footballPanel(score)),
+            ]else...[
+              if (channel.schedule.isNotEmpty) Text(channel.schedule, style: const TextStyle(color: Color(0xFF90CAF9), fontSize: 13)),
+              if (channel.subtitle.isNotEmpty) EpgColorText(channel.subtitle, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(color: Colors.white70, fontSize: 12)),
+              const SizedBox(height: 8),
+              Flexible(child: LayoutBuilder(builder: (context, bounds) {
                 final lines=(bounds.maxHeight/19.0).floor().clamp(1,5).toInt();
                 return EpgColorText(channel.description,maxLines:lines,overflow:TextOverflow.ellipsis,style:const TextStyle(color:Colors.white70,fontSize:14,height:19/14));
-              }
-              final scoreHeight=math.min(34.0,bounds.maxHeight);
-              final descriptionHeight=math.max(0.0,bounds.maxHeight-scoreHeight-4);
-              final lines=(descriptionHeight/19.0).floor().clamp(1,5).toInt();
-              return Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
-                _footballStrip(score,scoreHeight),
-                if(descriptionHeight>=19)...[
-                  const SizedBox(height:4),
-                  Flexible(child:EpgColorText(channel.description,maxLines:lines,overflow:TextOverflow.ellipsis,style:const TextStyle(color:Colors.white70,fontSize:14,height:19/14))),
-                ],
-              ]);
-            })),
+              })),
+            ],
           ])),
         Positioned(top: videoTop, right: videoRight, width: videoWidth, height: videoHeight,
           child: showPreview && _livePlaying ? VisionDiscoverPreview(key: ValueKey(channel.id), channel: channel,visible:_isTabVisible&&_preparedLiveReturn==null&&!_openingLive) : VisionDiscoverPoster(channel: channel)),
@@ -1491,7 +1525,7 @@ class _DiscoverScreenState extends State<DiscoverScreen>
       visionDiscoverRecordingsChanged.addListener(_recordingRowChanged);
       unawaited(_loadRecordingRow(network:true));
       unawaited(_loadLiveRow());
-      _sportsReminderTimer=Timer.periodic(const Duration(seconds:5),(_)=>unawaited(_checkSportsReminders()));
+      _sportsReminderTimer=Timer.periodic(const Duration(seconds:5),(_){_checkSportTitleTransitions();unawaited(_checkSportsReminders());});
       _liveRefreshTimer = Timer.periodic(const Duration(minutes: 1), (_) { if (_isTabVisible) {unawaited(_loadLiveRow());unawaited(_loadRecordingRow(network:true));} });
     }
     _heroFocusNode = FocusNode(debugLabel: 'hero_section');

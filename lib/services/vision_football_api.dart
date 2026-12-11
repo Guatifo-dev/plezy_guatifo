@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:io';
 import 'package:http/http.dart' as http;
+import 'package:flutter/foundation.dart' show debugPrint;
 import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'credential_vault.dart';
@@ -191,6 +192,7 @@ class VisionFootballApi {
           final home = teams['home'], away = teams['away'], status = fixture['status'];
           if (home is! Map || away is! Map) continue;
           final minute = status is Map ? status['elapsed'] : null;
+          if(home['logo']!=null&&home['logo']==away['logo'])debugPrint('[VisionFootball] Duplicated crest URL: teams ${home['id']} / ${away['id']}');
           lines.add('${home['name']} ${goals['home'] ?? '–'} - ${goals['away'] ?? '–'} ${away['name']}${minute == null ? '' : ' · $minute min'}');
         }
         return 'Partidos devueltos en directo: ${raw.length}\nCuota: $quota${lines.isEmpty ? '' : '\n\n${lines.join('\n')}'}';
@@ -224,10 +226,12 @@ class VisionFootballError implements Exception {
 
 
 class VisionFootballFixture {
-  const VisionFootballFixture({required this.id,required this.home,required this.away,required this.homeLogo,required this.awayLogo,required this.kickoff,required this.homeGoals,required this.awayGoals,required this.status,this.minute,this.extra});
+  const VisionFootballFixture({required this.id,required this.home,required this.away,required this.homeLogo,required this.awayLogo,required this.kickoff,required this.homeGoals,required this.awayGoals,required this.status,this.minute,this.extra,required this.homeId,required this.awayId,required this.league});
   final int id,homeGoals,awayGoals;
+  final int? homeId,awayId;
   final int? minute,extra;
-  final String home,away,homeLogo,awayLogo,status;
+  final String home,away,homeLogo,awayLogo,status,league;
+  String get stateLabel=>switch(status){'1H'=>'Primera parte','2H'=>'Segunda parte','HT'=>'Descanso','ET'=>'Prórroga','BT'=>'Descanso prórroga','P'=>'Penaltis','SUSP'||'INT'=>'Interrumpido','FT'=>'Finalizado','AET'=>'Finalizado · Prórroga','PEN'=>'Finalizado · Penaltis',_=>'En directo'};
   final DateTime kickoff;
   bool get live=>const {'1H','HT','2H','ET','BT','P','LIVE','SUSP','INT'}.contains(status);
   bool get finished=>const {'FT','AET','PEN'}.contains(status);
@@ -251,7 +255,19 @@ class VisionFootballFixture {
     if(id==null||stamp==null||hg==null||ag==null)return null;
     final home=h['name']?.toString()??'',away=a['name']?.toString()??'';
     if(home.isEmpty||away.isEmpty)return null;
-    return VisionFootballFixture(id:id,home:home,away:away,homeLogo:h['logo']?.toString()??'',awayLogo:a['logo']?.toString()??'',kickoff:DateTime.fromMillisecondsSinceEpoch(stamp*1000,isUtc:true),homeGoals:hg,awayGoals:ag,status:status,minute:VisionFootballApi._number(st['elapsed']),extra:VisionFootballApi._number(st['extra']));
+    final homeId=VisionFootballApi._number(h['id']),awayId=VisionFootballApi._number(a['id']);
+    if(homeId!=null&&homeId==awayId)return null;
+    final homeRaw=h['logo']?.toString()??'',awayRaw=a['logo']?.toString()??'';
+    final duplicate=homeRaw.isNotEmpty&&homeRaw==awayRaw;
+    String logo(String provided,int? teamId){
+      if(teamId!=null&&teamId>0&&(duplicate||provided.isEmpty))return 'https://media.api-sports.io/football/teams/$teamId.png';
+      if(duplicate)return '';
+      return provided;
+    }
+    final competition=row['league'];
+    final league=competition is Map?competition['name']?.toString()??'':'';
+    if(duplicate)debugPrint('[VisionFootball] Fixture $id: API returned same crest URL for teams $homeId / $awayId; resolving by team ID');
+    return VisionFootballFixture(id:id,home:home,away:away,homeLogo:logo(homeRaw,homeId),awayLogo:logo(awayRaw,awayId),homeId:homeId,awayId:awayId,league:league,kickoff:DateTime.fromMillisecondsSinceEpoch(stamp*1000,isUtc:true),homeGoals:hg,awayGoals:ag,status:status,minute:VisionFootballApi._number(st['elapsed']),extra:VisionFootballApi._number(st['extra']));
   }
   static String normalize(String text){
     var value=text.toLowerCase();
