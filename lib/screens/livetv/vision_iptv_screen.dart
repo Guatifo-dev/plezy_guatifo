@@ -2197,8 +2197,11 @@ Future<List<String>> _discoverSportOptions(SharedPreferences prefs)async{
   return options.values.toList()..sort((a,b)=>_sportKey(a).compareTo(_sportKey(b)));
 }
 class VisionDiscoverSport {
-  const VisionDiscoverSport(this.channel,this.sport,this.id,{this.reminded=false});
-  final bool reminded;
+  const VisionDiscoverSport(this.channel,this.sport,this.id,{this.reminded=false,this.sourceName='',this.sourceLogo='',this.sourceList='',this.sourceGroup='',this.sourceCount=1,this.favorite=false});
+  final bool reminded,favorite;
+  final String sourceName,sourceLogo,sourceList,sourceGroup;
+  final int sourceCount;
+  String get sourceSignature=>jsonEncode([sourceName,sourceLogo,sourceList,sourceGroup,sourceCount,favorite]);
   final VisionDiscoverChannel channel;
   final String sport,id;
   bool get live=>!DateTime.now().isBefore(channel.start!)&&DateTime.now().isBefore(channel.stop!);
@@ -2234,8 +2237,16 @@ Future<List<VisionDiscoverSport>> loadVisionDiscoverSports()async{
   final favoriteGroups=favorites.map((id)=>principals[id]??id).toSet();
   final reminders=_readIptvMap(prefs.getString(_sportsReminderPref));
   final associationOrder=<String,int>{};
+  final associationMembers=<String,List<String>>{};
   final rawGroups=custom['sourceAssociations'];
-  if(rawGroups is List){for(final g in rawGroups.whereType<List>()){var i=0;for(final id in g.whereType<String>()){associationOrder[id]=i++;}}}
+  if(rawGroups is List){
+    final used=<String>{};
+    for(final g in rawGroups.whereType<List>()){
+      final ids=g.whereType<String>().where(used.add).toList();
+      if(ids.length<2)continue;
+      for(var i=0;i<ids.length;i++){associationOrder[ids[i]]=i;associationMembers[ids[i]]=ids;}
+    }
+  }
   final channels=<_Channel>[];
   for(final list in _iptvLists(prefs).where((l)=>l['active']=='true')){
     final id=list['id']!,disk=File('${support.path}/vision_playlist_${_playlistKey(list)}.sqlite');
@@ -2251,6 +2262,20 @@ Future<List<VisionDiscoverSport>> loadVisionDiscoverSports()async{
     }catch(_){}
   }
   final byId={for(final c in channels)c.favoriteId:c};
+  final last=custom['lastWorkingSources'];
+  final preferLast=custom['failoverEnabled']!=false&&custom['preferLastSource']==true;
+  // Match IPTV's source order and remembered-source preference without
+  // changing the logical channel used by the EPG or persisted reminders.
+  _Channel initialSource(_Channel c){
+    final ids=associationMembers[c.favoriteId]??[c.favoriteId];
+    final sources=ids.map((id)=>byId[id]).whereType<_Channel>().toList();
+    if(sources.isEmpty)return c;
+    final recording=sources.where((source)=>_visionRecorder.jobs.values.any((j)=>j['url']==source.url&&j['state']=='recording')).firstOrNull;
+    if(recording!=null)return recording;
+    final anchor=principals[c.favoriteId]??c.favoriteId;
+    final remembered=last is Map?last[anchor]??last[c.favoriteId]:null;
+    return (preferLast?sources.where((source)=>source.favoriteId==remembered).firstOrNull:null)??sources.first;
+  }
   final mapping=<String,Map<String,List<_Channel>>>{};
   for(final c in channels){
     final p=byId[principals[c.favoriteId]]??c;
@@ -2295,7 +2320,11 @@ Future<List<VisionDiscoverSport>> loadVisionDiscoverSports()async{
     final channel=VisionDiscoverChannel(c,name,c.logo,p.title,p.displayDescription,'${isLive?'EN DIRECTO · ':''}$date · ${clock(p.start)} – ${clock(p.stop)}',p.poster,p.subtitle,start:p.start,stop:p.stop);
     final eventId='${key(first)}|${first.start.millisecondsSinceEpoch}';
     final reminded=reminders.values.whereType<Map>().any((r)=>r['sportEvent']==eventId||g.any((v)=>r['channel']==v.$1.favoriteId&&r['start']==v.$2.start.millisecondsSinceEpoch));
-    result.add(VisionDiscoverSport(channel,available.first.$3,eventId,reminded:reminded));
+    final source=initialSource(c);
+    final ids=associationMembers[c.favoriteId]??[c.favoriteId];
+    result.add(VisionDiscoverSport(channel,available.first.$3,eventId,reminded:reminded,
+      sourceName:source.name,sourceLogo:source.logo,sourceList:source.sourceName,sourceGroup:source.group,
+      sourceCount:ids.length,favorite:ids.any(favorites.contains)));
   }
   result.sort((a,b){if(a.live!=b.live)return a.live?-1:1;return a.channel.start!.compareTo(b.channel.start!);});
   return result;

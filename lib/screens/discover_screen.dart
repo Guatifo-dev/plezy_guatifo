@@ -523,7 +523,13 @@ class _DiscoverScreenState extends State<DiscoverScreen>
       if(!mounted||_liveDisposed)return;
       final next=[for(final e in events)MediaItem.plex(id:'sport:${e.id}',kind:MediaKind.movie,title:epgPlainText(e.channel.programme),thumbPath:e.channel.poster,summary:epgPlainText(e.channel.description),tagline:'${e.reminded?'🔔 ':''}${e.channel.schedule}')];
       String signature(List<MediaItem> items)=>items.map((i)=>'${i.id}|${i.tagline}|${i.thumbPath}').join('\n');
-      if(days==_sportsDays&&signature(next)==signature(_sportsItems)){_sports=events;return;}
+      if(days==_sportsDays&&signature(next)==signature(_sportsItems)){
+        final selected=_sportsSelected;
+        final updated=selected==null?null:events.where((e)=>e.id==selected.id).firstOrNull;
+        _sports=events;
+        if(updated!=null&&selected!.sourceSignature!=updated.sourceSignature){setState(()=>_sportsSelected=updated);}
+        return;
+      }
       if(_sportsSelected!=null&&!events.any((e)=>e.id==_sportsSelected!.id))_leaveLiveRow();
       setState((){
         _sports=events;_sportsItems=next;_sportsDays=days;_tvBrowseHubsCache=null;
@@ -739,7 +745,7 @@ class _DiscoverScreenState extends State<DiscoverScreen>
     if (mounted && !_liveDisposed) { if(await _restoreLiveReturn())return true; await _loadLiveRow(); if (mounted) { _tvBrowseRailKey.currentState?.requestFocus(); WidgetsBinding.instance.addPostFrameCallback((_) { if (mounted && !_liveDisposed) _tvBrowseRailKey.currentState?.requestFocus(); }); } }
     return true;
   }
-  Widget _liveSpotlight(VisionDiscoverChannel channel, {bool showPreview = true}) {
+  Widget _liveSpotlight(VisionDiscoverChannel channel, {bool showPreview = true,VisionDiscoverSport? sport}) {
     final artwork = channel.poster.isNotEmpty ? channel.poster : channel.logo;
     return AmbientSpotlightTint(item: MediaItem.plex(id: 'iptv-art:${channel.id}:$artwork', kind: MediaKind.episode, thumbPath: artwork, artPath: artwork), client: null, allowNetwork: true, localArtworkPathResolver: null, childBuilder: (context) => LayoutBuilder(builder: (context, constraints) {
       final width = constraints.maxWidth, height = constraints.maxHeight;
@@ -754,9 +760,20 @@ class _DiscoverScreenState extends State<DiscoverScreen>
       return Stack(children: [
         Positioned(top: infoTop, left: infoLeft, width: infoWidth, height: height * .415,
           child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-            SizedBox(height: math.min(65.0, height * .12), child: channel.logo.startsWith('http')
-              ? Image.network(channel.logo, fit: BoxFit.contain, errorBuilder: (_, __, ___) => Text(channel.name, style: const TextStyle(color: Colors.white, fontSize: 24)))
-              : Text(channel.name, style: const TextStyle(color: Colors.white, fontSize: 24))),
+            if(sport==null)
+              SizedBox(height: math.min(65.0, height * .12), child: channel.logo.startsWith('http')
+                ? Image.network(channel.logo, fit: BoxFit.contain, errorBuilder: (_, __, ___) => Text(channel.name, style: const TextStyle(color: Colors.white, fontSize: 24)))
+                : Text(channel.name, style: const TextStyle(color: Colors.white, fontSize: 24)))
+            else
+              SizedBox(height:math.min(65.0,height*.12),child:Row(crossAxisAlignment:CrossAxisAlignment.center,children:[
+                ConstrainedBox(constraints:BoxConstraints(maxWidth:math.min(145.0,infoWidth*.30)),child:sport.sourceLogo.startsWith('http')
+                  ? Image.network(sport.sourceLogo,fit:BoxFit.contain,errorBuilder:(_,__,___)=>Text(sport.sourceName,maxLines:2,overflow:TextOverflow.ellipsis,style:const TextStyle(color:Colors.white,fontSize:17,fontWeight:FontWeight.w600)))
+                  : Text(sport.sourceName,maxLines:2,overflow:TextOverflow.ellipsis,style:const TextStyle(color:Colors.white,fontSize:17,fontWeight:FontWeight.w600))),
+                const SizedBox(width:10),
+                if(sport.favorite)...[const Icon(Icons.star,color:Colors.amber,size:21),const SizedBox(width:6)],
+                if(sport.sourceCount>1)...[const Icon(Icons.link,color:Color(0xFF90CAF9),size:21),const SizedBox(width:4),Text('${sport.sourceCount}',style:const TextStyle(color:Color(0xFF90CAF9),fontSize:13,fontWeight:FontWeight.w600)),const SizedBox(width:9)],
+                Expanded(child:Text('${sport.sourceList} / ${sport.sourceGroup}',maxLines:2,overflow:TextOverflow.ellipsis,style:const TextStyle(color:Color(0xFF90CAF9),fontSize:13,height:1.2))),
+              ])),
             const SizedBox(height: 8),
             EpgColorText(channel.programme, maxLines: 2, overflow: TextOverflow.ellipsis, style: const TextStyle(color: Colors.white, fontSize: 20, fontWeight: FontWeight.bold)),
             if (channel.schedule.isNotEmpty) Text(channel.schedule, style: const TextStyle(color: Color(0xFF90CAF9), fontSize: 13)),
@@ -2313,7 +2330,7 @@ class _DiscoverScreenState extends State<DiscoverScreen>
       allowTrailerPreview: _isTabVisible && !_continueCycleActive && _liveSelected == null && _recordingSelected==null && _sportsSelected==null && !_liveTransition && !_openingLive,
       customSpotlight: _openingLiveChannel != null && _liveSelected == null
           ? _liveSpotlight(_openingLiveChannel!, showPreview: false)
-          : _sportsSelected!=null?_liveSpotlight(_sportsSelected!.channel,showPreview:false):_recordingSelected!=null?_recordingSpotlight(_recordingSelected!):_liveSelected == null ? null : _liveSpotlight(_liveSelected!),
+          : _sportsSelected!=null?_liveSpotlight(_sportsSelected!.channel,showPreview:false,sport:_sportsSelected):_recordingSelected!=null?_recordingSpotlight(_recordingSelected!):_liveSelected == null ? null : _liveSpotlight(_liveSelected!),
       foreground: Stack(
         fit: StackFit.expand,
         clipBehavior: Clip.none,
