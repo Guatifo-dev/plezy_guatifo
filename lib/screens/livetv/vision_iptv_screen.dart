@@ -3648,6 +3648,9 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
   ModalRoute<dynamic>? _listEditorRoute;
   PhysicalKeyboardKey? _listEditorBackKey;
   bool _idleClosing = false;
+  bool _epgBatchReview=false;
+  ModalRoute<dynamic>? _epgManualRoute;
+  PhysicalKeyboardKey? _epgManualBackKey;
 
   KeyEventResult _iptvEarlyKey(KeyEvent event) {
     if (!mounted || _exiting) return KeyEventResult.ignored;
@@ -3661,6 +3664,18 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
       return KeyEventResult.handled;
     }
     final back=event.logicalKey==LogicalKeyboardKey.goBack||event.logicalKey==LogicalKeyboardKey.escape||event.logicalKey==LogicalKeyboardKey.browserBack;
+    if(_epgManualBackKey==event.physicalKey){
+      if(event is KeyUpEvent){
+        _epgManualBackKey=null;
+        final route=_epgManualRoute;
+        if(route!=null&&route.isCurrent)route.navigator?.pop();
+      }
+      return KeyEventResult.handled;
+    }
+    if(back&&_epgManualRoute?.isCurrent==true){
+      if(event is KeyDownEvent)_epgManualBackKey=event.physicalKey;
+      return KeyEventResult.handled;
+    }
     if(_listEditorBackKey==event.physicalKey){
       if(event is KeyUpEvent){
         _listEditorBackKey=null;
@@ -3703,6 +3718,7 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
   }
 
   void _checkConsultationIdle() {
+    if(_epgBatchReview){_lastInteraction=DateTime.now();return;}
     if(_tsConfirming||_tsBuffer!=null||_editingChannelOrder||_editingGroupOrder||_checkingReminders||_reminderAlertId!=null||_recordingsOpen||_recordingPlayback)return;
     if (!mounted || _exiting || _idleClosing) return;
     final route = _consultationRoute;
@@ -6460,8 +6476,14 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
       await _consultationDialog<void>(builder:(ctx)=>AlertDialog(title:Text('Asignar EPG automáticamente'),content:Text('Todos los canales de este grupo tienen EPG asignada.'),actions:[TextButton(autofocus:true,style:_iptvDialogButtonStyle,onPressed:()=>Navigator.pop(ctx),child:Text('OK'))]));
       return;
     }
-    final selected=await _consultationDialog<Map<_Channel,String>>(builder:(_)=>_EpgBatchDialog(title:_groupLabel(key),proposals:proposals,
-      onChoose:(p)=>_consultationDialog<String>(builder:(_)=>_EpgChannelPicker(title:p.name,ids:p.names.keys.toList(),names:p.names,selectedId:p.id??'',allowReset:false))));
+    Map<_Channel,String>? selected;
+    _epgBatchReview=true;
+    try{
+      selected=await _consultationDialog<Map<_Channel,String>>(builder:(_)=>_EpgBatchDialog(title:_groupLabel(key),proposals:proposals,onChoose:_chooseBatchEpg));
+    }finally{
+      _epgBatchReview=false;
+      _lastInteraction=DateTime.now();
+    }
     if(!mounted||selected==null||selected.isEmpty)return;
     try{
       final count=await widget.onBulkAssignEpg(selected);
@@ -6476,6 +6498,18 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
       await _consultationDialog<void>(builder:(ctx)=>AlertDialog(title:Text('Asignación EPG'),content:Text('$count asignaciones guardadas.'),actions:[TextButton(autofocus:true,style:_iptvDialogButtonStyle,onPressed:()=>Navigator.pop(ctx),child:Text('OK'))]));
     }catch(_){
       if(mounted)await _consultationDialog<void>(builder:(ctx)=>AlertDialog(title:Text('Asignación EPG'),content:Text('No se pudieron guardar las asignaciones. Inténtalo de nuevo.'),actions:[TextButton(autofocus:true,style:_iptvDialogButtonStyle,onPressed:()=>Navigator.pop(ctx),child:Text('OK'))]));
+    }
+  }
+
+  Future<String?> _chooseBatchEpg(_EpgProposal p)async{
+    try{
+      return await _consultationDialog<String>(builder:(ctx){
+        _epgManualRoute=ModalRoute.of(ctx);
+        return _EpgChannelPicker(title:p.name,ids:p.names.keys.toList(),names:p.names,selectedId:p.id??'',allowReset:false);
+      });
+    }finally{
+      _epgManualRoute=null;
+      _lastInteraction=DateTime.now();
     }
   }
 
@@ -8948,13 +8982,14 @@ class _EpgBatchDialogState extends State<_EpgBatchDialog>{
     final p=widget.proposals[_index];
     if(p.names.isEmpty)return;
     _choosing=true;
+    _hold?.cancel();_okDown=false;
     try{
       final id=await widget.onChoose(p);
       if(!mounted||id==null||id.isEmpty||!p.names.containsKey(id))return;
       setState((){p.id=id;p.manual=true;p.confident=true;_selected.add(_index);});
     }finally{
       _choosing=false;
-      if(mounted){_okDown=false;_focus.requestFocus();}
+      if(mounted){_okDown=false;_focus.requestFocus();_center();}
     }
   }
   void _activate(){
@@ -9012,12 +9047,17 @@ class _EpgBatchDialogState extends State<_EpgBatchDialog>{
     final p=widget.proposals[i],focused=!_footer&&i==_index;
     final color=focused?_iptvColors.focusedText:_iptvColors.text;
     final secondary=focused?_iptvColors.focusedText:_iptvColors.secondary;
-    final detail=p.id==null?(p.names.isEmpty?'Sin fuente EPG disponible':'Sin coincidencia'):p.manual?'Manual':p.confident?'Alta confianza':'Revisar coincidencia';
+    final detail=p.id==null?(p.names.isEmpty?'Sin fuente EPG disponible':'Sin coincidencia · elegir manualmente'):p.manual?'Manual':p.confident?'Alta confianza':'Revisar coincidencia';
     return GestureDetector(onTap:(){setState((){_footer=false;_index=i;});_activate();},onLongPress:(){setState((){_footer=false;_index=i;});unawaited(_choose());},
       child:Container(margin:const EdgeInsets.only(bottom:4),padding:const EdgeInsets.symmetric(horizontal:10),
         decoration:BoxDecoration(color:focused?_iptvColors.focus:_iptvColors.button,borderRadius:BorderRadius.circular(8)),
         child:Row(children:[
-          Icon(p.id==null?Icons.remove:_selected.contains(i)?Icons.check_box:Icons.check_box_outline_blank,color:color),
+          SizedBox(width:30,height:30,child:Center(child:Container(width:23,height:23,
+            decoration:BoxDecoration(
+              color:_selected.contains(i)?color:Colors.transparent,
+              border:Border.all(color:color,width:2),
+              borderRadius:BorderRadius.circular(4)),
+            child:_selected.contains(i)?Icon(Icons.check,size:19,color:focused?_iptvColors.focus:_iptvColors.panel):null))),
           const SizedBox(width:8),
           SizedBox(width:44,height:30,child:p.logo.startsWith('http')?Image.network(p.logo,fit:BoxFit.contain,cacheWidth:128,errorBuilder:(_,__,___)=>SizedBox.shrink()):Icon(Icons.tv,color:secondary,size:20)),
           const SizedBox(width:8),
@@ -9089,8 +9129,8 @@ class _EpgChannelPickerState extends State<_EpgChannelPicker> {
     _queryController = TextEditingController(text: initial);
   }
   List<String> _matches(String query) {
-    final terms = _normalizeIptvSearch(query).trim().split(RegExp(r'\s+')).where((t) => t.isNotEmpty).toList();
-    return terms.isEmpty ? widget.ids : widget.ids.where((id) => terms.every((term) => _searchKeys[id]!.contains(term))).toList();
+    final terms=visionEpgSearchTerms(query,_normalizeIptvSearch);
+    return terms.isEmpty?widget.ids:widget.ids.where((id)=>visionEpgSearchMatches(_searchKeys[id]!,terms)).toList();
   }
   void _filter(String query) {
     setState(() { _filtered = _matches(query); _index = 0; });
