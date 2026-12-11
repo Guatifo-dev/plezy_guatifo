@@ -26,6 +26,12 @@ Cliente de Plex basado en [Plezy](https://github.com/edde746/plezy), adaptado y 
 
 [Consultar todas las novedades de 2.2.0](CHANGELOG.md#220--11-de-diciembre-de-2026)
 
+### PlezyVision Remote para Android
+
+Aplicación móvil independiente para consultar la programación IPTV, gestionar las grabaciones del Fire TV y reproducir canales desde el móvil. Se enlaza activando el servidor Remote en **TV en vivo → Ajustes IPTV → PlezyVision Remote** y escaneando su QR desde el teléfono, en la misma red local.
+
+[Guía de instalación y emparejamiento de Remote](remote_client/README.md) · [Descargar Remote](https://github.com/Guatifo-dev/plezy_guatifo/releases)
+
 ## Versión 2.1.0 — Failover automático, Grabaciones, Timeshift y Chase Play
 
 **La gran novedad: Failover inteligente.** Asocia varias fuentes de un canal, incluso de distintos proveedores, para que Plezy Vision pueda cambiar automáticamente a una alternativa cuando la reproducción falla, manteniendo el nombre, el logo y la EPG del canal.
