@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:async';
 import 'dart:io';
 import 'package:http/http.dart' as http;
 import 'package:flutter/foundation.dart' show debugPrint;
@@ -16,9 +17,24 @@ class VisionFootballApi {
   static const interval=Duration(seconds:60);
   static const favoritesPref='vision_iptv_football_leagues';
   static const lastLeaguePref='vision_iptv_football_last_league';
-  static const leagues=<int,String>{140:'LaLiga EA Sports',141:'LaLiga Hypermotion',2:'Champions League',3:'Europa League',143:'Copa del Rey',39:'Premier League',78:'Bundesliga',135:'Serie A',61:'Ligue 1',848:'Conference League'};
-  static final _rounds=<String,({String round,DateTime at})>{};
-  static final _roundCache=<String,VisionFootballRound>{};
+  static const leagues=<int,String>{140:'LaLiga EA Sports',2:'Champions League',39:'Premier League',78:'Bundesliga',135:'Serie A',61:'Ligue 1',40:'Championship',88:'Eredivisie',94:'Primeira Liga',71:'Brasileirão',1:'Mundial',4:'Eurocopa'};
+  static const dataCodes=<int,String>{140:'PD',2:'CL',39:'PL',78:'BL1',135:'SA',61:'FL1',40:'ELC',88:'DED',94:'PPL',71:'BSA',1:'WC',4:'EC'};
+  static int? dataRemaining;
+  static DateTime? _dataRetryAfter;
+  static int _dataGeneration=0;
+  static Future<void> _dataQueue=Future<void>.value();
+  static String get dataQuota=>dataRemaining==null?'10/min':'$dataRemaining disponibles/min';
+  static Future<File> _dataKeyFile()async=>File('${(await getApplicationSupportDirectory()).path}/vision_football_data_key.enc');
+  static Future<String> readDataKey()async{final f=await _dataKeyFile();return await f.exists()?await CredentialVault.reveal(await f.readAsString())??'':'';}
+  static Future<void> saveDataKey(String value)async{
+    final f=await _dataKeyFile();final key=value.trim();
+    if(key.isEmpty){if(await f.exists())await f.delete();}else{
+      if(!RegExp(r'^[A-Za-z0-9_-]{10,128}$').hasMatch(key))throw const FormatException('Clave no válida');
+      final temp=File('${f.path}.tmp');await temp.writeAsString(await CredentialVault.protect(key),flush:true);await temp.rename(f.path);
+    }
+    _dataGeneration++;_dataRoundCache.clear();dataRemaining=null;_dataRetryAfter=null;
+  }
+  static final _dataRoundCache=<int,VisionFootballRound>{};
   static Future<List<int>> favoriteLeagues()async{
     final p=await SharedPreferences.getInstance();
     final saved=p.getStringList(favoritesPref);
@@ -30,40 +46,83 @@ class VisionFootballApi {
   static Future<int> lastLeague()async{final p=await SharedPreferences.getInstance();return p.getInt(lastLeaguePref)??140;}
   static Future<void> rememberLeague(int id)async{final p=await SharedPreferences.getInstance();await p.setInt(lastLeaguePref,id);}
   static int get currentEuropeanSeason{final now=DateTime.now();return now.month>=7?now.year:now.year-1;}
-  static VisionFootballRound? cachedRound(int league)=>_roundCache['$league:$currentEuropeanSeason'];
-  static List<VisionFootballFixture> mergeLive(VisionFootballRound round)=>[for(final f in round.games) _live.where((live)=>live.id==f.id&&live.updatedAt.isAfter(f.updatedAt)).firstOrNull??f];
-  static Future<VisionFootballRound> currentRound(int league,bool Function() active)async{
-    if(!leagues.containsKey(league))throw const VisionFootballError('Competición no disponible.');
-    final season=currentEuropeanSeason,key='$league:$season';
-    final cached=_roundCache[key];
-    if(cached!=null&&DateTime.now().difference(cached.updatedAt)<interval)return cached;
-    if(!active())throw const VisionFootballError('Consulta cancelada.');
-    if(_pending!=null)await _pending;
-    if(!active())throw const VisionFootballError('Consulta cancelada.');
-    if(_busy)throw const VisionFootballError('Hay otra consulta en curso.');
-    _busy=true;
-    final generation=_generation;
-    bool valid()=>active()&&generation==_generation;
+  static VisionFootballRound? cachedRound(int league)=>_dataRoundCache[league];
+  static List<VisionFootballFixture> mergeLive(VisionFootballRound round)=>[for(final f in round.games) _mergeDataMatch(f,round.league)];
+  static VisionFootballFixture _mergeDataMatch(VisionFootballFixture base,int league){
+    if(base.finished||DateTime.now().isBefore(base.kickoff.subtract(const Duration(minutes:10))))return base;
+    final candidates=_live.where((f)=>f.leagueId==league&&f.kickoff.difference(base.kickoff).inMinutes.abs()<=20&&VisionFootballFixture.sameTeams(f,base)).toList();
+    if(candidates.length!=1)return base;
+    final f=candidates.single;
+    if(DateTime.now().difference(f.updatedAt)>const Duration(minutes:5))return base;
+    return VisionFootballFixture(id:base.id,home:base.home,away:base.away,homeShort:base.homeShort,awayShort:base.awayShort,homeLogo:f.homeLogo.isNotEmpty?f.homeLogo:base.homeLogo,awayLogo:f.awayLogo.isNotEmpty?f.awayLogo:base.awayLogo,kickoff:base.kickoff,homeGoals:f.homeGoals,awayGoals:f.awayGoals,status:f.status,minute:f.minute,extra:f.extra,homeId:base.homeId,awayId:base.awayId,league:base.league,leagueId:league,updatedAt:f.updatedAt,provider:'API-Football');
+  }
+  static Future<Map<String,dynamic>> _dataGet(String path,Map<String,String> query,bool Function() active)async{
+    final generation=_dataGeneration;
+    final key=await readDataKey();
+    if(key.isEmpty)throw const VisionFootballError('Introduce la clave de Football-Data.org en Ajustes IPTV → Deportes → Marcadores de fútbol.');
+    final previous=_dataQueue;
+    final gate=Completer<void>();
+    _dataQueue=gate.future;
+    await previous;
     try{
-      var round=_rounds[key];
-      if(round==null||DateTime.now().difference(round.at)>=const Duration(hours:12)){
-        if(!await _budget(valid))throw const VisionFootballError('No hay cuota disponible.');
-        final data=await _get('/fixtures/rounds',{'league':'$league','season':'$season','current':'true'},active:valid);
-        final rows=data['response'];
-        if(rows is! List||rows.isEmpty||rows.first is! String)throw const VisionFootballError('No hay jornada actual disponible para esta temporada y plan.');
-        round=(round:rows.first as String,at:DateTime.now());
-        _rounds[key]=round;
-      }
-      if(!await _budget(valid))throw const VisionFootballError('No hay cuota disponible.');
-      final data=await _get('/fixtures',{'league':'$league','season':'$season','round':round.round},active:valid);
-      if(!valid())throw const VisionFootballError('Consulta cancelada.');
-      final rows=data['response'];
-      if(rows is! List)throw const VisionFootballError('Respuesta de jornada no reconocida.');
-      final games=<VisionFootballFixture>[];
-      for(final row in rows.whereType<Map>()){final f=VisionFootballFixture.parse(row,allowUnplayed:true);if(f!=null)games.add(f);}
-      games.sort((a,b)=>a.kickoff.compareTo(b.kickoff));
-      return _roundCache[key]=VisionFootballRound(league,round.round,season,games,DateTime.now());
-    }finally{_busy=false;}
+      if(!active()||generation!=_dataGeneration)throw const VisionFootballError('Consulta cancelada.');
+      if(_dataRetryAfter?.isAfter(DateTime.now())==true)throw const VisionFootballError('Límite de Football-Data.org. Espera un minuto.');
+      final client=http.Client();
+      try{
+        final request=http.Request('GET',Uri.https('api.football-data.org','/v4/$path',query))..followRedirects=false..headers['X-Auth-Token']=key;
+        final streamed=await client.send(request).timeout(const Duration(seconds:15));
+        final response=await http.Response.fromStream(streamed).timeout(const Duration(seconds:15));
+        if(generation!=_dataGeneration)throw const VisionFootballError('Consulta cancelada.');
+        dataRemaining=_number(response.headers['x-requestsavailable'])??_number(response.headers['x-requests-available-minute']);
+        if(response.statusCode==429){_dataRetryAfter=DateTime.now().add(Duration(seconds:(_number(response.headers['x-requestcounter-reset'])??60).clamp(1,120).toInt()));throw const VisionFootballError('Límite de Football-Data.org. Espera un minuto.');}
+        if(response.statusCode==401||response.statusCode==403)throw const VisionFootballError('Clave no válida o competición no incluida en Football-Data.org.');
+        if(response.statusCode!=200)throw VisionFootballError('Football-Data.org: HTTP ${response.statusCode}.');
+        final data=jsonDecode(response.body);
+        if(data is! Map<String,dynamic>)throw const VisionFootballError('Respuesta de Football-Data.org no reconocida.');
+        return data;
+      }on VisionFootballError{rethrow;}catch(_){throw const VisionFootballError('No se pudo contactar con Football-Data.org.');}finally{client.close();}
+    }finally{gate.complete();}
+  }
+  static Future<String> diagnoseData()async{
+    try{
+      final data=await _dataGet('competitions',{},()=>true);
+      final rows=data['competitions'];
+      if(rows is! List)throw const VisionFootballError('Respuesta de competiciones no reconocida.');
+      final names=rows.whereType<Map>().map((e)=>e['name']?.toString()??'').where((e)=>e.isNotEmpty).join(', ');
+      return 'Conexión correcta\nFootball-Data.org · ${rows.length} competiciones\n$dataQuota\n\n$names';
+    }on VisionFootballError catch(e){return e.message;}catch(_){return 'No se pudo completar la comprobación.';}
+  }
+  static Future<VisionFootballRound> currentRound(int league,bool Function() active)async{
+    final code=dataCodes[league];
+    if(code==null)throw const VisionFootballError('Competición no disponible en Football-Data.org.');
+    final cached=_dataRoundCache[league];
+    if(cached!=null&&DateTime.now().difference(cached.updatedAt)<interval)return cached;
+    final data=await _dataGet('competitions/$code/matches',{},active);
+    if(!active())throw const VisionFootballError('Consulta cancelada.');
+    final rows=data['matches'];
+    if(rows is! List||rows.isEmpty)throw const VisionFootballError('No hay partidos de la temporada actual disponibles.');
+    final items=<({VisionFootballFixture fixture,int? day,int? current,String stage,int season})>[];
+    for(final row in rows.whereType<Map>()){
+      final f=VisionFootballFixture.parseData(row,league);
+      if(f==null)continue;
+      final season=row['season'];
+      final year=season is Map?DateTime.tryParse(season['startDate']?.toString()??'')?.year:null;
+      items.add((fixture:f,day:_number(row['matchday']),current:season is Map?_number(season['currentMatchday']):null,stage:row['stage']?.toString()??'',season:year??currentEuropeanSeason));
+    }
+    if(items.isEmpty)throw const VisionFootballError('No hay partidos válidos.');
+    final now=DateTime.now();
+    final activeGames=items.where((x)=>x.fixture.live&&now.difference(x.fixture.kickoff).inHours.abs()<6).toList();
+    final ordered=List.of(items)..sort((a,b)=>a.fixture.kickoff.difference(now).abs().compareTo(b.fixture.kickoff.difference(now).abs()));
+    final anchor=activeGames.isNotEmpty?activeGames.first:ordered.first;
+    final leagueSeason=anchor.stage=='REGULAR_SEASON';
+    final day=leagueSeason?(anchor.current??anchor.day):anchor.day;
+    final stage=anchor.stage;
+    final chosen=items.where((x)=>x.stage==stage&&(day==null||x.day==day)).map((x)=>x.fixture).toList()..sort((a,b)=>a.kickoff.compareTo(b.kickoff));
+    final stageLabel=switch(stage){'REGULAR_SEASON'=>'','LEAGUE_STAGE'=>'Fase liga','GROUP_STAGE'=>'Fase de grupos','ROUND_OF_16'=>'Octavos','QUARTER_FINALS'=>'Cuartos','SEMI_FINALS'=>'Semifinales','FINAL'=>'Final','PLAYOFFS'=>'Playoffs',_=>stage.replaceAll('_',' ')};
+    final label=[if(stageLabel.isNotEmpty)stageLabel,if(day!=null)'Jornada $day'].join(' · ');
+    final result=VisionFootballRound(league,label.isEmpty?'Fase actual':label,anchor.season,chosen,DateTime.now());
+    if(active())_dataRoundCache[league]=result;
+    return result;
   }
   static List<VisionFootballFixture> _live=const [],_recent=const [];
   static DateTime? _lastAttempt,_recentAttempt,_quotaDay,_lastLiveSuccess;
@@ -128,9 +187,6 @@ class VisionFootballApi {
     if(!active())return null;
     final cached=_finishedCache[id];
     if(cached!=null)return cached;
-    for(final round in _roundCache.values){
-      for(final f in round.games){if(f.id==id&&f.finished)return _finishedCache[id]=f;}
-    }
     final success=_lastLiveSuccess;
     if(success==null||DateTime.now().difference(success)>=interval||_live.any((f)=>f.id==id)||_busy||_pending!=null)return null;
     final tried=_finishedAttempts[id];
@@ -210,7 +266,7 @@ class VisionFootballApi {
     _generation++;
     _live=const [];_recent=const [];
     _lastAttempt=null;_recentAttempt=null;_quotaDay=null;
-    _rounds.clear();_roundCache.clear();_finishedCache.clear();_finishedAttempts.clear();_lastLiveSuccess=null;
+    _finishedCache.clear();_finishedAttempts.clear();_lastLiveSuccess=null;
     remaining = null;
     limit = null;
   }
@@ -315,10 +371,11 @@ class VisionFootballError implements Exception {
 
 
 class VisionFootballFixture {
-  const VisionFootballFixture({required this.id,required this.home,required this.away,required this.homeLogo,required this.awayLogo,required this.kickoff,required this.homeGoals,required this.awayGoals,required this.status,this.minute,this.extra,required this.homeId,required this.awayId,required this.league,required this.updatedAt});
+  const VisionFootballFixture({required this.id,required this.home,required this.away,required this.homeLogo,required this.awayLogo,required this.kickoff,required this.homeGoals,required this.awayGoals,required this.status,this.minute,this.extra,required this.homeId,required this.awayId,required this.league,required this.updatedAt,this.leagueId,this.provider='API-Football',this.homeShort='',this.awayShort=''});
   final int id;
   final int? homeGoals,awayGoals;
-  final int? homeId,awayId;
+  final int? homeId,awayId,leagueId;
+  final String provider,homeShort,awayShort;
   final int? minute,extra;
   final String home,away,homeLogo,awayLogo,status,league;
   String get stateLabel=>switch(status){'1H'=>'Primera parte','2H'=>'Segunda parte','HT'=>'Descanso','ET'=>'Prórroga','BT'=>'Descanso prórroga','P'=>'Penaltis','SUSP'||'INT'=>'Interrumpido','FT'=>'Finalizado','AET'=>'Finalizado · Prórroga','PEN'=>'Finalizado · Penaltis','NS'=>'Pendiente','TBD'=>'Hora por confirmar','PST'=>'Aplazado','CANC'=>'Cancelado','ABD'=>'Abandonado','AWD'=>'Resultado técnico','WO'=>'Incomparecencia',_=>'En directo'};
@@ -362,7 +419,21 @@ class VisionFootballFixture {
     final competition=row['league'];
     final league=competition is Map?competition['name']?.toString()??'':'';
     if(duplicate)debugPrint('[VisionFootball] Fixture $id: API returned same crest URL for teams $homeId / $awayId; resolving by team ID');
-    return VisionFootballFixture(id:id,home:home,away:away,homeLogo:logo(homeRaw,homeId),awayLogo:logo(awayRaw,awayId),homeId:homeId,awayId:awayId,league:league,updatedAt:DateTime.now(),kickoff:DateTime.fromMillisecondsSinceEpoch(stamp*1000,isUtc:true),homeGoals:hg,awayGoals:ag,status:status,minute:VisionFootballApi._number(st['elapsed']),extra:VisionFootballApi._number(st['extra']));
+    return VisionFootballFixture(id:id,home:home,away:away,homeLogo:logo(homeRaw,homeId),awayLogo:logo(awayRaw,awayId),homeId:homeId,awayId:awayId,league:league,leagueId:competition is Map?VisionFootballApi._number(competition['id']):null,updatedAt:DateTime.now(),kickoff:DateTime.fromMillisecondsSinceEpoch(stamp*1000,isUtc:true),homeGoals:hg,awayGoals:ag,status:status,minute:VisionFootballApi._number(st['elapsed']),extra:VisionFootballApi._number(st['extra']));
+  }
+  static VisionFootballFixture? parseData(Map row,int leagueId){
+    final h=row['homeTeam'],a=row['awayTeam'],score=row['score'],competition=row['competition'];
+    if(h is! Map||a is! Map)return null;
+    final id=VisionFootballApi._number(row['id']),kickoff=DateTime.tryParse(row['utcDate']?.toString()??'');
+    final home=h['name']?.toString()??'',away=a['name']?.toString()??'';
+    if(id==null||kickoff==null||home.isEmpty||away.isEmpty)return null;
+    final status=switch(row['status']){'IN_PLAY'=>'LIVE','PAUSED'=>'HT','FINISHED'=>'FT','SUSPENDED'=>'SUSP','POSTPONED'=>'PST','CANCELLED'=>'CANC','AWARDED'=>'AWD','LIVE'=>'LIVE',_=>'NS'};
+    final goals=score is Map?score['fullTime']:null;
+    return VisionFootballFixture(id:-id,home:home,away:away,homeShort:h['shortName']?.toString()??'',awayShort:a['shortName']?.toString()??'',homeLogo:h['crest']?.toString()??'',awayLogo:a['crest']?.toString()??'',homeId:VisionFootballApi._number(h['id']),awayId:VisionFootballApi._number(a['id']),league:VisionFootballApi.leagues[leagueId]??(competition is Map?competition['name']?.toString()??'':''),leagueId:leagueId,updatedAt:DateTime.now(),kickoff:kickoff,homeGoals:goals is Map?VisionFootballApi._number(goals['home']):null,awayGoals:goals is Map?VisionFootballApi._number(goals['away']):null,status:status,provider:'Football-Data.org');
+  }
+  static bool sameTeams(VisionFootballFixture a,VisionFootballFixture b){
+    Set<String> names(String name,String short)=>{..._names(name),..._names(short)};
+    return names(a.home,a.homeShort).intersection(names(b.home,b.homeShort)).isNotEmpty&&names(a.away,a.awayShort).intersection(names(b.away,b.awayShort)).isNotEmpty;
   }
   static String normalize(String text){
     var value=text.toLowerCase();
@@ -404,8 +475,8 @@ class VisionFootballFixture {
       if(!f.live||f.kickoff.isBefore(start.subtract(const Duration(minutes:40)))||
          f.kickoff.isAfter(start.add(const Duration(minutes:75)))||!f.kickoff.isBefore(stop))continue;
       bool both=false;
-      for(final h in _names(f.home)){
-        for(final a in _names(f.away)){
+      for(final h in {..._names(f.home),..._names(f.homeShort)}){
+        for(final a in {..._names(f.away),..._names(f.awayShort)}){
           if(h==a)continue;
           final hi=text.indexOf(' $h '),ai=text.indexOf(' $a ');
           if(hi>=0&&ai>=0&&(hi+h.length<ai||ai+a.length<hi)){both=true;break;}

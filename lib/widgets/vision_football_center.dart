@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter_svg/flutter_svg.dart';
 import '../services/vision_football_api.dart';
 import '../screens/livetv/vision_iptv_screen.dart';
 
@@ -53,16 +54,16 @@ class _VisionFootballCenterState extends State<VisionFootballCenter>{
   }
   Future<void> _initialize()async{
     try{
-      final settings=await VisionFootballApi.settings();
+      final dataKey=await VisionFootballApi.readDataKey();
       final leagues=await VisionFootballApi.favoriteLeagues();
       final last=await VisionFootballApi.lastLeague();
       if(!mounted)return;
       setState((){
-        _enabled=settings.enabled;
+        _enabled=dataKey.isNotEmpty;
         _leagues=leagues;
         _leagueIndex=leagues.contains(last)?leagues.indexOf(last):0;
         _loading=false;
-        if(!_enabled)_message='Activa los marcadores en Ajustes IPTV → Deportes.';
+        if(!_enabled)_message='Introduce la clave de Football-Data.org en Ajustes IPTV → Deportes → Marcadores de fútbol.';
       });
       if(_enabled){
         unawaited(_loadTv());
@@ -72,7 +73,7 @@ class _VisionFootballCenterState extends State<VisionFootballCenter>{
   }
   Future<void> _loadTv()async{
     try{
-      final sports=await loadVisionDiscoverSports();
+      final sports=await loadVisionDiscoverSports(ignoreCompetitionFilter:true);
       if(mounted)setState(()=>_tv=sports.where((e)=>VisionFootballFixture.normalize(e.sport)=='futbol').toList());
     }catch(_){}
   }
@@ -92,6 +93,12 @@ class _VisionFootballCenterState extends State<VisionFootballCenter>{
       if(!active())return;
       final data=await VisionFootballApi.currentRound(league,active);
       if(active())setState((){_round=data;_message=data.games.isEmpty?'No hay partidos disponibles en esta jornada.':'';});
+      // Only a deliberate opening/refresh/league selection may use live quota.
+      // The clock timer below never makes requests.
+      if(active()&&data.games.any((f)=>!f.finished&&DateTime.now().difference(f.kickoff).inMinutes>=-10&&DateTime.now().difference(f.kickoff).inMinutes<=180)){
+        final settings=await VisionFootballApi.settings();
+        if(settings.enabled&&active()){await VisionFootballApi.liveFixtures(active);if(active())setState((){});}
+      }
     }on VisionFootballError catch(e){
       if(active())setState(()=>_message=e.message);
     }catch(_){
@@ -133,7 +140,7 @@ class _VisionFootballCenterState extends State<VisionFootballCenter>{
         Text(f.scoreText,style:const TextStyle(fontSize:42,fontWeight:FontWeight.bold)),
         Text(_time(f),style:TextStyle(color:f.statusColor,fontSize:18)),
         const SizedBox(height:10),
-        Text(f.ageLabel,style:const TextStyle(fontSize:12,color:Colors.white54)),
+        Text('${f.provider} · ${f.ageLabel}',style:const TextStyle(fontSize:12,color:Colors.white54)),
         if(channel!=null)...[const SizedBox(height:14),Text('TV · ${channel.sourceName.isEmpty?channel.channel.name:channel.sourceName}')],
         if(channel!=null&&!widget.allowTune)const Text('La retransmisión está disponible en IPTV. Sal de la reproducción actual para abrirla.',textAlign:TextAlign.center),
       ])),
@@ -168,7 +175,7 @@ class _VisionFootballCenterState extends State<VisionFootballCenter>{
     }
     return KeyEventResult.ignored;
   }
-  Widget _crest(String url,int? id)=>SizedBox(width:36,height:36,child:url.startsWith('https://')?Image.network(url,key:ValueKey('round-crest:$id:$url'),fit:BoxFit.contain,cacheWidth:96,errorBuilder:(_,__,___)=>const Icon(Icons.shield_outlined,color:Colors.white38)):const Icon(Icons.shield_outlined,color:Colors.white38));
+  Widget _crest(String url,int? id)=>SizedBox(width:36,height:36,child:!url.startsWith('https://')?const Icon(Icons.shield_outlined,color:Colors.white38):Uri.tryParse(url)?.path.toLowerCase().endsWith('.svg')==true?SvgPicture.network(url,key:ValueKey('round-svg:$id:$url'),fit:BoxFit.contain,placeholderBuilder:(_)=>const Icon(Icons.shield_outlined,color:Colors.white38)):Image.network(url,key:ValueKey('round-crest:$id:$url'),fit:BoxFit.contain,cacheWidth:96,errorBuilder:(_,__,___)=>const Icon(Icons.shield_outlined,color:Colors.white38)));
   @override void dispose(){_generation++;_debounce?.cancel();_clock?.cancel();_scroll.dispose();_focus.dispose();super.dispose();}
   @override Widget build(BuildContext context){
     final games=_games;
@@ -177,7 +184,7 @@ class _VisionFootballCenterState extends State<VisionFootballCenter>{
     return Dialog(backgroundColor:const Color(0xF51B202A),child:Focus(focusNode:_focus,autofocus:true,onKeyEvent:_key,child:ConstrainedBox(
       constraints:BoxConstraints(maxWidth:800,maxHeight:MediaQuery.sizeOf(context).height*.83),
       child:Padding(padding:const EdgeInsets.all(20),child:Column(mainAxisSize:MainAxisSize.min,children:[
-        Row(children:[const Icon(Icons.sports_soccer,color:Color(0xFF90CAF9)),const SizedBox(width:10),const Expanded(child:Text('Marcadores de fútbol',style:TextStyle(color:Colors.white,fontSize:22,fontWeight:FontWeight.w700))),Text(VisionFootballApi.quota,style:const TextStyle(color:Colors.white54,fontSize:12))]),
+        Row(children:[const Icon(Icons.sports_soccer,color:Color(0xFF90CAF9)),const SizedBox(width:10),const Expanded(child:Text('Marcadores de fútbol',style:TextStyle(color:Colors.white,fontSize:22,fontWeight:FontWeight.w700))),Text('FD: ${VisionFootballApi.dataQuota}',style:const TextStyle(color:Colors.white54,fontSize:12))]),
         const SizedBox(height:12),
         Row(children:[
           GestureDetector(onTap:()=>_changeLeague(-1),child:const Icon(Icons.chevron_left,color:Colors.white70)),
@@ -204,6 +211,7 @@ class _VisionFootballCenterState extends State<VisionFootballCenter>{
         })),
         const Divider(color:Colors.white24),
         if(_round!=null)Text('Jornada · Actualizado hace ${DateTime.now().difference(_round!.updatedAt).inMinutes.clamp(0,9999)} min',style:const TextStyle(color:Colors.white54,fontSize:11)),
+        const Text('Football data provided by football-data.org · Directo: API-Football',textAlign:TextAlign.center,style:TextStyle(color:Colors.white54,fontSize:10)),
         const Text('← → Competición    ↑ ↓ Seleccionar    OK Información / Actualizar    ATRÁS Cerrar',textAlign:TextAlign.center,style:TextStyle(color:Colors.white70,fontSize:12)),
       ])),
     )));

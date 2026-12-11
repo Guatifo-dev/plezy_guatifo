@@ -2212,6 +2212,8 @@ Future<List<VisionDiscoverChannel>> loadVisionDiscoverChannels() async {
 const _sportsPref='vision_iptv_discover_sports';
 const _sportsEnabledPref='vision_iptv_discover_sports_enabled';
 const _sportsDaysPref='vision_iptv_discover_sports_days';
+const _sportsCompetitionPref='vision_iptv_discover_sports_competitions_v1';
+const _unclassifiedCompetition='Sin clasificar';
 int _sportsDays(SharedPreferences prefs){final n=prefs.getInt(_sportsDaysPref)??3;return const [1,3,5,7].contains(n)?n:3;}
 Future<int> visionDiscoverSportsDays()async=>_sportsDays(await SharedPreferences.getInstance());
 const _sportsReminderPref='vision_iptv_programme_reminders';
@@ -2256,8 +2258,44 @@ Future<List<String>> _discoverSportOptions(SharedPreferences prefs)async{
   for(final s in prefs.getStringList(_sportsPref)??const <String>[]){options.putIfAbsent(_sportKey(s),()=>s);}
   return options.values.toList()..sort((a,b)=>_sportKey(a).compareTo(_sportKey(b)));
 }
+// Read the provider's metadata header, not guessed teams or API results.
+String _sportCompetition(_Programme p,String sport){
+  String clean(String v)=>epgPlainText(v).replaceAll(RegExp(r'\s+'),' ').trim();
+  String valid(String v){
+    final value=clean(v).replaceFirst(RegExp(r'^[\s·|,;:–—-]+'),'').replaceFirst(RegExp(r'[\s·|,;:–—-]+$'),'').trim();
+    if(value.isEmpty||value.length>100||_sportKey(value)==_sportKey(sport)||RegExp(r'^(?:temporada|episodio|cap[ií]tulo|jornada)\b',caseSensitive:false).hasMatch(value))return '';
+    return value;
+  }
+  final season=RegExp(r'\bTemporada\s*:?\s*(?:\d{4}(?:\s*[/–-]\s*\d{2,4})?|\d{1,2}(?:\s*[/–-]\s*\d{2,4})?)\s*(?:[·|,;:–—-]\s*)?',caseSensitive:false);
+  final lines=[...p.subtitle.split('\n'),...p.description.split('\n').take(4),p.episode];
+  for(final raw in lines){
+    final line=clean(raw);
+    final m=season.firstMatch(line);
+    if(m!=null){
+      final value=valid(line.substring(m.end).split(RegExp(r'\s+[·|]\s+')).first);
+      if(value.isNotEmpty)return value;
+    }
+  }
+  final spans=RegExp(r'\[COLOR\s+[^\]]+\]([^\[]*)\[/COLOR\]',caseSensitive:false).allMatches(lines.take(5).join('\n')).map((m)=>clean(m.group(1)??'')).toList();
+  for(var i=0;i+1<spans.length;i++){
+    final match=season.firstMatch(spans[i]);
+    if(match!=null&&spans[i].substring(match.end).trim().isEmpty){
+      final value=valid(spans[i+1]);
+      if(value.isNotEmpty)return value;
+    }
+  }
+  for(var i=0;i+1<lines.length;i++){
+    final line=clean(lines[i]),m=season.firstMatch(line);
+    if(m!=null&&line.substring(m.end).trim().isEmpty&&lines[i+1].toLowerCase().contains('[color')){
+      final value=valid(lines[i+1]);
+      if(value.isNotEmpty)return value;
+    }
+  }
+  return _unclassifiedCompetition;
+}
 class VisionDiscoverSport {
-  const VisionDiscoverSport(this.channel,this.sport,this.id,{this.reminded=false,this.sourceName='',this.sourceLogo='',this.sourceList='',this.sourceGroup='',this.sourceCount=1,this.favorite=false});
+  const VisionDiscoverSport(this.channel,this.sport,this.id,{this.reminded=false,this.sourceName='',this.sourceLogo='',this.sourceList='',this.sourceGroup='',this.sourceCount=1,this.favorite=false,this.competition=_unclassifiedCompetition});
+  final String competition;
   final bool reminded,favorite;
   final String sourceName,sourceLogo,sourceList,sourceGroup;
   final int sourceCount;
@@ -2283,12 +2321,13 @@ List<(String,_Programme,String)> _readSportsProgrammes((String,Set<String>,int,i
     return result;
   }finally{db.dispose();}
 }
-Future<List<VisionDiscoverSport>> loadVisionDiscoverSports()async{
+Future<List<VisionDiscoverSport>> loadVisionDiscoverSports({bool ignoreCompetitionFilter=false,Set<String>? selectedSports,int? horizonDays})async{
   final prefs=await SharedPreferences.getInstance();
-  final selected=(prefs.getStringList(_sportsPref)??const <String>[]).map(_sportKey).toSet();
-  if(!(prefs.getBool(_sportsEnabledPref)??true)||selected.isEmpty)return [];
+  final selected=selectedSports??(prefs.getStringList(_sportsPref)??const <String>[]).map(_sportKey).toSet();
+  if((!ignoreCompetitionFilter&&!(prefs.getBool(_sportsEnabledPref)??true))||selected.isEmpty)return [];
+  final exclusions=_readIptvMap(prefs.getString(_sportsCompetitionPref));
   final now=DateTime.now();
-  final midnight=DateTime(now.year,now.month,now.day),tomorrow=DateTime(now.year,now.month,now.day+_sportsDays(prefs));
+  final midnight=DateTime(now.year,now.month,now.day),tomorrow=DateTime(now.year,now.month,now.day+(horizonDays??_sportsDays(prefs)));
   final support=await getApplicationSupportDirectory(),cache=await getApplicationCacheDirectory();
   final favorites=(prefs.getStringList('vision_iptv_favorites')??const <String>[]).toSet();
   final custom=_readIptvMap(prefs.getString('vision_iptv_custom_multi_v1'));
@@ -2397,6 +2436,10 @@ Future<List<VisionDiscoverSport>> loadVisionDiscoverSports()async{
     if(available.isEmpty)continue;
     available.sort((a,b){final al=!now.isBefore(a.$2.start),bl=!now.isBefore(b.$2.start);if(al!=bl)return al?-1:1;final ag=principals[a.$1.favoriteId]??a.$1.favoriteId,bg=principals[b.$1.favoriteId]??b.$1.favoriteId;if(ag==bg)return (associationOrder[a.$1.favoriteId]??0).compareTo(associationOrder[b.$1.favoriteId]??0);final ar=favoriteGroups.contains(ag)?0:2,br=favoriteGroups.contains(bg)?0:2;return ar!=br?ar.compareTo(br):a.$4.compareTo(b.$4);});
     final c=available.first.$1,p=available.first.$2;
+    final sport=available.first.$3;
+    final competition=_sportCompetition(p,sport);
+    final excluded=exclusions[_sportKey(sport)];
+    if(!ignoreCompetitionFilter&&excluded is List&&excluded.contains(_sportKey(competition)))continue;
     final name=_applyIptvNameRules((custom['names'] as Map?)?[c.favoriteId] as String? ?? c.name,c,custom);
     final isLive=!now.isBefore(p.start);
     final local=p.start.toLocal();
@@ -2406,7 +2449,7 @@ Future<List<VisionDiscoverSport>> loadVisionDiscoverSports()async{
     final reminded=reminders.values.whereType<Map>().any((r)=>r['sportEvent']==eventId||g.any((v)=>r['channel']==v.$1.favoriteId&&r['start']==v.$2.start.millisecondsSinceEpoch));
     final source=initialSource(c);
     final ids=associationMembers[c.favoriteId]??[c.favoriteId];
-    result.add(VisionDiscoverSport(channel,available.first.$3,eventId,reminded:reminded,
+    result.add(VisionDiscoverSport(channel,sport,eventId,reminded:reminded,competition:competition,
       sourceName:source.name,sourceLogo:await sportSourceLogo(source,c),sourceList:source.sourceName,sourceGroup:source.group,
       sourceCount:ids.length,favorite:ids.any(favorites.contains)));
   }
@@ -5293,17 +5336,70 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
   }
 
 
+  Future<void> _competitionSettings(Set<String> selected,int days)async{
+    final prefs=await SharedPreferences.getInstance();
+    if(!mounted)return;
+    if(selected.isEmpty){await _consultationDialog<int>(builder:(_)=>const _VisionReminderMenu(title:'Selecciona algún deporte primero',rows:[(0,'OK','',Icons.check)]));return;}
+    final events=await loadVisionDiscoverSports(ignoreCompetitionFilter:true,selectedSports:selected,horizonDays:days);
+    if(!mounted)return;
+    final options=<String,Map<String,({String name,int count})>>{};
+    final names=<String,String>{};
+    for(final e in events){
+      final key=_sportKey(e.sport),ck=_sportKey(e.competition);
+      names[key]=e.sport;
+      final group=options.putIfAbsent(key,()=>{});
+      group[ck]=(name:e.competition,count:(group[ck]?.count??0)+1);
+    }
+    final exclusions=_readIptvMap(prefs.getString(_sportsCompetitionPref));
+    for(final key in selected){
+      final old=exclusions[key];
+      if(old is List&&old.isNotEmpty)options.putIfAbsent(key,()=>{});
+      names.putIfAbsent(key,()=>_sportsDefaults.where((s)=>_sportKey(s)==key).firstOrNull??key);
+    }
+    if(options.isEmpty){await _consultationDialog<int>(builder:(_)=>const _VisionReminderMenu(title:'No hay competiciones en la EPG',subtitle:'Actualiza la guía o amplía los días de programación.',rows:[(0,'OK','',Icons.check)]));return;}
+    while(mounted){
+      final keys=options.keys.toList()..sort();
+      final selectedSport=await _consultationDialog<int>(builder:(_)=>_VisionReminderMenu(title:'Competiciones en Discover',subtitle:'Datos locales de la EPG · Sin consultas API',rows:[
+        for(var i=0;i<keys.length;i++)(i,names[keys[i]]??keys[i],'${options[keys[i]]!.length} competiciones',Icons.sports_soccer),
+        (-1,'Cerrar','',Icons.close),
+      ]));
+      if(!mounted||selectedSport==null||selectedSport<0)return;
+      final key=keys[selectedSport],catalogue=options[key]!;
+      final previous=exclusions[key];
+      final hidden=previous is List?previous.whereType<String>().toSet():<String>{};
+      final visibleKeys=catalogue.keys.toList()..sort();
+      final saved=await _consultationDialog<bool>(builder:(ctx)=>StatefulBuilder(builder:(ctx,refresh)=>AlertDialog(
+        backgroundColor:_iptvColors.panel,title:Text(names[key]??key),
+        content:SizedBox(width:560,height:(MediaQuery.sizeOf(ctx).height*.55).clamp(180.0,430.0).toDouble(),child:Column(children:[
+          CheckboxListTile(autofocus:true,value:hidden.isEmpty,title:const Text('Todas las competiciones'),onChanged:(v)=>refresh((){if(v==true){hidden.clear();}else{hidden.addAll(visibleKeys);}})),
+          const Divider(),
+          Expanded(child:ListView(children:[
+            for(final ck in visibleKeys)CheckboxListTile(value:!hidden.contains(ck),title:Text(catalogue[ck]!.name),subtitle:Text('${catalogue[ck]!.count} eventos'),onChanged:(v)=>refresh((){if(v==true){hidden.remove(ck);}else{hidden.add(ck);}})),
+            if(visibleKeys.isEmpty)const Text('No hay eventos actuales. Activa todas para restablecer el filtro.'),
+          ])),
+        ])),
+        actions:[TextButton(onPressed:()=>Navigator.pop(ctx,false),child:const Text('Cancelar')),FilledButton(onPressed:()=>Navigator.pop(ctx,true),child:const Text('Guardar'))],
+      )));
+      if(saved==true){
+        if(hidden.isEmpty){exclusions.remove(key);}else{exclusions[key]=hidden.toList();}
+        await prefs.setString(_sportsCompetitionPref,jsonEncode(exclusions));
+        visionDiscoverIptvChanged.value++;
+      }
+    }
+  }
+
   Future<void> _footballSettings() async {
     final prefs=await SharedPreferences.getInstance();
     if(!mounted)return;
     var selected=0;
     while(mounted){
-      String key='';
+      String key='',dataKey='';
       try{key=await VisionFootballApi.readKey();}catch(_){}
+      try{dataKey=await VisionFootballApi.readDataKey();}catch(_){}
       if(!mounted)return;
       final enabled=prefs.getBool(VisionFootballApi.enabledPref)??false;
       final choice=await _consultationDialog<int>(builder:(_)=>_VisionReminderMenu(
-        title:'Marcadores de fútbol',subtitle:'API-Football · Solo fútbol',initialIndex:selected,
+        title:'Marcadores de fútbol',subtitle:'API-Football · Football-Data.org',initialIndex:selected,
         rows:[
           (0,'Activar marcadores',enabled?'Sí':'No',Icons.sports_soccer),
           (1,'Clave API-Football',key.isEmpty?'Sin configurar':'Guardada · ••••••••',Icons.key),
@@ -5311,6 +5407,8 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
           (3,'Probar partidos en directo','Una consulta a la API',Icons.scoreboard),
           (4,'Modo de prueba con datos reales',(prefs.getBool(VisionFootballApi.testPref)??false)?'Activado':'Desactivado',Icons.science_outlined),
           (5,'Competiciones favoritas','Centro de resultados · MENÚ prolongado',Icons.emoji_events_outlined),
+          (6,'Clave Football-Data.org',dataKey.isEmpty?'Sin configurar':'Guardada · ••••••••',Icons.key),
+          (7,'Comprobar Football-Data.org',VisionFootballApi.dataQuota,Icons.cloud_done),
         ]));
       if(choice==null||!mounted)return;
       selected=choice;
@@ -5346,6 +5444,36 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
           try{await VisionFootballApi.saveKey(value);visionDiscoverIptvChanged.value++;}
           catch(_){if(mounted)await _consultationDialog<int>(builder:(_)=>const _VisionReminderMenu(title:'No se pudo guardar la clave',subtitle:'Comprueba el formato de la clave API.',rows:[(0,'OK','',Icons.check)]));}
         }
+      }else if(choice==6){
+        final controller=TextEditingController();
+        String? value;
+        try{
+          value=await _consultationDialog<String>(builder:(ctx)=>AlertDialog(
+            backgroundColor:_iptvColors.panel,title:const Text('Clave Football-Data.org'),
+            content:SizedBox(width:510,child:TextField(controller:controller,autofocus:true,obscureText:true,autocorrect:false,enableSuggestions:false,
+              decoration:InputDecoration(hintText:dataKey.isEmpty?'Introduce tu clave':'Introduce una nueva clave'),
+              onSubmitted:(v)=>Navigator.pop(ctx,v.trim()))),
+            actions:[
+              if(dataKey.isNotEmpty)TextButton(onPressed:()=>Navigator.pop(ctx,''),child:const Text('Eliminar clave')),
+              TextButton(onPressed:()=>Navigator.pop(ctx),child:const Text('Cancelar')),
+              FilledButton(onPressed:()=>Navigator.pop(ctx,controller.text.trim()),child:const Text('Guardar')),
+            ]));
+        }finally{controller.dispose();}
+        if(!mounted)return;
+        if(value!=null){
+          if(value.isEmpty&&dataKey.isEmpty)continue;
+          if(value.isEmpty){
+            final confirm=await _consultationDialog<int>(builder:(_)=>const _VisionReminderMenu(title:'Eliminar clave Football-Data.org',subtitle:'El centro de resultados dejará de estar disponible.',rows:[(1,'OK','',Icons.check)]));
+            if(confirm!=1)continue;
+          }
+          try{await VisionFootballApi.saveDataKey(value);}
+          catch(_){if(mounted)await _consultationDialog<int>(builder:(_)=>const _VisionReminderMenu(title:'No se pudo guardar la clave',subtitle:'Comprueba el formato de la clave API.',rows:[(0,'OK','',Icons.check)]));}
+        }
+      }else if(choice==7){
+        final future=VisionFootballApi.diagnoseData();
+        await _consultationDialog<void>(builder:(ctx)=>AlertDialog(backgroundColor:_iptvColors.panel,title:const Text('Football-Data.org'),
+          content:SizedBox(width:510,child:FutureBuilder<String>(future:future,builder:(_,snapshot)=>snapshot.connectionState==ConnectionState.done?SingleChildScrollView(child:Text(snapshot.data??'No se pudo completar la comprobación.')):const SizedBox(height:80,child:Center(child:CircularProgressIndicator())))),
+          actions:[FilledButton(autofocus:true,onPressed:()=>Navigator.pop(ctx),child:const Text('Cerrar'))]));
       }else if(choice==5){
         await VisionFootballCenter.configureFavorites(context);
       }else if(choice==4){
@@ -5377,7 +5505,8 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
           content:SizedBox(width:560,height:(MediaQuery.sizeOf(ctx).height*.60).clamp(180.0,450.0).toDouble(),child:Column(children:[
             CheckboxListTile(autofocus:true,value:enabled,title:const Text('Mostrar fila en Discover'),onChanged:(v)=>refresh(()=>enabled=v??false)),
             ListTile(title:const Text('Días de programación'),subtitle:Text(days==1?'Solo hoy':'$days días (incluido hoy)'),trailing:const Icon(Icons.chevron_right),onTap:()async{final choice=await showDialog<int>(context:ctx,builder:(_)=>_VisionReminderMenu(title:'Días de programación',rows:[for(final n in [1,3,5,7])(n,n==1?'Solo hoy':'$n días (incluido hoy)',n==days?'Actual':'',Icons.calendar_today)]));if(choice!=null&&ctx.mounted)refresh(()=>days=choice);}),
-            ListTile(title:const Text('Marcadores de fútbol'),subtitle:const Text('API-Football · Configuración y diagnóstico'),trailing:const Icon(Icons.chevron_right),onTap:()async{await _footballSettings();}),
+            ListTile(title:const Text('Marcadores de fútbol'),subtitle:const Text('API-Football · Football-Data.org'),trailing:const Icon(Icons.chevron_right),onTap:()async{await _footballSettings();}),
+            ListTile(title:const Text('Competiciones en Discover'),subtitle:const Text('Filtrar por deporte y competición de la EPG'),trailing:const Icon(Icons.chevron_right),onTap:()async{await _competitionSettings(selected,days);}),
             const Divider(),
             Expanded(child:ListView(children:[for(final s in options)CheckboxListTile(value:selected.contains(_sportKey(s)),title:Text(s),onChanged:(v)=>refresh((){if(v==true){selected.add(_sportKey(s));}else{selected.remove(_sportKey(s));}}))])),
           ])),
