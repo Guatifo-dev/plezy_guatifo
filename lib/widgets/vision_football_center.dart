@@ -1,0 +1,211 @@
+import 'dart:async';
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import '../services/vision_football_api.dart';
+import '../screens/livetv/vision_iptv_screen.dart';
+
+/// App-level results overlay. No timers initiate API traffic: refreshes are
+/// explicit and competition navigation is debounced.
+class VisionFootballCenter extends StatefulWidget {
+  const VisionFootballCenter({super.key,required this.allowTune});
+  final bool allowTune;
+  static bool isOpen=false;
+  static Future<VisionDiscoverChannel?> open(BuildContext context,{required bool allowTune})async{
+    if(isOpen)return null;
+    isOpen=true;
+    try{
+      return await showDialog<VisionDiscoverChannel>(context:context,barrierColor:Colors.black54,builder:(_)=>VisionFootballCenter(allowTune:allowTune));
+    }finally{isOpen=false;}
+  }
+  static Future<void> configureFavorites(BuildContext context)async{
+    final initial=await VisionFootballApi.favoriteLeagues();
+    if(!context.mounted)return;
+    final selected=initial.toSet();
+    final saved=await showDialog<bool>(context:context,builder:(ctx)=>StatefulBuilder(builder:(ctx,refresh)=>AlertDialog(
+      title:const Text('Competiciones favoritas'),
+      content:SizedBox(width:480,height:330,child:ListView(children:[
+        for(final e in VisionFootballApi.leagues.entries)CheckboxListTile(autofocus:e.key==initial.first,value:selected.contains(e.key),title:Text(e.value),onChanged:(v)=>refresh((){if(v==true){selected.add(e.key);}else{selected.remove(e.key);}})),
+      ])),
+      actions:[TextButton(onPressed:()=>Navigator.pop(ctx,false),child:const Text('Cancelar')),FilledButton(onPressed:selected.isEmpty?null:()=>Navigator.pop(ctx,true),child:const Text('Guardar'))],
+    )));
+    if(saved==true)await VisionFootballApi.saveFavoriteLeagues(VisionFootballApi.leagues.keys.where(selected.contains).toList());
+  }
+  @override State<VisionFootballCenter> createState()=>_VisionFootballCenterState();
+}
+
+class _VisionFootballCenterState extends State<VisionFootballCenter>{
+  final _focus=FocusNode();
+  final _scroll=ScrollController();
+  List<int> _leagues=const [];
+  List<VisionDiscoverSport> _tv=const [];
+  int _leagueIndex=0,_index=-1,_generation=0;
+  bool _loading=true,_enabled=false;
+  String _message='';
+  VisionFootballRound? _round;
+  Timer? _debounce,_clock;
+  bool _selectDown=false;
+  List<VisionFootballFixture> get _games=>_round==null?const []:VisionFootballApi.mergeLive(_round!);
+  int? get _league=>_leagues.isEmpty?null:_leagues[_leagueIndex];
+  @override void initState(){
+    super.initState();
+    unawaited(_initialize());
+    _clock=Timer.periodic(const Duration(seconds:15),(_){if(mounted)setState((){});});
+  }
+  Future<void> _initialize()async{
+    try{
+      final settings=await VisionFootballApi.settings();
+      final leagues=await VisionFootballApi.favoriteLeagues();
+      final last=await VisionFootballApi.lastLeague();
+      if(!mounted)return;
+      setState((){
+        _enabled=settings.enabled;
+        _leagues=leagues;
+        _leagueIndex=leagues.contains(last)?leagues.indexOf(last):0;
+        _loading=false;
+        if(!_enabled)_message='Activa los marcadores en Ajustes IPTV → Deportes.';
+      });
+      if(_enabled){
+        unawaited(_loadTv());
+        await _load();
+      }
+    }catch(_){if(mounted)setState((){_loading=false;_message='No se pudo abrir el centro de resultados.';});}
+  }
+  Future<void> _loadTv()async{
+    try{
+      final sports=await loadVisionDiscoverSports();
+      if(mounted)setState(()=>_tv=sports.where((e)=>VisionFootballFixture.normalize(e.sport)=='futbol').toList());
+    }catch(_){}
+  }
+  VisionDiscoverSport? _broadcast(VisionFootballFixture game){
+    if(!game.live)return null;
+    final matches=_tv.where((e)=>e.live&&VisionFootballFixture.match([game],epgPlainText(e.channel.programme),e.channel.start!,e.channel.stop!)!=null).toList();
+    return matches.length==1?matches.single:null;
+  }
+  Future<void> _load()async{
+    final league=_league;
+    if(!_enabled||league==null||!mounted)return;
+    final generation=++_generation;
+    bool active()=>mounted&&generation==_generation&&_league==league&&ModalRoute.of(context)?.isCurrent==true;
+    setState((){_round=VisionFootballApi.cachedRound(league);_loading=true;_message='';});
+    try{
+      await VisionFootballApi.rememberLeague(league);
+      if(!active())return;
+      final data=await VisionFootballApi.currentRound(league,active);
+      if(active())setState((){_round=data;_message=data.games.isEmpty?'No hay partidos disponibles en esta jornada.':'';});
+    }on VisionFootballError catch(e){
+      if(active())setState(()=>_message=e.message);
+    }catch(_){
+      if(active())setState(()=>_message='No se pudo obtener la jornada.');
+    }finally{
+      if(mounted&&generation==_generation)setState(()=>_loading=false);
+    }
+  }
+  void _changeLeague(int delta){
+    if(!_enabled||_leagues.length<2)return;
+    _debounce?.cancel();
+    _generation++;
+    setState((){_leagueIndex=(_leagueIndex+delta+_leagues.length)%_leagues.length;_index=-1;_round=VisionFootballApi.cachedRound(_league!);_message='';_loading=true;});
+    if(_scroll.hasClients)_scroll.jumpTo(0);
+    _debounce=Timer(const Duration(milliseconds:700),()=>unawaited(_load()));
+  }
+  void _move(int delta){
+    setState(()=>_index=(_index+delta).clamp(-1,_games.length-1).toInt());
+    if(_index>=0&&_scroll.hasClients){
+      final pos=_scroll.position;
+      final offset=(_index*62.0-pos.viewportDimension/2+31).clamp(0.0,pos.maxScrollExtent).toDouble();
+      _scroll.animateTo(offset,duration:const Duration(milliseconds:120),curve:Curves.easeOut);
+    }
+  }
+  String _time(VisionFootballFixture f){
+    if(f.live||f.finished)return f.breakTime?f.stateLabel:f.finished?f.stateLabel:f.clock;
+    if(f.status!='NS')return f.stateLabel;
+    final t=f.kickoff.toLocal();
+    String pad(int n)=>n.toString().padLeft(2,'0');
+    return '${pad(t.day)}/${pad(t.month)} · ${pad(t.hour)}:${pad(t.minute)}';
+  }
+  Future<void> _details(VisionFootballFixture f)async{
+    final channel=_broadcast(f);
+    final tune=await showDialog<bool>(context:context,builder:(ctx)=>AlertDialog(
+      title:Text('${f.home} – ${f.away}'),
+      content:SizedBox(width:460,child:Column(mainAxisSize:MainAxisSize.min,children:[
+        Text(f.league,style:const TextStyle(color:Colors.white70)),
+        const SizedBox(height:12),
+        Text(f.scoreText,style:const TextStyle(fontSize:42,fontWeight:FontWeight.bold)),
+        Text(_time(f),style:TextStyle(color:f.statusColor,fontSize:18)),
+        const SizedBox(height:10),
+        Text(f.ageLabel,style:const TextStyle(fontSize:12,color:Colors.white54)),
+        if(channel!=null)...[const SizedBox(height:14),Text('TV · ${channel.sourceName.isEmpty?channel.channel.name:channel.sourceName}')],
+        if(channel!=null&&!widget.allowTune)const Text('La retransmisión está disponible en IPTV. Sal de la reproducción actual para abrirla.',textAlign:TextAlign.center),
+      ])),
+      actions:[TextButton(autofocus:true,onPressed:()=>Navigator.pop(ctx,false),child:const Text('Cerrar')),
+        if(channel!=null&&widget.allowTune)FilledButton(onPressed:()=>Navigator.pop(ctx,true),child:const Text('Ver partido'))],
+    ));
+    if(!mounted)return;
+    if(tune==true&&channel!=null){Navigator.pop(context,channel.channel);return;}
+    _focus.requestFocus();
+  }
+  void _activate(){
+    if(_index<0){if(!_loading)unawaited(_load());return;}
+    final games=_games;
+    if(_index<games.length)unawaited(_details(games[_index]));
+  }
+  KeyEventResult _key(FocusNode _,KeyEvent e){
+    final k=e.logicalKey;
+    if(k==LogicalKeyboardKey.select||k==LogicalKeyboardKey.enter||k==LogicalKeyboardKey.numpadEnter){
+      if(e is KeyDownEvent)_selectDown=true;
+      if(e is KeyUpEvent&&_selectDown){_selectDown=false;_activate();}
+      return KeyEventResult.handled;
+    }
+    if(k==LogicalKeyboardKey.goBack||k==LogicalKeyboardKey.escape||k==LogicalKeyboardKey.browserBack){
+      if(e is KeyUpEvent)Navigator.pop(context);
+      return KeyEventResult.handled;
+    }
+    if(e is KeyDownEvent||e is KeyRepeatEvent){
+      if(k==LogicalKeyboardKey.arrowLeft){_changeLeague(-1);return KeyEventResult.handled;}
+      if(k==LogicalKeyboardKey.arrowRight){_changeLeague(1);return KeyEventResult.handled;}
+      if(k==LogicalKeyboardKey.arrowUp){_move(-1);return KeyEventResult.handled;}
+      if(k==LogicalKeyboardKey.arrowDown){_move(1);return KeyEventResult.handled;}
+    }
+    return KeyEventResult.ignored;
+  }
+  Widget _crest(String url,int? id)=>SizedBox(width:36,height:36,child:url.startsWith('https://')?Image.network(url,key:ValueKey('round-crest:$id:$url'),fit:BoxFit.contain,cacheWidth:96,errorBuilder:(_,__,___)=>const Icon(Icons.shield_outlined,color:Colors.white38)):const Icon(Icons.shield_outlined,color:Colors.white38));
+  @override void dispose(){_generation++;_debounce?.cancel();_clock?.cancel();_scroll.dispose();_focus.dispose();super.dispose();}
+  @override Widget build(BuildContext context){
+    final games=_games;
+    final league=_league;
+    final name=VisionFootballApi.leagues[league]??'Marcadores de fútbol';
+    return Dialog(backgroundColor:const Color(0xF51B202A),child:Focus(focusNode:_focus,autofocus:true,onKeyEvent:_key,child:ConstrainedBox(
+      constraints:BoxConstraints(maxWidth:800,maxHeight:MediaQuery.sizeOf(context).height*.83),
+      child:Padding(padding:const EdgeInsets.all(20),child:Column(mainAxisSize:MainAxisSize.min,children:[
+        Row(children:[const Icon(Icons.sports_soccer,color:Color(0xFF90CAF9)),const SizedBox(width:10),const Expanded(child:Text('Marcadores de fútbol',style:TextStyle(color:Colors.white,fontSize:22,fontWeight:FontWeight.w700))),Text(VisionFootballApi.quota,style:const TextStyle(color:Colors.white54,fontSize:12))]),
+        const SizedBox(height:12),
+        Row(children:[
+          GestureDetector(onTap:()=>_changeLeague(-1),child:const Icon(Icons.chevron_left,color:Colors.white70)),
+          Expanded(child:Text(name,textAlign:TextAlign.center,style:const TextStyle(color:Colors.white,fontSize:20,fontWeight:FontWeight.bold))),
+          GestureDetector(onTap:()=>_changeLeague(1),child:const Icon(Icons.chevron_right,color:Colors.white70)),
+        ]),
+        if(_round!=null)Text('${_round!.round} · ${_round!.season}/${(_round!.season+1)%100}',style:const TextStyle(color:Color(0xFF90CAF9),fontSize:13)),
+        const SizedBox(height:8),
+        GestureDetector(onTap:(){if(!_loading)unawaited(_load());},child:Container(
+          width:double.infinity,padding:const EdgeInsets.symmetric(vertical:8,horizontal:10),decoration:BoxDecoration(color:_index<0?const Color(0xFF90CAF9):const Color(0xFF242A36),borderRadius:BorderRadius.circular(7)),
+          child:Row(children:[Icon(Icons.refresh,size:18,color:_index<0?Colors.black:Colors.white70),const SizedBox(width:8),Text(_loading?'Consultando…':'Actualizar jornada',style:TextStyle(color:_index<0?Colors.black:Colors.white,fontWeight:FontWeight.w600))]),
+        )),
+        if(_loading)const LinearProgressIndicator(minHeight:2),
+        if(_message.isNotEmpty)Padding(padding:const EdgeInsets.all(8),child:Text(_message,style:const TextStyle(color:Colors.amber,fontSize:13))),
+        const SizedBox(height:5),
+        Flexible(child:ListView.builder(shrinkWrap:true,controller:_scroll,itemExtent:62,itemCount:games.length,itemBuilder:(_,i){
+          final game=games[i],focused=_index==i,tv=_broadcast(game)!=null;
+          return GestureDetector(onTap:()=>unawaited(_details(game)),child:Container(margin:const EdgeInsets.symmetric(vertical:2),padding:const EdgeInsets.symmetric(horizontal:10),decoration:BoxDecoration(color:focused?const Color(0xFF303E51):const Color(0xFF242A36),border:Border.all(color:focused?const Color(0xFF90CAF9):Colors.transparent,width:2),borderRadius:BorderRadius.circular(7)),
+            child:Row(children:[
+              Expanded(child:Row(children:[Expanded(child:Text(game.home,maxLines:2,overflow:TextOverflow.ellipsis,textAlign:TextAlign.end,style:const TextStyle(color:Colors.white,fontSize:14))),const SizedBox(width:8),_crest(game.homeLogo,game.homeId)])),
+              SizedBox(width:112,child:Column(mainAxisAlignment:MainAxisAlignment.center,children:[Text(game.scoreText,style:const TextStyle(color:Colors.white,fontSize:20,fontWeight:FontWeight.bold)),Text(_time(game),maxLines:1,overflow:TextOverflow.ellipsis,style:TextStyle(color:game.statusColor,fontSize:11))])),
+              Expanded(child:Row(children:[_crest(game.awayLogo==game.homeLogo?'':game.awayLogo,game.awayId),const SizedBox(width:8),Expanded(child:Text(game.away,maxLines:2,overflow:TextOverflow.ellipsis,style:const TextStyle(color:Colors.white,fontSize:14))),if(tv)const Icon(Icons.tv,color:Color(0xFF90CAF9),size:18)])),
+            ])));
+        })),
+        const Divider(color:Colors.white24),
+        if(_round!=null)Text('Jornada · Actualizado hace ${DateTime.now().difference(_round!.updatedAt).inMinutes.clamp(0,9999)} min',style:const TextStyle(color:Colors.white54,fontSize:11)),
+        const Text('← → Competición    ↑ ↓ Seleccionar    OK Información / Actualizar    ATRÁS Cerrar',textAlign:TextAlign.center,style:TextStyle(color:Colors.white70,fontSize:12)),
+      ])),
+    )));
+  }
+}

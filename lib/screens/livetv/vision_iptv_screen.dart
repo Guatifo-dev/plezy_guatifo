@@ -22,6 +22,7 @@ import '../../services/playback_coordinator.dart';
 import '../../services/vision_smb.dart';
 import '../../services/vision_epg_match.dart';
 import '../../services/vision_football_api.dart';
+import '../../widgets/vision_football_center.dart';
 import '../settings/vision_smb_settings_screen.dart';
 import '../settings/vision_backup_screen.dart';
 import 'package:crypto/crypto.dart';
@@ -5309,6 +5310,7 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
           (2,'Comprobar conexión API',VisionFootballApi.quota,Icons.cloud_done),
           (3,'Probar partidos en directo','Una consulta a la API',Icons.scoreboard),
           (4,'Modo de prueba con datos reales',(prefs.getBool(VisionFootballApi.testPref)??false)?'Activado':'Desactivado',Icons.science_outlined),
+          (5,'Competiciones favoritas','Centro de resultados · MENÚ prolongado',Icons.emoji_events_outlined),
         ]));
       if(choice==null||!mounted)return;
       selected=choice;
@@ -5344,6 +5346,8 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
           try{await VisionFootballApi.saveKey(value);visionDiscoverIptvChanged.value++;}
           catch(_){if(mounted)await _consultationDialog<int>(builder:(_)=>const _VisionReminderMenu(title:'No se pudo guardar la clave',subtitle:'Comprueba el formato de la clave API.',rows:[(0,'OK','',Icons.check)]));}
         }
+      }else if(choice==5){
+        await VisionFootballCenter.configureFavorites(context);
       }else if(choice==4){
         if(key.isEmpty){await _consultationDialog<int>(builder:(_)=>const _VisionReminderMenu(title:'Introduce la clave API primero',rows:[(0,'OK','',Icons.check)]));}
         else{final testing=!(prefs.getBool(VisionFootballApi.testPref)??false);await prefs.setBool(VisionFootballApi.testPref,testing);if(testing)await prefs.setBool(VisionFootballApi.enabledPref,true);visionDiscoverIptvChanged.value++;}

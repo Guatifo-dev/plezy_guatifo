@@ -603,7 +603,32 @@ class PlezyActivity : FlutterActivity() {
     handleDeepLinkIntent(intent)
   }
 
+  private var visionFootballChannel: MethodChannel? = null
+  private var visionFootballShortcut = false
+  private var visionMenuDown: KeyEvent? = null
+
   override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+    // Defer MENU until release so short press still reaches Flutter normally
+    // and a long press never invokes the existing context-menu action.
+    if (event.keyCode == KeyEvent.KEYCODE_MENU && (visionFootballShortcut || visionMenuDown != null)) {
+      if (event.action == KeyEvent.ACTION_DOWN) {
+        if (event.repeatCount == 0) visionMenuDown = KeyEvent(event)
+        return true
+      }
+      if (event.action == KeyEvent.ACTION_UP) {
+        val down = visionMenuDown
+        visionMenuDown = null
+        if (down != null && !event.isCanceled) {
+          if (visionFootballShortcut && event.eventTime - down.eventTime >= 650L) {
+            visionFootballChannel?.invokeMethod("open", null)
+          } else {
+            super.dispatchKeyEvent(down)
+            super.dispatchKeyEvent(event)
+          }
+        }
+        return true
+      }
+    }
     if (isDpadKeyCode(event.keyCode)) {
       logTextInputDiag { "activity.dispatchKeyEvent before ${describeKeyEvent(event)} ${describeImeState()}" }
     }
@@ -632,6 +657,10 @@ class PlezyActivity : FlutterActivity() {
     }
     visionScreenChannel?.setMethodCallHandler(null)
     visionScreenChannel = null
+    visionFootballShortcut = false
+    visionMenuDown = null
+    visionFootballChannel?.setMethodCallHandler(null)
+    visionFootballChannel = null
     visionIptvPip?.close();visionIptvPip=null
     // Final safety net: a retained Media3 preview must never outlive the app.
     TrailerPreviewPlayerManager.stop()
@@ -926,6 +955,13 @@ class PlezyActivity : FlutterActivity() {
 
   override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
     super.configureFlutterEngine(flutterEngine)
+    visionFootballChannel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "com.plezy/vision_football_center")
+    visionFootballChannel?.setMethodCallHandler { call, result ->
+      if (call.method == "enable") {
+        visionFootballShortcut = call.arguments == true && TvDetection.isTv(this)
+        result.success(null)
+      } else result.notImplemented()
+    }
     visionScreenChannel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "com.plezy/vision_screen")
     visionScreenChannel?.setMethodCallHandler { call, result ->
       if (call.method == "state") result.success(visionScreenState()) else result.notImplemented()

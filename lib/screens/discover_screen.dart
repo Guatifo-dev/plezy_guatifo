@@ -53,6 +53,7 @@ import '../profiles/profile_activation.dart';
 import '../profiles/profile_avatar.dart';
 import '../services/settings_service.dart';
 import '../services/vision_football_api.dart';
+import '../widgets/vision_football_center.dart';
 import '../services/playback_track_preview.dart';
 import '../providers/account_preferences_controller.dart';
 import '../widgets/settings_builder.dart';
@@ -515,24 +516,47 @@ class _DiscoverScreenState extends State<DiscoverScreen>
   String? _footballEventId;
   VisionFootballFixture? _footballScore;
   bool _footballTest=false;
+  DateTime _footballActivity=DateTime(0);
+  bool _footballPolling=false;
+  int _footballAge=-1;
+  bool _footballRemoteKey(KeyEvent event){
+    if(event is! KeyDownEvent&&event is! KeyRepeatEvent)return false;
+    if(!_isTabVisible||!mounted||_liveDisposed)return false;
+    _footballActivity=DateTime.now();
+    final id=_footballEventId,generation=_footballGeneration;
+    if(id!=null&&_footballActive(id,generation)&&!_footballPolling&&_footballTimer==null){
+      _footballTimer=Timer(const Duration(seconds:1),()=>unawaited(_pollFootball(id,generation)));
+    }
+    return false;
+  }
+  void _updateFootballAge(){
+    final score=_footballScore;
+    if(!mounted||!_isTabVisible||score==null)return;
+    final age=DateTime.now().difference(score.updatedAt).inMinutes;
+    if(age!=_footballAge)setState(()=>_footballAge=age);
+  }
   bool _footballEligible(VisionDiscoverSport e)=>VisionFootballFixture.normalize(e.sport)=='futbol';
-  bool _footballActive(String id,int generation)=>mounted&&!_liveDisposed&&_isTabVisible&&!_openingLive&&
+  bool _footballActive(String id,int generation)=>mounted&&!_liveDisposed&&_isTabVisible&&!_openingLive&&!VisionFootballCenter.isOpen&&
       _footballGeneration==generation&&_sportsSelected?.id==id&&_footballEligible(_sportsSelected!)&&
       _tvBrowseRailKey.currentState?.hasRailFocus==true&&ModalRoute.of(context)?.isCurrent==true&&
       (WidgetsBinding.instance.lifecycleState==null||WidgetsBinding.instance.lifecycleState==AppLifecycleState.resumed);
   void _stopFootball(){
-    _footballTimer?.cancel();_footballTimer=null;_footballGeneration++;_footballEventId=null;_footballScore=null;_footballTest=false;
+    _footballTimer?.cancel();_footballTimer=null;_footballGeneration++;_footballEventId=null;_footballScore=null;_footballTest=false;_footballPolling=false;_footballAge=-1;
   }
   void _startFootball(VisionDiscoverSport event){
-    if(!mounted||!_isTabVisible||_openingLive||_tvBrowseRailKey.currentState?.hasRailFocus!=true||ModalRoute.of(context)?.isCurrent!=true||!_footballEligible(event)||_footballEventId==event.id)return;
+    if(!mounted||!_isTabVisible||_openingLive||VisionFootballCenter.isOpen||_tvBrowseRailKey.currentState?.hasRailFocus!=true||ModalRoute.of(context)?.isCurrent!=true||!_footballEligible(event)||_footballEventId==event.id)return;
     _stopFootball();
     _footballEventId=event.id;
+    _footballActivity=DateTime.now();
     final generation=_footballGeneration;
     _footballTimer=Timer(const Duration(seconds:1),()=>unawaited(_pollFootball(event.id,generation)));
   }
   Future<void> _pollFootball(String id,int generation)async{
     bool active()=>_footballActive(id,generation);
+    _footballTimer=null;
     if(!active()){if(generation==_footballGeneration&&mounted)setState(_stopFootball);return;}
+    if(_footballPolling||DateTime.now().difference(_footballActivity)>=VisionFootballApi.interval)return;
+    _footballPolling=true;
     try{
       final settings=await VisionFootballApi.settings();
       if(!active())return;
@@ -541,7 +565,7 @@ class _DiscoverScreenState extends State<DiscoverScreen>
         if(_footballScore!=null)setState(()=>_footballScore=null);
         return;
       }
-      bool queryActive()=>active()&&(settings.test||_sportsSelected!.live);
+      bool queryActive()=>active()&&DateTime.now().difference(_footballActivity)<VisionFootballApi.interval&&(settings.test||_sportsSelected!.live);
       final fixtures=await VisionFootballApi.liveFixtures(queryActive);
       if(!queryActive())return;
       VisionFootballFixture? score;
@@ -550,13 +574,18 @@ class _DiscoverScreenState extends State<DiscoverScreen>
         score=fixtures.isNotEmpty?(fixtures.where((f)=>f.id==prior?.id).firstOrNull??fixtures.first):await VisionFootballApi.recentExample(queryActive);
       }else{
         score=VisionFootballFixture.match(fixtures,epgPlainText(event.channel.programme),event.channel.start!,event.channel.stop!);
+        final prior=_footballScore;
+        if(score==null&&prior!=null&&!_footballTest){score=prior.finished?prior:await VisionFootballApi.completedFixture(prior.id,queryActive);}
       }
       if(!queryActive())return;
-      setState((){_footballScore=score;_footballTest=settings.test;});
-    }catch(_){if(active())setState(()=>_footballScore=null);}
+      setState((){if(score!=null||_footballScore==null||_footballTest!=settings.test)_footballScore=score;_footballTest=settings.test;_footballAge=_footballScore==null?-1:DateTime.now().difference(_footballScore!.updatedAt).inMinutes;});
+    }catch(_){}
     finally{
-      if(active())_footballTimer=Timer(VisionFootballApi.interval,()=>unawaited(_pollFootball(id,generation)));
-      else if(generation==_footballGeneration&&mounted)setState(_stopFootball);
+      if(generation==_footballGeneration){
+        _footballPolling=false;
+        if(active()&&DateTime.now().difference(_footballActivity)<VisionFootballApi.interval)_footballTimer=Timer(VisionFootballApi.interval,()=>unawaited(_pollFootball(id,generation)));
+        else if(!active()&&mounted)setState(_stopFootball);
+      }
     }
   }
 
@@ -582,7 +611,7 @@ class _DiscoverScreenState extends State<DiscoverScreen>
       if(bounds.maxHeight<24||bounds.maxWidth<80)return const SizedBox.shrink();
       final height=bounds.maxHeight;
       final width=bounds.maxWidth;
-      final footerHeight=(_footballTest||score.league.isNotEmpty)&&height>=54?math.min(19.0,height*.18):0.0;
+      final footerHeight=height>=64?math.min(33.0,height*.25):0.0;
       final mainHeight=math.max(1.0,height-footerHeight);
       final crestSize=math.min(80.0,math.min(width*.24,math.max(10.0,mainHeight-31)));
       Widget team(String url,String name,int? id)=>Expanded(child:Column(mainAxisAlignment:MainAxisAlignment.center,children:[
@@ -599,16 +628,17 @@ class _DiscoverScreenState extends State<DiscoverScreen>
         SizedBox(height:mainHeight,child:Row(children:[
           team(score.homeLogo,score.home,score.homeId),
           Expanded(child:FittedBox(fit:BoxFit.scaleDown,child:Column(mainAxisSize:MainAxisSize.min,children:[
-            Text(score.finished?'FINALIZADO':score.live?'● EN DIRECTO':matchState.toUpperCase(),style:TextStyle(color:score.finished?Colors.white70:const Color(0xFF81C784),fontSize:11,fontWeight:FontWeight.w600)),
-            Text('${score.homeGoals} – ${score.awayGoals}',style:const TextStyle(color:Colors.white,fontSize:42,fontWeight:FontWeight.bold,height:1.05)),
-            if(clock.toLowerCase()!=matchState.toLowerCase())Text(clock,style:const TextStyle(color:Color(0xFF90CAF9),fontSize:20,fontWeight:FontWeight.w600,height:1.1)),
-            if(!score.finished&&matchState.toLowerCase()!='en directo')Text(matchState,style:const TextStyle(color:Colors.white70,fontSize:12,height:1.2)),
+            Text(score.statusLabel,style:TextStyle(color:score.statusColor,fontSize:11,fontWeight:FontWeight.w600)),
+            Text(score.scoreText,style:const TextStyle(color:Colors.white,fontSize:42,fontWeight:FontWeight.bold,height:1.05)),
+            if(!score.finished&&!score.breakTime&&clock.toLowerCase()!=matchState.toLowerCase())Text(clock,style:const TextStyle(color:Color(0xFF90CAF9),fontSize:20,fontWeight:FontWeight.w600,height:1.1)),
+            if(!score.finished&&!score.breakTime&&matchState.toLowerCase()!='en directo')Text(matchState,style:const TextStyle(color:Colors.white70,fontSize:12,height:1.2)),
           ]))),
           team(duplicated?'':score.awayLogo,score.away,score.awayId),
         ])),
-        if(footerHeight>0)SizedBox(height:footerHeight,child:Center(child:Text(
-          [if(_footballTest)'PRUEBA',if(score.league.isNotEmpty)score.league].join(' · '),
-          maxLines:1,overflow:TextOverflow.ellipsis,style:TextStyle(color:_footballTest?Colors.amber:Colors.white70,fontSize:12)))),
+        if(footerHeight>0)SizedBox(height:footerHeight,child:FittedBox(fit:BoxFit.scaleDown,child:Column(mainAxisSize:MainAxisSize.min,children:[
+          Text([if(_footballTest)'PRUEBA',if(score.league.isNotEmpty)score.league].join(' · '),maxLines:1,style:TextStyle(color:_footballTest?Colors.amber:Colors.white70,fontSize:12)),
+          Text(score.ageLabel,style:const TextStyle(color:Colors.white54,fontSize:10)),
+        ]))),
       ]));
     });
   }
@@ -1525,7 +1555,7 @@ class _DiscoverScreenState extends State<DiscoverScreen>
       visionDiscoverRecordingsChanged.addListener(_recordingRowChanged);
       unawaited(_loadRecordingRow(network:true));
       unawaited(_loadLiveRow());
-      _sportsReminderTimer=Timer.periodic(const Duration(seconds:5),(_){_checkSportTitleTransitions();unawaited(_checkSportsReminders());});
+      _sportsReminderTimer=Timer.periodic(const Duration(seconds:5),(_){_checkSportTitleTransitions();_updateFootballAge();unawaited(_checkSportsReminders());});
       _liveRefreshTimer = Timer.periodic(const Duration(minutes: 1), (_) { if (_isTabVisible) {unawaited(_loadLiveRow());unawaited(_loadRecordingRow(network:true));} });
     }
     _heroFocusNode = FocusNode(debugLabel: 'hero_section');
@@ -1543,6 +1573,7 @@ class _DiscoverScreenState extends State<DiscoverScreen>
     unawaited(_discover.load());
     _startAutoScroll();
     HardwareKeyboard.instance.addHandler(_onContinueCycleRemoteKey);
+    HardwareKeyboard.instance.addHandler(_footballRemoteKey);
     WidgetsBinding.instance.addPostFrameCallback((_) => _maybeStartContinueCycle());
   }
 
@@ -1665,6 +1696,7 @@ class _DiscoverScreenState extends State<DiscoverScreen>
     _sportsReminderTimer?.cancel();
     _stopFootball();
     HardwareKeyboard.instance.removeHandler(_onContinueCycleRemoteKey);
+    HardwareKeyboard.instance.removeHandler(_footballRemoteKey);
     _continueCycleTimer?.cancel();
     _discover.removeListener(_onDiscoverChanged);
     _librariesProvider.removeListener(_onCatalogLibrariesChanged);

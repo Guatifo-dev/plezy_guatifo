@@ -17,6 +17,8 @@ import 'package:sentry_flutter/sentry_flutter.dart';
 import 'connection/connection.dart';
 import 'connection/connection_bootstrap.dart';
 import 'services/vision_backup_service.dart';
+import 'widgets/vision_football_center.dart';
+import 'screens/livetv/vision_iptv_screen.dart' show openVisionDiscoverChannel;
 import 'connection/connection_registry.dart';
 import 'navigation/profile_navigation_scope.dart';
 import 'navigation/profile_session_screen.dart';
@@ -1391,10 +1393,32 @@ class _MainAppState extends State<MainApp> with WidgetsBindingObserver {
   DateTime _lastRssEviction = DateTime(0);
   int _lastEvictionRss = 0;
 
+  static const _footballShortcut=MethodChannel('com.plezy/vision_football_center');
+  Future<void> _enableFootballShortcut(bool enabled)async{
+    if(!Platform.isAndroid)return;
+    try{await _footballShortcut.invokeMethod<void>('enable',enabled);}catch(_){}
+  }
+  Future<Object?> _handleFootballShortcut(MethodCall call)async{
+    if(call.method!='open'||!mounted||VisionFootballCenter.isOpen)return null;
+    final ctx=rootNavigatorKey.currentState?.overlay?.context;
+    final profile=profileNavigationRegistry.navigator;
+    if(ctx==null||profile==null||!ctx.mounted)return null;
+    final channel=await VisionFootballCenter.open(ctx,allowTune:!profile.canPop());
+    if(channel!=null&&mounted&&profile.mounted&&!profile.canPop()){
+      final target=profile.overlay?.context;
+      if(target!=null&&target.mounted)await openVisionDiscoverChannel(target,channel);
+    }
+    return null;
+  }
+
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    if(Platform.isAndroid&&PlatformDetector.isTV()){
+      _footballShortcut.setMethodCallHandler(_handleFootballShortcut);
+      unawaited(_enableFootballShortcut(true));
+    }
 
     // The watchdog's first useful sample is at least 15 seconds away; install
     // its timer only after the first app frame has completed.
@@ -1513,6 +1537,10 @@ class _MainAppState extends State<MainApp> with WidgetsBindingObserver {
 
   @override
   void dispose() {
+    if(Platform.isAndroid&&PlatformDetector.isTV()){
+      _footballShortcut.setMethodCallHandler(null);
+      unawaited(_enableFootballShortcut(false));
+    }
     _syncDebounce?.cancel();
     _watchStateSubscription?.cancel();
     _removeConnectivitySyncListener();
