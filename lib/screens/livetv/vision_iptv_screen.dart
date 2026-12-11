@@ -21,6 +21,7 @@ import '../../providers/multi_server_provider.dart';
 import '../../services/playback_coordinator.dart';
 import '../../services/vision_smb.dart';
 import '../../services/vision_epg_match.dart';
+import '../../services/vision_football_api.dart';
 import '../settings/vision_smb_settings_screen.dart';
 import '../settings/vision_backup_screen.dart';
 import 'package:crypto/crypto.dart';
@@ -5290,6 +5291,65 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
     if (mounted) { _playerFocus.requestFocus(); _scheduleResize(); }
   }
 
+
+  Future<void> _footballSettings() async {
+    final prefs=await SharedPreferences.getInstance();
+    if(!mounted)return;
+    var selected=0;
+    while(mounted){
+      String key='';
+      try{key=await VisionFootballApi.readKey();}catch(_){}
+      if(!mounted)return;
+      final enabled=prefs.getBool(VisionFootballApi.enabledPref)??false;
+      final choice=await _consultationDialog<int>(builder:(_)=>_VisionReminderMenu(
+        title:'Marcadores de fútbol',subtitle:'API-Football · Solo fútbol · Diagnóstico inicial',initialIndex:selected,
+        rows:[
+          (0,'Activar marcadores',enabled?'Sí':'No',Icons.sports_soccer),
+          (1,'Clave API-Football',key.isEmpty?'Sin configurar':'Guardada · ••••••••',Icons.key),
+          (2,'Comprobar conexión API',VisionFootballApi.quota,Icons.cloud_done),
+          (3,'Probar partidos en directo','Una consulta a la API',Icons.scoreboard),
+        ]));
+      if(choice==null||!mounted)return;
+      selected=choice;
+      if(choice==0){
+        if(!enabled&&key.isEmpty){
+          await _consultationDialog<int>(builder:(_)=>const _VisionReminderMenu(title:'Introduce la clave API primero',rows:[(0,'OK','',Icons.check)]));
+        }else{
+          await prefs.setBool(VisionFootballApi.enabledPref,!enabled);
+          visionDiscoverIptvChanged.value++;
+        }
+      }else if(choice==1){
+        final controller=TextEditingController();
+        String? value;
+        try{
+          value=await _consultationDialog<String>(builder:(ctx)=>AlertDialog(
+            backgroundColor:_iptvColors.panel,title:const Text('Clave API-Football'),
+            content:SizedBox(width:510,child:TextField(controller:controller,autofocus:true,obscureText:true,autocorrect:false,enableSuggestions:false,
+              decoration:InputDecoration(hintText:key.isEmpty?'Introduce tu clave':'Introduce una nueva clave'),
+              onSubmitted:(v)=>Navigator.pop(ctx,v.trim()))),
+            actions:[
+              if(key.isNotEmpty)TextButton(onPressed:()=>Navigator.pop(ctx,''),child:const Text('Eliminar clave')),
+              TextButton(onPressed:()=>Navigator.pop(ctx),child:const Text('Cancelar')),
+              FilledButton(onPressed:()=>Navigator.pop(ctx,controller.text.trim()),child:const Text('Guardar')),
+            ]));
+        }finally{controller.dispose();}
+        if(!mounted)return;
+        if(value!=null){
+          if(value.isEmpty&&key.isEmpty)continue;
+          if(value.isEmpty){
+            final confirm=await _consultationDialog<int>(builder:(_)=>const _VisionReminderMenu(title:'Eliminar la clave guardada',subtitle:'Se desactivarán los marcadores.',rows:[(1,'OK','',Icons.check)]));
+            if(confirm!=1)continue;
+          }
+          try{await VisionFootballApi.saveKey(value);visionDiscoverIptvChanged.value++;}
+          catch(_){if(mounted)await _consultationDialog<int>(builder:(_)=>const _VisionReminderMenu(title:'No se pudo guardar la clave',subtitle:'Comprueba el formato de la clave API.',rows:[(0,'OK','',Icons.check)]));}
+        }
+      }else if(choice==2||choice==3){
+        if(!mounted)return;
+        await _consultationDialog<void>(builder:(_)=>_VisionFootballDiagnostic(live:choice==3));
+      }
+    }
+  }
+
   bool _settingOpens(String key) => _settingsSections.contains(key) || const {'failover','remote_setup','theme','ts_storage','ts_size','seek_seconds','rec_storage','rec_files','rec_diagnostics','rec_total','rec_provider','rec_before','rec_after','rec_manage','reminder_minutes','reminders','lists','m3u','epg','smb_config'}.contains(key);
   Future<void> _activateSetting() async {
     final key = _settingKeys[_settingsIndex];
@@ -5309,6 +5369,7 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
           content:SizedBox(width:560,height:(MediaQuery.sizeOf(ctx).height*.60).clamp(180.0,450.0).toDouble(),child:Column(children:[
             CheckboxListTile(autofocus:true,value:enabled,title:const Text('Mostrar fila en Discover'),onChanged:(v)=>refresh(()=>enabled=v??false)),
             ListTile(title:const Text('Días de programación'),subtitle:Text(days==1?'Solo hoy':'$days días (incluido hoy)'),trailing:const Icon(Icons.chevron_right),onTap:()async{final choice=await showDialog<int>(context:ctx,builder:(_)=>_VisionReminderMenu(title:'Días de programación',rows:[for(final n in [1,3,5,7])(n,n==1?'Solo hoy':'$n días (incluido hoy)',n==days?'Actual':'',Icons.calendar_today)]));if(choice!=null&&ctx.mounted)refresh(()=>days=choice);}),
+            ListTile(title:const Text('Marcadores de fútbol'),subtitle:const Text('API-Football · Configuración y diagnóstico'),trailing:const Icon(Icons.chevron_right),onTap:()async{await _footballSettings();}),
             const Divider(),
             Expanded(child:ListView(children:[for(final s in options)CheckboxListTile(value:selected.contains(_sportKey(s)),title:Text(s),onChanged:(v)=>refresh((){if(v==true){selected.add(_sportKey(s));}else{selected.remove(_sportKey(s));}}))])),
           ])),
@@ -10845,6 +10906,24 @@ class _VisionRecordingListState extends State<_VisionRecordingList>{
       const SizedBox(height:10),Text(actionIndex>=0?'${actions[actionIndex].$2} · OK: confirmar · ← → Opciones · ↑ ↓ Grabaciones · Atrás: cerrar opciones':'↑↓ Grabaciones · → Opciones · Atrás: volver',maxLines:1,overflow:TextOverflow.ellipsis,style:TextStyle(color:_iptvColors.secondary,fontSize:12)),
     ])))));
   }
+}
+
+class _VisionFootballDiagnostic extends StatefulWidget {
+  const _VisionFootballDiagnostic({required this.live});
+  final bool live;
+  @override State<_VisionFootballDiagnostic> createState()=>_VisionFootballDiagnosticState();
+}
+class _VisionFootballDiagnosticState extends State<_VisionFootballDiagnostic>{
+  late final Future<String> _result=VisionFootballApi.diagnose(live:widget.live);
+  @override Widget build(BuildContext context)=>AlertDialog(
+    backgroundColor:_iptvColors.panel,
+    title:Text(widget.live?'Partidos de fútbol en directo':'Comprobar conexión API'),
+    content:SizedBox(width:560,child:FutureBuilder<String>(future:_result,builder:(_,snapshot){
+      if(snapshot.connectionState!=ConnectionState.done)return const Row(children:[SizedBox(width:24,height:24,child:CircularProgressIndicator()),SizedBox(width:16),Text('Consultando API-Football…')]);
+      return SingleChildScrollView(child:Text(snapshot.data??'No se pudo completar la consulta.'));
+    })),
+    actions:[TextButton(autofocus:true,style:_iptvDialogButtonStyle,onPressed:()=>Navigator.pop(context),child:const Text('Cerrar'))],
+  );
 }
 
 class _VisionReminderMenu extends StatefulWidget {
