@@ -20,6 +20,7 @@ import '../../mpv/player/platform/player_android.dart';
 import '../../providers/multi_server_provider.dart';
 import '../../services/playback_coordinator.dart';
 import '../../services/vision_smb.dart';
+import '../../services/vision_epg_match.dart';
 import '../settings/vision_smb_settings_screen.dart';
 import '../settings/vision_backup_screen.dart';
 import 'package:crypto/crypto.dart';
@@ -2772,8 +2773,33 @@ class _VisionIptvScreenState extends State<VisionIptvScreen> implements Focusabl
           onRefreshGuide: _refreshGuideNow, guideStatus: () => _epgStatus, onGuidePage: _requestGuidePage, onProgrammeSearch:_searchProgrammes,
           bannerSeconds: _bannerSeconds, epgNames: (c) => _epgCatalogues[_epgPrincipal(c).epgSource] ?? {}, rawEpgId: _rawEpgId, epgId: _resolvedEpgId,
           onAssociationsChanged: () async {_setAssociationPrincipals(custom);await _requestGuidePage(_requestedGuideChannels);},
+          epgPrincipal: _epgPrincipal,
+          onBulkAssignEpg: _bulkAssignEpg,
           onAssignEpg: (c, id) async { c=_epgPrincipal(c); if (id == null) { _epgOverrides.remove(c.favoriteId); } else { _epgOverrides[c.favoriteId] = id; } final prefs = await SharedPreferences.getInstance(); await prefs.setString('vision_iptv_epg_overrides', jsonEncode(_epgOverrides)); await _reloadIndexedGuide(); },
           useExoPlayer: _useExoPlayer, tunneling: _tunneling, buffer: _buffer, forceHls: _forceHls ));
+
+  Future<int> _bulkAssignEpg(Map<_Channel,String> assignments) async {
+    final updated=Map<String,String>.of(_epgOverrides);
+    var count=0;
+    for(final entry in assignments.entries){
+      final c=_epgPrincipal(entry.key);
+      final names=_epgCatalogues[c.epgSource];
+      if(names==null||!names.containsKey(entry.value))continue;
+      final current=updated[c.favoriteId]??c.tvgId;
+      if(names.containsKey(current))continue;
+      updated[c.favoriteId]=entry.value;
+      count++;
+    }
+    if(count==0)return 0;
+    final prefs=await SharedPreferences.getInstance();
+    if(!await prefs.setString('vision_iptv_epg_overrides',jsonEncode(updated))){
+      throw StateError('No se pudieron guardar las asignaciones EPG');
+    }
+    _epgOverrides=updated;
+    await _requestGuidePage(_requestedGuideChannels);
+    visionDiscoverIptvChanged.value++;
+    return count;
+  }
 
   List<_Channel> _orderedChannels(Map<String,dynamic> custom) {
       final ordered = List<_Channel>.of(_channels);
@@ -3322,7 +3348,7 @@ class _VisionIptvScreenState extends State<VisionIptvScreen> implements Focusabl
 }
 
 class _IptvPlayer extends StatefulWidget {
-  const _IptvPlayer({this.settingsOnly = false, this.fromDiscover=false, required this.startFullscreen, required this.quickStart, required this.showLoadingIndicator, required this.showGuidePreview, required this.bannerOpacity, required this.showBannerPoster, required this.showBannerTechnical, required this.showRecent, required this.recentLimit, required this.showAllGroups, required this.onAutomaticRefresh, required this.hasManualRefresh, required this.queueManualList, required this.queueManualGuide, required this.epgUpdatedLabel, this.prepareCatalog, required this.favoriteOrder, required this.onFavoriteOrder, required this.onBulkFavorites, required this.onReloadLists, required this.listStatuses, required this.listGroups, required this.isHidden, required this.isIndividuallyHidden, required this.listError, required this.onFullscreen, required this.bannerSeconds, required this.epgNames, required this.rawEpgId, required this.epgId, required this.onAssignEpg, required this.onAssociationsChanged, required this.recent, required this.onTuned, required this.onRefreshGuide, required this.onGuidePage, required this.onProgrammeSearch, required this.guideStatus, required this.channel, required this.channels, required this.guide, required this.guideSource, required this.allChannels, required this.onFavorite, required this.isFavorite, required this.useExoPlayer, required this.tunneling, required this.buffer, required this.forceHls, required this.custom, required this.customKey, required this.epgLogos, required this.logoSource, required this.useEpgNames, required this.passthrough, required this.afr});
+  const _IptvPlayer({this.settingsOnly = false, this.fromDiscover=false, required this.startFullscreen, required this.quickStart, required this.showLoadingIndicator, required this.showGuidePreview, required this.bannerOpacity, required this.showBannerPoster, required this.showBannerTechnical, required this.showRecent, required this.recentLimit, required this.showAllGroups, required this.onAutomaticRefresh, required this.hasManualRefresh, required this.queueManualList, required this.queueManualGuide, required this.epgUpdatedLabel, this.prepareCatalog, required this.favoriteOrder, required this.onFavoriteOrder, required this.onBulkFavorites, required this.onReloadLists, required this.listStatuses, required this.listGroups, required this.isHidden, required this.isIndividuallyHidden, required this.listError, required this.onFullscreen, required this.bannerSeconds, required this.epgNames, required this.rawEpgId, required this.epgId, required this.onAssignEpg, required this.epgPrincipal, required this.onBulkAssignEpg, required this.onAssociationsChanged, required this.recent, required this.onTuned, required this.onRefreshGuide, required this.onGuidePage, required this.onProgrammeSearch, required this.guideStatus, required this.channel, required this.channels, required this.guide, required this.guideSource, required this.allChannels, required this.onFavorite, required this.isFavorite, required this.useExoPlayer, required this.tunneling, required this.buffer, required this.forceHls, required this.custom, required this.customKey, required this.epgLogos, required this.logoSource, required this.useEpgNames, required this.passthrough, required this.afr});
   final Map<String, dynamic> custom;
   final String customKey, logoSource;
   final bool useEpgNames;
@@ -3351,6 +3377,8 @@ class _IptvPlayer extends StatefulWidget {
   final String Function(_Channel) rawEpgId;
   final String Function(_Channel) epgId;
   final Future<void> Function(_Channel, String?) onAssignEpg;
+  final _Channel Function(_Channel) epgPrincipal;
+  final Future<int> Function(Map<_Channel,String>) onBulkAssignEpg;
   final Future<void> Function() onAssociationsChanged;
   final List<String> Function() recent;
   final Future<void> Function(_Channel) onTuned;
@@ -6357,6 +6385,7 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
       backgroundColor:_iptvColors.panel,title:Text(_groupLabel(key)),
       content:Column(mainAxisSize:MainAxisSize.min,crossAxisAlignment:CrossAxisAlignment.stretch,children:[
         TextButton.icon(autofocus:true,style:_iptvDialogButtonStyle,onPressed:()=>Navigator.pop(ctx,'favorites'),icon:Icon(Icons.star_border),label:Text('Gestionar favoritos')),
+        TextButton.icon(style:_iptvDialogButtonStyle,onPressed:()=>Navigator.pop(ctx,'bulkEpg'),icon:Icon(Icons.calendar_today),label:Text('Asignar EPG automáticamente')),
         if(parts!=null)TextButton.icon(style:_iptvDialogButtonStyle,onPressed:()=>Navigator.pop(ctx,'names'),icon:Icon(Icons.edit),label:Text('Editar nombres de canales')),
         if(parts!=null)TextButton.icon(style:_iptvDialogButtonStyle,onPressed:()=>Navigator.pop(ctx,'manageGroups'),icon:Icon(Icons.folder_open),label:Text('Gestionar grupos')),
         if(actual)TextButton.icon(style:_iptvDialogButtonStyle,onPressed:()=>Navigator.pop(ctx,'hide'),icon:Icon(Icons.visibility_off),label:Text('Ocultar grupo')),
@@ -6365,6 +6394,7 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
     ));
     if(!mounted)return;
     if(action=='favorites')await _batchFavorites(key);
+    if(action=='bulkEpg')await _batchAssignEpg(key);
     if(action=='names'&&parts!=null)await _editNames(parts[0] as String,parts[1]==''?null:parts[1] as String?);
     if(action=='manageGroups'&&parts!=null)await _manageGroupsFromGuide(parts[0] as String,parts[1] as String?);
     if(action=='hide'&&parts!=null){
@@ -6408,6 +6438,45 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
     }
     if (action == 'epg') { await Future<void>.delayed(const Duration(milliseconds: 200)); if (mounted) await _assignEpg(c); }
     if (mounted) { _playerFocus.requestFocus(); _scheduleResize(); }
+  }
+
+  Future<void> _batchAssignEpg(String key) async {
+    final rows=key=='Favoritos'?[for(final id in widget.favoriteOrder())if(_channelIndices.containsKey(id))_channelIndices[id]!]:(_groupRows[key]??const <int>[]);
+    final seen=<String>{};
+    final catalogues=<Map<String,String>,VisionEpgMatchIndex>{};
+    final proposals=<_EpgProposal>[];
+    for(final i in rows){
+      final c=widget.epgPrincipal(widget.channels[i]);
+      if(!seen.add(c.favoriteId))continue;
+      final names=widget.epgNames(c);
+      if(names.containsKey(widget.rawEpgId(c)))continue;
+      final index=catalogues.putIfAbsent(names,()=>VisionEpgMatchIndex(names,_normalizeIptvSearch));
+      final match=index.match([_name(c),c.name,c.tvgId]);
+      proposals.add(_EpgProposal(c,_name(c),_logo(c),names,match.$1,match.$2));
+      if(proposals.length%100==0){await Future<void>.delayed(Duration.zero);if(!mounted)return;}
+    }
+    if(!mounted)return;
+    if(proposals.isEmpty){
+      await _consultationDialog<void>(builder:(ctx)=>AlertDialog(title:Text('Asignar EPG automáticamente'),content:Text('Todos los canales de este grupo tienen EPG asignada.'),actions:[TextButton(autofocus:true,style:_iptvDialogButtonStyle,onPressed:()=>Navigator.pop(ctx),child:Text('OK'))]));
+      return;
+    }
+    final selected=await _consultationDialog<Map<_Channel,String>>(builder:(_)=>_EpgBatchDialog(title:_groupLabel(key),proposals:proposals,
+      onChoose:(p)=>_consultationDialog<String>(builder:(_)=>_EpgChannelPicker(title:p.name,ids:p.names.keys.toList(),names:p.names,selectedId:p.id??'',allowReset:false))));
+    if(!mounted||selected==null||selected.isEmpty)return;
+    try{
+      final count=await widget.onBulkAssignEpg(selected);
+      if(!mounted)return;
+      _remoteCatalogSignature=null;_queueRemoteCatalog();
+      setState((){
+        final at=_guideAnchor??DateTime.now();
+        _programmeIndex=_programmes(_highlightIndex).indexWhere((p)=>!at.isBefore(p.start)&&at.isBefore(p.stop));
+        if(_verticalGuide)_syncVerticalProgramme(reset:true);
+      });
+      _scheduleGuidePage();
+      await _consultationDialog<void>(builder:(ctx)=>AlertDialog(title:Text('Asignación EPG'),content:Text('$count asignaciones guardadas.'),actions:[TextButton(autofocus:true,style:_iptvDialogButtonStyle,onPressed:()=>Navigator.pop(ctx),child:Text('OK'))]));
+    }catch(_){
+      if(mounted)await _consultationDialog<void>(builder:(ctx)=>AlertDialog(title:Text('Asignación EPG'),content:Text('No se pudieron guardar las asignaciones. Inténtalo de nuevo.'),actions:[TextButton(autofocus:true,style:_iptvDialogButtonStyle,onPressed:()=>Navigator.pop(ctx),child:Text('OK'))]));
+    }
   }
 
   Future<void> _assignEpg(_Channel c) async {
@@ -8843,8 +8912,149 @@ class _ZoomAperture extends CustomPainter {
   bool shouldRepaint(covariant _ZoomAperture oldDelegate) => true;
 }
 
+class _EpgProposal {
+  _EpgProposal(this.channel,this.name,this.logo,this.names,this.id,this.confident);
+  final _Channel channel;
+  final String name,logo;
+  final Map<String,String> names;
+  String? id;
+  bool confident,manual=false;
+}
+
+class _EpgBatchDialog extends StatefulWidget {
+  const _EpgBatchDialog({required this.title,required this.proposals,required this.onChoose});
+  final String title;
+  final List<_EpgProposal> proposals;
+  final Future<String?> Function(_EpgProposal) onChoose;
+  @override State<_EpgBatchDialog> createState()=>_EpgBatchDialogState();
+}
+class _EpgBatchDialogState extends State<_EpgBatchDialog>{
+  final _focus=FocusNode();
+  final _scroll=ScrollController();
+  late final _selected=<int>{for(var i=0;i<widget.proposals.length;i++)if(widget.proposals[i].confident&&widget.proposals[i].id!=null)i};
+  int _index=0,_action=2;
+  bool _footer=false,_okDown=false,_long=false,_choosing=false;
+  Timer? _hold;
+  @override void dispose(){_hold?.cancel();_focus.dispose();_scroll.dispose();super.dispose();}
+  void _center(){
+    WidgetsBinding.instance.addPostFrameCallback((_){
+      if(!mounted||!_scroll.hasClients)return;
+      final p=_scroll.position;
+      _scroll.jumpTo((_index*56.0-p.viewportDimension/2+28).clamp(0.0,p.maxScrollExtent).toDouble());
+    });
+  }
+  Future<void> _choose()async{
+    if(_footer||_choosing)return;
+    final p=widget.proposals[_index];
+    if(p.names.isEmpty)return;
+    _choosing=true;
+    try{
+      final id=await widget.onChoose(p);
+      if(!mounted||id==null||id.isEmpty||!p.names.containsKey(id))return;
+      setState((){p.id=id;p.manual=true;p.confident=true;_selected.add(_index);});
+    }finally{
+      _choosing=false;
+      if(mounted){_okDown=false;_focus.requestFocus();}
+    }
+  }
+  void _activate(){
+    if(_footer){
+      if(_action==3){Navigator.pop(context);return;}
+      if(_action==2){
+        if(_selected.isEmpty)return;
+        Navigator.pop(context,{for(final i in _selected)if(widget.proposals[i].id!=null)widget.proposals[i].channel:widget.proposals[i].id!});
+        return;
+      }
+      setState((){
+        if(_action==0){_selected.addAll([for(var i=0;i<widget.proposals.length;i++)if(widget.proposals[i].id!=null)i]);}
+        else{_selected.clear();}
+      });
+      return;
+    }
+    final p=widget.proposals[_index];
+    if(p.id==null){unawaited(_choose());return;}
+    setState((){if(!_selected.remove(_index))_selected.add(_index);});
+  }
+  KeyEventResult _key(FocusNode _,KeyEvent e){
+    if(ModalRoute.of(context)?.isCurrent!=true||_choosing)return KeyEventResult.ignored;
+    final k=e.logicalKey;
+    final ok=k==LogicalKeyboardKey.select||k==LogicalKeyboardKey.enter||k==LogicalKeyboardKey.numpadEnter||k==LogicalKeyboardKey.space;
+    if(ok){
+      if(e is KeyDownEvent){
+        _okDown=true;_long=false;_hold?.cancel();
+        if(!_footer)_hold=Timer(const Duration(milliseconds:500),(){
+          if(mounted&&_okDown){_long=true;unawaited(_choose());}
+        });
+      }
+      if(e is KeyUpEvent){_hold?.cancel();if(_okDown&&!_long)_activate();_okDown=false;}
+      return KeyEventResult.handled;
+    }
+    if(k==LogicalKeyboardKey.arrowUp||k==LogicalKeyboardKey.arrowDown||
+       k==LogicalKeyboardKey.arrowLeft||k==LogicalKeyboardKey.arrowRight){
+      if(e is! KeyUpEvent){
+        _hold?.cancel();_okDown=false;
+        setState((){
+          if(_footer){
+            if(k==LogicalKeyboardKey.arrowUp)_footer=false;
+            else if(k==LogicalKeyboardKey.arrowLeft||k==LogicalKeyboardKey.arrowRight)_action=(_action+(k==LogicalKeyboardKey.arrowRight?1:-1)).clamp(0,3).toInt();
+          }else if(k==LogicalKeyboardKey.arrowRight||k==LogicalKeyboardKey.arrowDown&&_index==widget.proposals.length-1){
+            _footer=true;_action=2;
+          }else if(k==LogicalKeyboardKey.arrowDown||k==LogicalKeyboardKey.arrowUp){
+            _index=(_index+(k==LogicalKeyboardKey.arrowDown?1:-1)).clamp(0,widget.proposals.length-1).toInt();
+          }
+        });_center();
+      }
+      return KeyEventResult.handled;
+    }
+    return KeyEventResult.ignored;
+  }
+  Widget _row(int i){
+    final p=widget.proposals[i],focused=!_footer&&i==_index;
+    final color=focused?_iptvColors.focusedText:_iptvColors.text;
+    final secondary=focused?_iptvColors.focusedText:_iptvColors.secondary;
+    final detail=p.id==null?(p.names.isEmpty?'Sin fuente EPG disponible':'Sin coincidencia'):p.manual?'Manual':p.confident?'Alta confianza':'Revisar coincidencia';
+    return GestureDetector(onTap:(){setState((){_footer=false;_index=i;});_activate();},onLongPress:(){setState((){_footer=false;_index=i;});unawaited(_choose());},
+      child:Container(margin:const EdgeInsets.only(bottom:4),padding:const EdgeInsets.symmetric(horizontal:10),
+        decoration:BoxDecoration(color:focused?_iptvColors.focus:_iptvColors.button,borderRadius:BorderRadius.circular(8)),
+        child:Row(children:[
+          Icon(p.id==null?Icons.remove:_selected.contains(i)?Icons.check_box:Icons.check_box_outline_blank,color:color),
+          const SizedBox(width:8),
+          SizedBox(width:44,height:30,child:p.logo.startsWith('http')?Image.network(p.logo,fit:BoxFit.contain,cacheWidth:128,errorBuilder:(_,__,___)=>SizedBox.shrink()):Icon(Icons.tv,color:secondary,size:20)),
+          const SizedBox(width:8),
+          Expanded(child:Text(p.name,maxLines:1,overflow:TextOverflow.ellipsis,style:TextStyle(color:color,fontSize:14))),
+          Icon(Icons.arrow_forward,color:secondary,size:18),const SizedBox(width:10),
+          Expanded(child:Column(mainAxisAlignment:MainAxisAlignment.center,crossAxisAlignment:CrossAxisAlignment.start,children:[
+            Text(p.id==null?'Sin asignar':p.names[p.id]??p.id!,maxLines:1,overflow:TextOverflow.ellipsis,style:TextStyle(color:color,fontSize:14)),
+            Text(detail,maxLines:1,overflow:TextOverflow.ellipsis,style:TextStyle(color:secondary,fontSize:11)),
+          ])),
+        ])));
+  }
+  @override Widget build(BuildContext context){
+    final matches=widget.proposals.where((p)=>p.id!=null).length;
+    final buttons=['Seleccionar todas','Desmarcar todas','Validar ${_selected.length}','Cancelar'];
+    return Dialog(backgroundColor:_iptvColors.panel,insetPadding:const EdgeInsets.all(16),shape:RoundedRectangleBorder(borderRadius:BorderRadius.circular(14)),
+      child:SizedBox(width:760,height:(MediaQuery.sizeOf(context).height-40).clamp(240.0,500.0).toDouble(),
+        child:Padding(padding:const EdgeInsets.all(16),child:Focus(focusNode:_focus,autofocus:true,onKeyEvent:_key,
+          child:Column(crossAxisAlignment:CrossAxisAlignment.stretch,children:[
+            Text('Asignar EPG · ${widget.title}',maxLines:1,overflow:TextOverflow.ellipsis,style:TextStyle(fontSize:20,fontWeight:FontWeight.bold)),
+            Text('${widget.proposals.length} sin EPG · $matches coincidencias · ${_selected.length} seleccionadas',style:TextStyle(color:_iptvColors.secondary,fontSize:13)),
+            const SizedBox(height:8),
+            Expanded(child:ListView.builder(controller:_scroll,itemExtent:56,itemCount:widget.proposals.length,itemBuilder:(_,i)=>_row(i))),
+            const SizedBox(height:8),
+            Row(children:[for(var i=0;i<buttons.length;i++)Expanded(child:GestureDetector(onTap:(){setState((){_footer=true;_action=i;});_activate();},child:Container(
+              margin:const EdgeInsets.symmetric(horizontal:3),padding:const EdgeInsets.all(10),
+              decoration:BoxDecoration(color:_footer&&_action==i?_iptvColors.focus:_iptvColors.button,borderRadius:BorderRadius.circular(8)),
+              child:Text(buttons[i],textAlign:TextAlign.center,maxLines:1,overflow:TextOverflow.ellipsis,
+                style:TextStyle(fontSize:12,color:_footer&&_action==i?_iptvColors.focusedText:_iptvColors.text)))))]),
+            const SizedBox(height:6),
+            Text('↑ ↓ Navegar · OK Marcar/desmarcar · OK prolongado Cambiar EPG · → Acciones · ATRÁS Cancelar',textAlign:TextAlign.center,style:TextStyle(color:_iptvColors.secondary,fontSize:11)),
+          ])))));
+  }
+}
+
 class _EpgChannelPicker extends StatefulWidget {
-  const _EpgChannelPicker({required this.title, required this.ids, required this.names, required this.selectedId});
+  const _EpgChannelPicker({required this.title, required this.ids, required this.names, required this.selectedId,this.allowReset=true});
+  final bool allowReset;
   final String title, selectedId;
   final List<String> ids;
   final Map<String, String> names;
@@ -8856,6 +9066,7 @@ class _EpgChannelPickerState extends State<_EpgChannelPicker> {
   final _results = FocusNode();
   final _scroll = ScrollController();
   int _index = 0;
+  bool _okPressed=false;
   late final Map<String, String> _searchKeys = {for (final id in widget.ids) id: _normalizeIptvSearch('${widget.names[id] ?? id} $id')};
   late List<String> _filtered = widget.ids;
   late final TextEditingController _queryController;
@@ -8920,8 +9131,9 @@ class _EpgChannelPickerState extends State<_EpgChannelPicker> {
             if (k == LogicalKeyboardKey.arrowUp) { if (_index == 0) { _search.requestFocus(); } else { _move(-1); } return KeyEventResult.handled; }
             if (k == LogicalKeyboardKey.arrowDown) { _move(1); return KeyEventResult.handled; }
           }
-          if (k == LogicalKeyboardKey.select || k == LogicalKeyboardKey.enter) {
-            if (e is KeyUpEvent && rows.isNotEmpty) Navigator.pop(context, rows[_index]);
+          if (k == LogicalKeyboardKey.select || k == LogicalKeyboardKey.enter || k == LogicalKeyboardKey.numpadEnter) {
+            if (e is KeyDownEvent) _okPressed=true;
+            if (e is KeyUpEvent) { final pressed=_okPressed; _okPressed=false; if(pressed&&rows.isNotEmpty) Navigator.pop(context, rows[_index]); }
             return KeyEventResult.handled;
           }
           return KeyEventResult.ignored;
@@ -8943,7 +9155,7 @@ class _EpgChannelPickerState extends State<_EpgChannelPicker> {
           })))),
       ])),
       actions: [TextButton(style: _iptvDialogButtonStyle, onPressed: () => Navigator.pop(context), child: Text('Cancelar')),
-        TextButton(style: _iptvDialogButtonStyle, onPressed: () => Navigator.pop(context, ''), child: Text('Restablecer automática'))],
+        if(widget.allowReset)TextButton(style: _iptvDialogButtonStyle, onPressed: () => Navigator.pop(context, ''), child: Text('Restablecer automática'))],
     );
   }
 }
