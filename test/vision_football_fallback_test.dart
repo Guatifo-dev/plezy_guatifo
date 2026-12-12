@@ -53,6 +53,41 @@ void main() {
     expect(VisionFootballSpanish.description(original),'Gol de penalti en el minuto 38');
   });
 
+  test('ESPN narration with no structured player is never discarded', (){
+    const narration='Goal! Cadiz 2, Granada 0. Juan Perez scores.';
+    final f=fixture(provider:'ESPN');
+    final d=VisionFootballApi.normalizeEspnDetail({'keyEvents':[{'type':{'text':'Goal'},'text':narration,'team':{'id':'1'},'clock':{'displayValue':"38'"}}]},f,time);
+    final event=d.events.single;
+    expect(event['sourceText'],narration);
+    for(final translate in [true,false]){
+      final display=VisionFootballSpanish.eventPresentation(type:'Goal',detail:'Normal Goal',player:'',assist:'',sourceType:'Goal',sourceText:event['sourceText'] as String,translate:translate);
+      expect(display.title,narration);
+      expect(display.secondary,translate?'Gol':'Goal');
+    }
+  });
+  test('substitution retains both players with translation on and off', (){
+    const narration='Substitution, Cadiz. Juan Perez replaces Luis Garcia.';
+    final spanish=VisionFootballSpanish.eventPresentation(type:'subst',detail:'Substitution',player:'',assist:'',sourceType:'Substitution',sourceText:narration,translate:true);
+    expect(spanish.title,'Sustitución en Cadiz. Entra Juan Perez por Luis Garcia.');
+    final english=VisionFootballSpanish.eventPresentation(type:'subst',detail:'Substitution',player:'',assist:'',sourceType:'Substitution',sourceText:narration,translate:false);
+    expect(english.title,narration);
+    final partial=VisionFootballSpanish.eventPresentation(type:'subst',detail:'Substitution',player:'Juan Perez',assist:'',sourceType:'Substitution',sourceText:narration,translate:true);
+    expect(partial.title,'Juan Perez');
+    expect(partial.secondary,contains('Luis Garcia'));
+  });
+  test('structured players and raw penalty narration remain visible', (){
+    const original="Penalty - Scored at 38'";
+    for(final translate in [true,false]){
+      final display=VisionFootballSpanish.eventPresentation(type:'Goal',detail:'Penalty',player:'Juan Perez',assist:'',sourceType:'Penalty - Scored',sourceText:original,translate:translate);
+      expect(display.title,'Juan Perez');
+      expect(display.secondary,contains(translate?'Gol de penalti':original));
+    }
+    final f=fixture(provider:'ESPN');
+    final d=VisionFootballApi.normalizeEspnDetail({'keyEvents':[{'type':{'text':'Goal'},'shortText':'Juan Perez scores.','team':{'id':'1'},'athletesInvolved':[{'athlete':{'fullName':'Juan Perez'}}]}]},f,time);
+    expect(d.events.single['sourceText'],'Juan Perez scores.');
+    expect(d.events.single['player']['name'],'Juan Perez');
+  });
+
   test('Discover cache matches the focused game without mixing provider IDs', (){
     final primary=fixture();
     final newer=fixture(provider:'ESPN',home:2,observed:time.add(const Duration(seconds:20)));

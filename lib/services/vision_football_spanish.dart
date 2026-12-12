@@ -43,5 +43,29 @@ class VisionFootballSpanish {
     }
     return source;
   }
+  /// Never discard source narration merely because it has no known translation.
+  /// Structured names and original descriptions complement each other.
+  static ({String title,String secondary}) eventPresentation({required String type,required String detail,required String player,required String assist,required String sourceType,required String sourceText,required bool translate}){
+    final substitution=type.toLowerCase()=='subst';
+    final rawLabel=detail.trim().isNotEmpty?detail:type;
+    final label=translate?(substitution?'Sustitución':description(rawLabel)):(sourceType.trim().isNotEmpty?sourceType:rawLabel);
+    final narration=sourceText.trim().isEmpty?'':translate?description(sourceText):sourceText;
+    final primary=player.trim().isNotEmpty?player:narration.isNotEmpty?narration:label;
+    final extra=<String>[];
+    void add(String value){
+      if(value.trim().isEmpty||value.trim().toLowerCase()==primary.trim().toLowerCase()||extra.any((v)=>v.trim().toLowerCase()==value.trim().toLowerCase()))return;
+      extra.add(value);
+    }
+    if(player.trim().isNotEmpty){
+      add(label);
+      // The unstructured description may contain the other player in a
+      // substitution, the scorer, or other information absent from athletes.
+      add(narration);
+    }else if(narration.isNotEmpty){
+      add(label);
+    }
+    if(assist.trim().isNotEmpty)add(substitution?(translate?'Cambio: ':'Substitution: ')+assist:(translate?'Asistencia: ':'Assist: ')+assist);
+    return (title:primary,secondary:extra.join(' · '));
+  }
   static String position(String source)=>const {'G':'POR','GK':'POR','D':'DEF','DF':'DEF','CB':'DFC','LB':'LI','RB':'LD','M':'MED','MF':'MED','CM':'MC','DM':'MCD','AM':'MCO','F':'DEL','FW':'DEL','ST':'DC','CF':'DC','LW':'EI','RW':'ED'}[source.toUpperCase()]??source;
 }

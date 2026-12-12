@@ -138,12 +138,6 @@ class _VisionFootballMatchDetailDialogState extends State<VisionFootballMatchDet
     child:Text(label,maxLines:1,overflow:TextOverflow.ellipsis,style:TextStyle(color:selected&&!focused?Colors.black:Colors.white,fontWeight:FontWeight.w600,fontSize:13)),
   ));
   Widget _empty(String label)=>Padding(padding:const EdgeInsets.all(24),child:Center(child:Text(label,textAlign:TextAlign.center,style:const TextStyle(color:Colors.white60,fontSize:15))));
-  String _eventDetail(Map e){
-    final type=_str(e['type']),detail=_str(e['detail']),sourceType=_str(e['sourceType']),sourceText=_str(e['sourceText']);
-    if(!_translate)return sourceText.isNotEmpty?sourceText:sourceType.isNotEmpty?sourceType:detail.isNotEmpty?detail:type;
-    if(type.toLowerCase()=='subst')return 'Sustitución';
-    return VisionFootballSpanish.description(detail.isEmpty?type:detail);
-  }
   Widget _eventContent(Map e){
     final type=_str(e['type']),detail=_str(e['detail']),player=_str(_map(e['player'])['name']),assist=_str(_map(e['assist'])['name']);
     final lower=type.toLowerCase(),kind=detail.toLowerCase();
@@ -152,11 +146,8 @@ class _VisionFootballMatchDetailDialogState extends State<VisionFootballMatchDet
     final missed=lower=='goal'&&kind=='missed penalty';
     final icon=missed?Icons.cancel_outlined:lower=='goal'?Icons.sports_soccer:lower=='card'?Icons.square:lower=='subst'?Icons.swap_vert:lower=='var'?Icons.videocam_outlined:Icons.info_outline;
     final color=red?Colors.redAccent:yellow?Colors.amber:lower=='subst'?Colors.greenAccent:_accent;
-    final label=_eventDetail(e);
-    final originalText=_str(e['sourceText']);
-    final narration=_translate&&originalText.isNotEmpty?VisionFootballSpanish.description(originalText):'';
-    final title=player.isEmpty?(narration.isNotEmpty&&narration!=originalText?narration:label):(_translate?VisionFootballSpanish.description(player):player);
-    final secondary=[if(player.isNotEmpty&&label!=title)label,if(assist.isNotEmpty)lower=='subst'?(_translate?'Cambio: $assist':'Substitution: $assist'):(_translate?'Asistencia: $assist':'Assist: $assist')].join(' · ');
+    final presentation=VisionFootballSpanish.eventPresentation(type:type,detail:detail,player:player,assist:assist,sourceType:_str(e['sourceType']),sourceText:_str(e['sourceText']),translate:_translate);
+    final title=presentation.title,secondary=presentation.secondary;
     return Row(children:[
       Icon(icon,color:color,size:18),const SizedBox(width:6),
       Expanded(child:Column(crossAxisAlignment:CrossAxisAlignment.start,mainAxisSize:MainAxisSize.min,children:[

@@ -1026,14 +1026,21 @@ class VisionFootballApi {
   static VisionFootballMatchDetail normalizeEspnDetail(Map data,VisionFootballFixture f,DateTime at){
     final events=<Map<String,dynamic>>[],stats=<Map<String,dynamic>>[],lineups=<Map<String,dynamic>>[];
     for(final e in _espnList(data['keyEvents'])){
-      final kind=_espnText(_espnMap(e['type'])['text']),sourceText=_espnText(e['text']),team=_number(_espnMap(e['team'])['id']);
+      final kind=_espnText(_espnMap(e['type'])['text']),text=_espnText(e['text']),team=_number(_espnMap(e['team'])['id']);
+      final sourceText=text.trim().isNotEmpty?text:_espnText(e['shortText']);
       if(team==null||(team!=f.homeId&&team!=f.awayId))continue;
       final classification=classifyEspnEvent(kind.isEmpty?sourceText:kind,scoring:e['scoringPlay']==true,redCard:e['redCard']==true,yellowCard:e['yellowCard']==true);
       final type=classification.type;
       if(type.isEmpty)continue;
       final clock=_espnText(_espnMap(e['clock'])['displayValue']),m=RegExp(r'^(\d+)(?:\+(\d+))?').firstMatch(clock);
       final athletes=_espnList(e['athletesInvolved']);
-      String athlete(Map? v)=>_espnText(v?['displayName']??_espnMap(v?['athlete'])['displayName']);
+      String athlete(Map? v){
+        final nested=_espnMap(v?['athlete']);
+        for(final name in [v?['displayName'],nested['displayName'],v?['fullName'],nested['fullName'],v?['name'],nested['name']]){
+          final value=_espnText(name);if(value.trim().isNotEmpty)return value;
+        }
+        return '';
+      }
       final player=athlete(athletes.firstOrNull),other=athletes.length>1&&type=='subst'?athlete(athletes[1]):'';
       final detail=classification.detail;
       events.add({'_espnEventVersion':2,'sourceType':kind,'sourceText':sourceText,'time':{'elapsed':_number(m?.group(1)),'extra':_number(m?.group(2))},'team':{'id':team},'type':type,'detail':detail,'player':{'name':player},'assist':{'name':other}});
