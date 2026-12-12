@@ -833,7 +833,12 @@ class VisionFootballApi {
         final row=entry['row'],at=DateTime.tryParse(entry['at']?.toString()??'');
         if(row is! Map||at==null)continue;
         final detail=VisionFootballMatchDetail.parse(row,at);
-        if(detail!=null&&detail.fixture.finished&&detail.hasData)_detailCache[_finalKey(detail.fixture)]=detail;
+        if(detail!=null&&detail.fixture.finished&&detail.hasData){
+          // Older ESPN event labels may contain false red cards.
+          // Refresh these sheets on demand, without fetching at startup.
+          if(detail.fixture.provider=='ESPN'&&detail.events.any((e)=>e['_espnEventVersion']!=2))continue;
+          _detailCache[_finalKey(detail.fixture)]=detail;
+        }
       }
     }catch(_){}
   }
@@ -992,21 +997,46 @@ class VisionFootballApi {
     return detail;
   }
 
+  /// Match whole event words, never "red" inside "scored".
+  static ({String type,String detail}) classifyEspnEvent(String kind,{bool scoring=false,bool redCard=false,bool yellowCard=false}){
+    final n=kind.toLowerCase().trim();
+    bool has(String pattern)=>RegExp(pattern).hasMatch(n);
+    final penalty=has(r'\bpenalt(?:y|ies)\b'),goal=has(r'\bgoal\b');
+    final missed=has(r'\b(?:missed|miss|saved|failed|not scored)\b');
+    final cancelled=has(r'\b(?:cancelled|canceled|disallowed|overturned)\b');
+    final confirmed=has(r'\bconfirmed\b');
+    if(has(r'\bvar\b')||((goal||penalty)&&(cancelled||confirmed))){
+      return (type:'Var',detail:penalty&&cancelled?'Penalty Cancelled':goal&&cancelled?'Goal Cancelled':penalty&&confirmed?'Penalty Confirmed':goal&&confirmed?'Goal Confirmed':kind);
+    }
+    if(has(r'\bsubstitution\b'))return (type:'subst',detail:'Substitution');
+    if(has(r'\b(?:second yellow|yellow[ -]red)(?: card)?\b'))return (type:'Card',detail:'Second Yellow Card');
+    if(redCard||has(r'\bred card\b'))return (type:'Card',detail:'Red Card');
+    if(yellowCard||has(r'\byellow card\b'))return (type:'Card',detail:'Yellow Card');
+    if(has(r'\bcard\b'))return (type:'Card',detail:kind);
+    if(penalty&&missed)return (type:'Goal',detail:'Missed Penalty');
+    if(penalty&&(scoring||has(r'\b(?:scored|converted|goal)\b')||n=='penalty'))return (type:'Goal',detail:'Penalty');
+    if(has(r'\bown goal\b'))return (type:'Goal',detail:'Own Goal');
+    if(scoring||goal)return (type:'Goal',detail:'Normal Goal');
+    if(penalty)return (type:'Other',detail:kind);
+    return (type:'',detail:kind);
+  }
+
   /// Adapt ESPN's documented summary fields to the existing detail model.
   /// Only explicitly reported events/players/stats are included.
   static VisionFootballMatchDetail normalizeEspnDetail(Map data,VisionFootballFixture f,DateTime at){
     final events=<Map<String,dynamic>>[],stats=<Map<String,dynamic>>[],lineups=<Map<String,dynamic>>[];
     for(final e in _espnList(data['keyEvents'])){
-      final kind=_espnText(_espnMap(e['type'])['text']),n=kind.toLowerCase(),team=_number(_espnMap(e['team'])['id']);
+      final kind=_espnText(_espnMap(e['type'])['text']),sourceText=_espnText(e['text']),team=_number(_espnMap(e['team'])['id']);
       if(team==null||(team!=f.homeId&&team!=f.awayId))continue;
-      final type=n.contains('card')?'Card':n.contains('substitution')?'subst':n.contains('var')?'Var':n.contains('goal')||n.contains('penalty')||e['scoringPlay']==true?'Goal':'';
+      final classification=classifyEspnEvent(kind.isEmpty?sourceText:kind,scoring:e['scoringPlay']==true,redCard:e['redCard']==true,yellowCard:e['yellowCard']==true);
+      final type=classification.type;
       if(type.isEmpty)continue;
       final clock=_espnText(_espnMap(e['clock'])['displayValue']),m=RegExp(r'^(\d+)(?:\+(\d+))?').firstMatch(clock);
       final athletes=_espnList(e['athletesInvolved']);
       String athlete(Map? v)=>_espnText(v?['displayName']??_espnMap(v?['athlete'])['displayName']);
       final player=athlete(athletes.firstOrNull),other=athletes.length>1&&type=='subst'?athlete(athletes[1]):'';
-      final detail=n.contains('own goal')?'Own Goal':n.contains('yellow')?'Yellow Card':n.contains('red')?'Red Card':n.contains('penalty')&&n.contains('miss')?'Missed Penalty':n.contains('penalty')&&type=='Goal'?'Penalty':n=='goal'?'Normal Goal':kind;
-      events.add({'time':{'elapsed':_number(m?.group(1)),'extra':_number(m?.group(2))},'team':{'id':team},'type':type,'detail':detail,'player':{'name':player.isEmpty?_espnText(e['text']):player},'assist':{'name':other}});
+      final detail=classification.detail;
+      events.add({'_espnEventVersion':2,'sourceType':kind,'sourceText':sourceText,'time':{'elapsed':_number(m?.group(1)),'extra':_number(m?.group(2))},'team':{'id':team},'type':type,'detail':detail,'player':{'name':player},'assist':{'name':other}});
     }
     events.sort((a,b)=>(_number(_espnMap(a['time'])['elapsed'])??0).compareTo(_number(_espnMap(b['time'])['elapsed'])??0));
     const statNames={'possessionPct':'Ball Possession','totalShots':'Total Shots','shotsOnTarget':'Shots on Goal','shotsOffTarget':'Shots off Goal','cornerKicks':'Corner Kicks','foulsCommitted':'Fouls','offsides':'Offsides','yellowCards':'Yellow Cards','redCards':'Red Cards','saves':'Goalkeeper Saves','totalPasses':'Total passes','accuratePasses':'Passes accurate','passPct':'Passes %'};

@@ -24,6 +24,35 @@ void main() {
     provider: provider,
   );
 
+  test('ESPN event classification never reads red inside scored', (){
+    final cases=<String,(String,String)>{
+      "Penalty - Scored at 38'":('Goal','Penalty'),
+      'Penalty - Missed':('Goal','Missed Penalty'),
+      'Penalty - Saved':('Goal','Missed Penalty'),
+      'Goal - Scored':('Goal','Normal Goal'),
+      'Own Goal':('Goal','Own Goal'),
+      'Red Card':('Card','Red Card'),
+      'Yellow Card':('Card','Yellow Card'),
+      'Second Yellow Card':('Card','Second Yellow Card'),
+      'Yellow Red Card':('Card','Second Yellow Card'),
+      'Penalty Confirmed':('Var','Penalty Confirmed'),
+      'Goal Disallowed':('Var','Goal Cancelled'),
+      'Penalty Awarded':('Other','Penalty Awarded'),
+    };
+    for(final entry in cases.entries){
+      final event=VisionFootballApi.classifyEspnEvent(entry.key);
+      expect((event.type,event.detail),entry.value,reason:entry.key);
+    }
+    final original="Penalty - Scored at 38'";
+    final f=fixture(provider:'ESPN');
+    final d=VisionFootballApi.normalizeEspnDetail({'keyEvents':[{'type':{'text':'Penalty - Scored'},'text':original,'team':{'id':'1'},'clock':{'displayValue':"38'"},'scoringPlay':true}]},f,time);
+    expect(d.events.single['detail'],'Penalty');
+    expect(d.events.single['sourceText'],original);
+    expect(d.events.single['sourceType'],'Penalty - Scored');
+    expect(d.events.single['_espnEventVersion'],2);
+    expect(VisionFootballSpanish.description(original),'Gol de penalti en el minuto 38');
+  });
+
   test('older secondary score cannot replace primary', () {
     final primary = fixture();
     final delayed = fixture(provider: 'Football-Data.org', home: 0,

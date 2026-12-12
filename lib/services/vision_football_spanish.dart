@@ -7,6 +7,12 @@ class VisionFootballSpanish {
     final original=source.trim();
     if(original.isEmpty)return source;
     final exact=labels[original.toLowerCase()];if(exact!=null)return exact;
+    final shortEvent=RegExp(r"^(penalty\s*-\s*(?:scored|missed|saved)|goal\s*-\s*scored)(?:\s+at\s+(\d+(?:\+\d+)?)[′'])?$",caseSensitive:false).firstMatch(original);
+    if(shortEvent!=null){
+      final kind=shortEvent.group(1)!.toLowerCase();
+      final label=kind.startsWith('goal')?'Gol':kind.endsWith('scored')?'Gol de penalti':'Penalti fallado';
+      return shortEvent.group(2)==null?label:label+' en el minuto '+shortEvent.group(2)!;
+    }
     // Do not substitute fragments: every word of the action must match.
     final penalty=RegExp(r'^(.+?) converts the penalty with a (right|left)[ -]footed shot to the (bottom|top) (right|left) corner[.]?$',caseSensitive:false).firstMatch(original);
     if(penalty!=null){
