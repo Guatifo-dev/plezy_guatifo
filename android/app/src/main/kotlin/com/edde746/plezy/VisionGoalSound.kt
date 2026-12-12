@@ -17,8 +17,15 @@ internal class VisionGoalSound(messenger: BinaryMessenger) {
     private var track: AudioTrack? = null
     private var cleanup: Runnable? = null
     private val rate = 24000
-    private val whistle by lazy { createWhistle() }
-    private val chime by lazy { createChime() }
+    private val whistle by lazy { normalize(createWhistle()) }
+    private val chime by lazy { normalize(createChime()) }
+
+    // Normalize both signals to a safe PCM peak, preserving their envelopes.
+    private fun normalize(samples: ShortArray): ShortArray {
+        val peak = samples.maxOf { abs(it.toInt()) }.coerceAtLeast(1)
+        val gain = 28500.0 / peak
+        return ShortArray(samples.size) { i -> (samples[i] * gain).roundToInt().coerceIn(-28500, 28500).toShort() }
+    }
 
     init {
         channel.setMethodCallHandler { call, result ->
@@ -77,7 +84,7 @@ internal class VisionGoalSound(messenger: BinaryMessenger) {
                 releaseTrack(); return false
             }
             if (audio.write(pcm, 0, pcm.size) != pcm.size) { releaseTrack(); return false }
-            audio.setVolume(floatArrayOf(0.16f, 0.32f, 0.55f)[volume])
+            audio.setVolume(floatArrayOf(0.18f, 0.45f, 1.0f)[volume])
             audio.play()
             val task = Runnable { if (track === audio) releaseTrack() }
             cleanup = task

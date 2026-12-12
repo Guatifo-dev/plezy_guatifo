@@ -11,12 +11,66 @@ class VisionGoalViewing {
   final bool possiblyFootball;
 }
 
-/// Mounted exclusively inside the IPTV player, never opens a route or takes focus.
-/// One shared ESPN scoreboard per selected competition and date; no paid API calls.
+/// The active screen supplies its actual viewing context, never the focused EPG card.
+class VisionGoalContext {
+  const VisionGoalContext(this.scope,{this.viewing,this.requiresViewing=false});
+  const VisionGoalContext.blocked():scope='',viewing=null,requiresViewing=true;
+  final String scope;
+  final VisionGoalViewing? viewing;
+  final bool requiresViewing;
+  String get key=>'$scope|$requiresViewing|${viewing?.title}|${viewing?.start.millisecondsSinceEpoch}';
+}
+
+class _GoalRootObserver extends NavigatorObserver {
+  final _routes=<Route<dynamic>>[];
+  @override void didPush(Route<dynamic> route,Route<dynamic>? previousRoute){_routes.remove(route);_routes.add(route);}
+  @override void didPop(Route<dynamic> route,Route<dynamic>? previousRoute){_routes.remove(route);}
+  @override void didRemove(Route<dynamic> route,Route<dynamic>? previousRoute){_routes.remove(route);}
+  @override void didReplace({Route<dynamic>? newRoute,Route<dynamic>? oldRoute}){
+    final i=oldRoute==null?-1:_routes.indexOf(oldRoute);if(i>=0){if(newRoute==null){_routes.removeAt(i);}else{_routes[i]=newRoute;}}
+    else if(newRoute!=null){_routes.add(newRoute);}
+  }
+  bool allows(ModalRoute<dynamic> route){
+    if(_routes.isEmpty)return false;
+    final top=_routes.last;
+    if(top is PopupRoute<dynamic>)return false;
+    return identical(top,route)||top.isFirst;
+  }
+}
+
+/// Explicit screen registration avoids guessing from anonymous route names.
+/// Only the root overlay polls ESPN; covered or offstage surfaces cannot claim it.
+class VisionGoalSurface {
+  static final _rootObserver=_GoalRootObserver();
+  static NavigatorObserver get rootObserver=>_rootObserver;
+  static final _surfaces=<Object,({int priority,BuildContext context,VisionGoalContext? Function() resolve})>{};
+  static void register(Object owner,BuildContext context,int priority,VisionGoalContext? Function() resolve){
+    _surfaces[owner]=(priority:priority,context:context,resolve:resolve);
+  }
+  static void unregister(Object owner)=>_surfaces.remove(owner);
+  static VisionGoalContext? current(){
+    final entries=_surfaces.values.toList()..sort((a,b)=>b.priority.compareTo(a.priority));
+    for(final e in entries){
+      if(!e.context.mounted)continue;
+      try{
+        final route=ModalRoute.of(e.context);
+        if(route==null||!route.isCurrent||!_rootObserver.allows(route)||!TickerMode.of(e.context))continue;
+        final v=e.resolve();if(v!=null)return v;
+      }catch(_){return const VisionGoalContext.blocked();}
+    }
+    return null;
+  }
+}
+
+/// One root overlay and one shared ESPN scoreboard session across the app.
 class VisionGoalAlerts extends StatefulWidget {
-  const VisionGoalAlerts({super.key,required this.eligible,required this.viewing});
-  final bool Function() eligible;
-  final VisionGoalViewing? Function() viewing;
+  const VisionGoalAlerts({super.key});
+  static const scopesPref='vision_football_goal_scopes';
+  static const scopes=<String,String>{
+    'iptv':'IPTV a pantalla completa','epg':'Guías EPG','discover':'Discover',
+    'browse':'Navegación por películas y series','playback':'Reproducción de películas y series',
+  };
+  static Set<String> selectedScopes(SharedPreferences p)=>(p.getStringList(scopesPref)??const ['iptv']).where(scopes.containsKey).toSet();
   static const enabledPref='vision_football_goal_alerts',intervalPref='vision_football_goal_interval',durationPref='vision_football_goal_duration',excludePref='vision_football_goal_exclude',soundPref='vision_football_goal_sound',leaguesPref='vision_football_goal_leagues';
   static const soundTypePref='vision_football_goal_sound_type',volumePref='vision_football_goal_sound_volume';
   static final settingsChanged=ValueNotifier<int>(0);
@@ -31,8 +85,11 @@ class VisionGoalAlerts extends StatefulWidget {
   @override State<VisionGoalAlerts> createState()=>_VisionGoalAlertsState();
 }
 
-class _VisionGoalAlertsState extends State<VisionGoalAlerts>{
-  Timer? _timer,_hide;
+class _VisionGoalAlertsState extends State<VisionGoalAlerts> with WidgetsBindingObserver{
+  Timer? _timer,_hide,_surfaceTimer;
+  Set<String> _scopes=const {};
+  VisionGoalContext? _surface;
+  bool _foreground=true;
   bool _enabled=false,_exclude=true,_sound=false,_busy=false,_sessionActive=false;
   int _interval=120,_duration=6,_generation=0,_volume=0;
   String _soundType='whistle';
@@ -43,32 +100,46 @@ class _VisionGoalAlertsState extends State<VisionGoalAlerts>{
   final _queue=<VisionFootballFixture>[];
   VisionFootballFixture? _notice;
   String? _viewingKey;
-  @override void initState(){super.initState();VisionGoalAlerts.settingsChanged.addListener(_configure);unawaited(_configure());}
+  @override void initState(){super.initState();WidgetsBinding.instance.addObserver(this);_foreground=WidgetsBinding.instance.lifecycleState==null||WidgetsBinding.instance.lifecycleState==AppLifecycleState.resumed;VisionGoalAlerts.settingsChanged.addListener(_configure);unawaited(_configure());}
+  @override void didChangeAppLifecycleState(AppLifecycleState state){_foreground=state==AppLifecycleState.resumed;_syncSurface();}
+  void _syncSurface(){
+    if(!mounted)return;
+    final next=_foreground&&_enabled?VisionGoalSurface.current():null;
+    if(next?.key!=_surface?.key){_surface=next;_queue.clear();_hide?.cancel();if(_notice!=null)setState(()=>_notice=null);}
+    else{_surface=next;}
+  }
   Future<void> _configure()async{
     final generation=++_generation;
-    _enabled=false;_timer?.cancel();_timer=null;_reset();
+    _enabled=false;_timer?.cancel();_timer=null;_surfaceTimer?.cancel();_surfaceTimer=null;_surface=null;_reset();
     final p=await SharedPreferences.getInstance();
     if(!mounted||generation!=_generation)return;
     _enabled=(p.getBool(VisionGoalAlerts.enabledPref)??false)&&(p.getBool(VisionFootballApi.espnPref)??true);
     _exclude=p.getBool(VisionGoalAlerts.excludePref)??true;_sound=p.getBool(VisionGoalAlerts.soundPref)??false;
     _soundType=VisionGoalAlerts.soundType(p);_volume=VisionGoalAlerts.soundVolume(p);
     _interval=VisionGoalAlerts.intervalSeconds(p);_duration=VisionGoalAlerts.durationSeconds(p);
-    _leagues=VisionGoalAlerts.selectedLeagues(p);
-    if(_enabled&&_leagues.isNotEmpty){_timer=Timer.periodic(const Duration(seconds:5),(_)=>unawaited(_tick()));unawaited(_tick());}
+    _leagues=VisionGoalAlerts.selectedLeagues(p);_scopes=VisionGoalAlerts.selectedScopes(p);
+    if(_enabled&&_leagues.isNotEmpty&&_scopes.isNotEmpty){_syncSurface();_surfaceTimer=Timer.periodic(const Duration(milliseconds:250),(_)=>_syncSurface());_timer=Timer.periodic(const Duration(seconds:5),(_)=>unawaited(_tick()));unawaited(_tick());}
   }
   void _reset(){
     _sessionActive=false;_due.clear();_seen.clear();_boards.clear();_queue.clear();_viewingKey=null;
     _hide?.cancel();_hide=null;
     if(_notice!=null&&mounted)setState(()=>_notice=null);
   }
-  bool get _active=>mounted&&_enabled&&widget.eligible();
+  void _pause(){
+    // Preserve scheduled ESPN reads across route changes; discard stale goal
+    // baselines so a returning user never receives missed goals as new.
+    _sessionActive=false;_seen.clear();_queue.clear();_viewingKey=null;
+    _hide?.cancel();_hide=null;
+    if(_notice!=null&&mounted)setState(()=>_notice=null);
+  }
+  bool get _active=>mounted&&_foreground&&_enabled&&_surface!=null&&_scopes.contains(_surface!.scope);
   String _key(VisionFootballFixture f)=>'${f.leagueId}:${f.id}';
   String _day(DateTime d)=>'${d.year}-${d.month}-${d.day}';
   String _viewKey(VisionGoalViewing? v)=>v==null?'': '${v.title}|${v.start.millisecondsSinceEpoch}';
   bool _safe(VisionFootballFixture f){
     if(!_active)return false;
     if(!_exclude)return true;
-    final v=widget.viewing();if(v==null)return false;
+    final v=_surface?.viewing;if(v==null)return _surface?.requiresViewing==false;
     // Match the exact current programme before permitting any goal alert.
     final all=<VisionFootballFixture>[for(final b in _boards.values)...b];
     final current=VisionFootballFixture.match(all,v.title,v.start,v.stop,allowFinished:true,recordDiagnostic:false);
@@ -79,13 +150,14 @@ class _VisionGoalAlertsState extends State<VisionGoalAlerts>{
     return VisionFootballFixture.match([f],v.title,v.start,v.stop,allowFinished:true,recordDiagnostic:false)==null;
   }
   Future<void> _tick()async{
+    _syncSurface();
     if(!_active){
-      if(_sessionActive){_generation++;_reset();}
+      if(_sessionActive){_generation++;_pause();}
       return;
     }
     if(_busy)return;
-    final view=widget.viewing();
-    if(_exclude&&view==null){if(_sessionActive){_generation++;_reset();}return;}
+    final view=_surface?.viewing;
+    if(_exclude&&view==null&&_surface?.requiresViewing==true){if(_sessionActive){_generation++;_pause();}return;}
     final viewKey=_viewKey(view);
     if(viewKey!=_viewingKey){_viewingKey=viewKey;_queue.clear();_hide?.cancel();if(_notice!=null&&mounted)setState(()=>_notice=null);}
     if(_notice!=null&&!_safe(_notice!)){_hide?.cancel();setState(()=>_notice=null);}
@@ -146,6 +218,7 @@ class _VisionGoalAlertsState extends State<VisionGoalAlerts>{
     finally{_busy=false;}
   }
   void _showNext(){
+    _syncSurface();
     if(!mounted||_notice!=null||!_active)return;
     while(_queue.isNotEmpty){
       final f=_queue.removeAt(0);if(!_safe(f))continue;
@@ -155,7 +228,7 @@ class _VisionGoalAlertsState extends State<VisionGoalAlerts>{
       return;
     }
   }
-  @override void dispose(){_generation++;VisionGoalAlerts.settingsChanged.removeListener(_configure);_timer?.cancel();_hide?.cancel();super.dispose();}
+  @override void dispose(){_generation++;WidgetsBinding.instance.removeObserver(this);VisionGoalAlerts.settingsChanged.removeListener(_configure);_timer?.cancel();_surfaceTimer?.cancel();_hide?.cancel();super.dispose();}
   Widget _crest(String url)=>SizedBox(width:27,height:27,child:url.startsWith('http')?Image.network(url.replaceFirst('http:','https:'),fit:BoxFit.contain,errorBuilder:(_,__,___)=>const Icon(Icons.shield_outlined,color:Colors.white54,size:20)):const Icon(Icons.shield_outlined,color:Colors.white54,size:20));
   Widget _team(String name,String logo)=>Expanded(child:Column(mainAxisSize:MainAxisSize.min,children:[_crest(logo),const SizedBox(height:3),Text(name,maxLines:1,overflow:TextOverflow.ellipsis,textAlign:TextAlign.center,style:const TextStyle(color:Colors.white,fontSize:10,fontWeight:FontWeight.w500))]));
   @override Widget build(BuildContext context){

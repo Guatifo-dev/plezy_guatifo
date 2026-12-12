@@ -3,6 +3,7 @@ import '../media/catalog_item_ref.dart';
 import '../media/ids.dart';
 
 import 'package:flutter/material.dart';
+import '../widgets/vision_goal_alerts.dart';
 import 'package:material_symbols_icons/symbols.dart';
 import '../media/library_query.dart';
 import '../media/media_hub.dart';
@@ -104,6 +105,7 @@ class _HubDetailScreenState extends State<HubDetailScreen>
   @override
   void initState() {
     super.initState();
+    VisionGoalSurface.register(this,context,20,()=>const VisionGoalContext('browse'));
     scrollController.addListener(_scheduleNextHubPageCheck);
     _items = widget.hub.items;
     _filteredItems = widget.hub.items;
@@ -116,6 +118,7 @@ class _HubDetailScreenState extends State<HubDetailScreen>
 
   @override
   void dispose() {
+    VisionGoalSurface.unregister(this);
     scrollController.removeListener(_scheduleNextHubPageCheck);
     disposePagination();
     _continuation.dispose();

@@ -5,6 +5,7 @@ import 'dart:io';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import '../widgets/vision_goal_alerts.dart';
 import 'package:plezy/widgets/app_icon.dart';
 import 'package:material_symbols_icons/symbols.dart';
 import 'package:flutter/services.dart';
@@ -1393,6 +1394,12 @@ class VideoPlayerScreenState extends State<VideoPlayerScreen>
   @override
   void initState() {
     super.initState();
+    VisionGoalSurface.register(this,context,40,() {
+      if(widget.isLive||_shuttingDown||_shouldSkipForPip)return const VisionGoalContext.blocked();
+      final title=widget.metadata.title;
+      final sports=RegExp(r'\b(futbol|fútbol|football|soccer|laliga|champions|hypermotion|partido|premier league)\b',caseSensitive:false).hasMatch(title)||RegExp(r'\s(?:[-–—]|vs\.?|contra)\s',caseSensitive:false).hasMatch(title);
+      return VisionGoalContext('playback',requiresViewing:sports);
+    });
     PlaybackCoordinator.instance.registerVideoSession(
       shutdown: _shutdownVideo,
       stopAndExit: _stopVideoAndExit,
@@ -2461,6 +2468,7 @@ class VideoPlayerScreenState extends State<VideoPlayerScreen>
 
   @override
   void dispose() {
+    VisionGoalSurface.unregister(this);
     PlaybackCoordinator.instance.unregisterVideoSession(
       _shutdownVideo,
       retirement: () async {

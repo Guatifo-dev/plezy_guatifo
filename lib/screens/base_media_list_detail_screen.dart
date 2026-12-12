@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import '../widgets/vision_goal_alerts.dart';
 import '../media/ids.dart';
 import 'package:provider/provider.dart';
 import '../media/media_item.dart';
@@ -80,8 +81,12 @@ abstract class BaseMediaListDetailScreen<T extends StatefulWidget> extends State
   }
 
   @override
+  void dispose() {VisionGoalSurface.unregister(this);super.dispose();}
+
+  @override
   void initState() {
     super.initState();
+    VisionGoalSurface.register(this,context,20,()=>const VisionGoalContext('browse'));
     loadItems();
   }
 

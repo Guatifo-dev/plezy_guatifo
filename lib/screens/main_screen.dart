@@ -11,6 +11,7 @@ export '../navigation/main_screen_scope.dart'
 
 import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:flutter/material.dart';
+import '../widgets/vision_goal_alerts.dart';
 import 'package:flutter/services.dart'
     show HardwareKeyboard, KeyDownEvent, KeyRepeatEvent, KeyUpEvent, LogicalKeyboardKey;
 import 'package:material_symbols_icons/symbols.dart';
@@ -541,6 +542,7 @@ class _MainScreenState extends State<MainScreen>
   @override
   void initState() {
     super.initState();
+    VisionGoalSurface.register(this,context,10,()=>_isShowingProfileSelection?const VisionGoalContext.blocked():switch(_currentTab){NavigationTabId.explore||NavigationTabId.libraries||NavigationTabId.search||NavigationTabId.downloads=>const VisionGoalContext('browse'),_=>null});
     _isOffline = widget.isOfflineMode;
     _offlineUntilConnected = widget.isOfflineMode;
 
@@ -1080,6 +1082,7 @@ class _MainScreenState extends State<MainScreen>
 
   @override
   void dispose() {
+    VisionGoalSurface.unregister(this);
     if(visionWarmDiscover==_warmDiscoverBehindIptv)visionWarmDiscover=null;
     if (_watchTogether?.navigatorOpener == _navigateToWatchTogetherMedia) _watchTogether?.navigatorOpener = null;
     WidgetsBinding.instance.removeObserver(this);

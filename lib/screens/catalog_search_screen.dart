@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import '../widgets/vision_goal_alerts.dart';
 import 'package:material_symbols_icons/symbols.dart';
 
 import '../i18n/strings.g.dart';
@@ -40,8 +41,12 @@ class _CatalogSearchScreenState extends State<CatalogSearchScreen>
   }
 
   @override
+  void dispose() {VisionGoalSurface.unregister(this);super.dispose();}
+
+  @override
   void initState() {
     super.initState();
+    VisionGoalSurface.register(this,context,20,()=>const VisionGoalContext('browse'));
     FocusUtils.requestFocusAfterBuild(this, searchFocusNode);
   }
 

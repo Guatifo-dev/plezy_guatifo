@@ -4,6 +4,7 @@ import 'dart:math' as math;
 import '../media/ids.dart';
 
 import 'package:flutter/material.dart';
+import '../widgets/vision_goal_alerts.dart';
 
 import '../navigation/profile_navigation_scope.dart';
 import '../services/device_performance.dart';
@@ -962,6 +963,7 @@ class _MediaDetailScreenState extends State<MediaDetailScreen>
   @override
   void initState() {
     super.initState();
+    VisionGoalSurface.register(this,context,20,()=>const VisionGoalContext('browse'));
     _scrollController = ScrollController();
     _scrollController.addListener(_onScroll);
     _lastEpisodeFocusNode.addListener(_onLastEpisodeFocusChanged);
@@ -1240,6 +1242,7 @@ class _MediaDetailScreenState extends State<MediaDetailScreen>
 
   @override
   void dispose() {
+    VisionGoalSurface.unregister(this);
     _libraryContentSubscription?.cancel();
     unawaited(_communityRatingsSubscription?.cancel());
     for (final source in _watchlistListenedSources) {

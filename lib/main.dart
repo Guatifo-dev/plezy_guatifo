@@ -89,6 +89,7 @@ import 'database/app_database.dart';
 import 'database/download_operations.dart';
 import 'database/tvos_database_recovery_store.dart';
 import 'screens/video_player_screen.dart';
+import 'widgets/vision_goal_alerts.dart';
 import 'utils/app_logger.dart';
 import 'utils/certificate_trust.dart';
 import 'utils/managed_http_client.dart';
@@ -2020,7 +2021,7 @@ class _AppShell extends StatelessWidget {
                     darkTheme: themeProvider.darkTheme,
                     themeMode: themeProvider.materialThemeMode,
                     navigatorKey: rootNavigatorKey,
-                    navigatorObservers: [BackKeySuppressorObserver()],
+                    navigatorObservers: [BackKeySuppressorObserver(), VisionGoalSurface.rootObserver],
                     home: SetupScreen(databaseRecoveryOutcome: databaseRecoveryOutcome),
                     // Siri Remote select + gamepad A report as
                     // LogicalKeyboardKey.{select,gameButtonA} which aren't
@@ -2067,7 +2068,7 @@ Widget rootShell(Widget? child) {
       child: FormFactorScale(
         child: ScaffoldMessenger(
           key: rootScaffoldMessengerKey,
-          child: Scaffold(backgroundColor: Colors.transparent, body: child),
+          child: Scaffold(backgroundColor: Colors.transparent, body: Stack(fit:StackFit.expand,children:[if(child!=null)child,const Positioned(top:20,right:22,child:VisionGoalAlerts())])),
         ),
       ),
     ),

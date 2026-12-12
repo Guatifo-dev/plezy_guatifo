@@ -2045,6 +2045,18 @@ class VisionDiscoverChannel {
   String get id => _channel.favoriteId;
 }
 
+VisionGoalViewing? visionGoalViewingForDiscover(VisionDiscoverChannel c){
+  final start=c.start,stop=c.stop,now=DateTime.now();
+  if(start==null||stop==null||now.isBefore(start)||!now.isBefore(stop))return null;
+  final title=epgPlainText(c.programme);
+  final competition=_sportCompetition(_Programme(c.programme,start,stop,c.description,subtitle:c.subtitle),'Fútbol');
+  final normalized=VisionFootballFixture.normalize('$title ${c.subtitle} $competition ${c.name} ${c._channel.name} ${c._channel.group}');
+  final maybeFootball=VisionFootballApi.espnLeagueForCompetition(competition)!=null||
+    RegExp(r'\b(futbol|football|soccer|laliga|la liga|hypermotion|champions|premier|serie a|bundesliga|ligue 1|partido|directo|deportes|sports|dazn|gol)\b').hasMatch(normalized)||
+    RegExp(r'\s(?:[-–—]|vs\.?|contra)\s',caseSensitive:false).hasMatch(title);
+  return VisionGoalViewing(title:title,start:start,stop:stop,possiblyFootball:maybeFootball);
+}
+
 final visionDiscoverIptvChanged = ValueNotifier<int>(0);
 
 // Short-lived, single-owner transfer from full IPTV to Discover.
@@ -3946,7 +3958,11 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
     if(_preview)_finishPreview(false);
     if(mounted){setState(()=>_showChannels=false);_playerFocus.requestFocus();}
   }
-  bool get _goalAlertEligible=>mounted&&!_backgrounded&&!_screenOff&&!_lifecycleInBackground&&!_exiting&&_closing==null&&_tuned&&_ready&&!_failed&&!_switching&&!_sourceOpening&&!_sourceFailurePending&&!_preview&&!_verticalGuide&&!_settingsOpen&&!_menuOpen&&!_showChannels&&!_dialogBusy&&!_recordingPlayback&&!_associationTesting&&!_zooming&&!_liveReleasedForRecording&&_pipChannel==null&&_tsBuffer==null&&_sharedRecording==null&&!VisionFootballCenter.isOpen&&(ModalRoute.of(context)?.isCurrent??false);
+  bool get _goalAlertEligible=>mounted&&!_backgrounded&&!_screenOff&&!_lifecycleInBackground&&!_exiting&&_closing==null&&_tuned&&_ready&&!_failed&&!_switching&&!_sourceOpening&&!_sourceFailurePending&&!_settingsOpen&&!_menuOpen&&!_showChannels&&!_dialogBusy&&!_recordingPlayback&&!_associationTesting&&!_zooming&&!_liveReleasedForRecording&&_pipChannel==null&&_tsBuffer==null&&_sharedRecording==null&&!VisionFootballCenter.isOpen&&(ModalRoute.of(context)?.isCurrent??false);
+  VisionGoalContext _goalContext(){
+    if(!_goalAlertEligible)return const VisionGoalContext.blocked();
+    return VisionGoalContext(_preview||_verticalGuide?'epg':'iptv',viewing:_goalViewing(),requiresViewing:true);
+  }
   VisionGoalViewing? _goalViewing(){
     if(!_goalAlertEligible)return null;
     final p=_currentProgramme;
@@ -3958,7 +3974,7 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
     final maybeFootball=VisionFootballApi.espnLeagueForCompetition(competition)!=null||
       RegExp(r'\b(futbol|football|soccer|laliga|la liga|hypermotion|champions|premier league|serie a|bundesliga|ligue 1|partido|directo)\b').hasMatch(n)||
       RegExp(r'\b(deportes|sports|futbol|football|soccer|laliga|liga|dazn|gol|champions)\b').hasMatch(channel)||
-      RegExp(r'\s[-–—]\s').hasMatch(title);
+      RegExp(r'\s(?:[-–—]|vs\.?|contra)\s',caseSensitive:false).hasMatch(title);
     return VisionGoalViewing(title:title,start:p.start,stop:p.stop,possiblyFootball:maybeFootball);
   }
   static const _nativeRemote=MethodChannel('com.plezy/vision_remote_probe');
@@ -5528,7 +5544,7 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
         if(key.isEmpty){await _consultationDialog<int>(builder:(_)=>const _VisionReminderMenu(title:'Introduce la clave API primero',rows:[(0,'OK','',Icons.check)]));}
         else{final testing=!(prefs.getBool(VisionFootballApi.testPref)??false);await prefs.setBool(VisionFootballApi.testPref,testing);if(testing)await prefs.setBool(VisionFootballApi.enabledPref,true);visionDiscoverIptvChanged.value++;}
       }else if(choice==9){
-        await VisionFootballApi.setEspnEnabled(!(prefs.getBool(VisionFootballApi.espnPref)??true));
+        await VisionFootballApi.setEspnEnabled(!(prefs.getBool(VisionFootballApi.espnPref)??true));VisionGoalAlerts.settingsChanged.value++;
       }else if(choice==10){
         await _consultationDialog<void>(builder:(ctx)=>AlertDialog(backgroundColor:_iptvColors.panel,title:const Text('Diagnóstico ESPN'),content:SizedBox(width:510,child:SingleChildScrollView(child:Text(VisionFootballApi.espnDiagnostic))),actions:[FilledButton(autofocus:true,onPressed:()=>Navigator.pop(ctx),child:const Text('Cerrar'))]));
       }else if(choice==13){
@@ -5563,10 +5579,12 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
         (6,'Tipo de sonido',soundType=='whistle'?'Silbato de árbitro':'Campanilla',Icons.music_note),
         (7,'Volumen del aviso',const ['Bajo','Medio','Alto'][volume],Icons.volume_down),
         (8,'Probar sonido','Sin consultar ESPN',Icons.play_circle_outline),
-        (9,'Volver','',Icons.arrow_back),
+        (9,'Mostrar avisos en','${VisionGoalAlerts.selectedScopes(prefs).length} pantallas seleccionadas',Icons.monitor),
+        (10,'Volver','',Icons.arrow_back),
       ]));
-      if(choice==null||choice==9||!mounted)return;
+      if(choice==null||choice==10||!mounted)return;
       selected=choice;
+      if(choice==9){await _goalScopeSettings(prefs);}
       if(choice==0)await prefs.setBool(VisionGoalAlerts.enabledPref,!enabled);
       if(choice==6)await prefs.setString(VisionGoalAlerts.soundTypePref,soundType=='whistle'?'chime':'whistle');
       if(choice==7){final v=await _consultationDialog<int>(builder:(_)=>_VisionReminderMenu(title:'Volumen del aviso',initialIndex:volume,rows:const [(0,'Bajo','Discreto',Icons.volume_down),(1,'Medio','',Icons.volume_up),(2,'Alto','',Icons.volume_up)]));if(v!=null)await prefs.setInt(VisionGoalAlerts.volumePref,v);}
@@ -5588,6 +5606,22 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
         final saved=await _consultationDialog<bool>(builder:(ctx)=>StatefulBuilder(builder:(ctx,refresh)=>AlertDialog(backgroundColor:_iptvColors.panel,title:const Text('Competiciones para los avisos'),content:SizedBox(width:510,height:320,child:ListView(children:[for(final e in VisionFootballApi.espnCodes.entries)CheckboxListTile(autofocus:e.key==140,value:chosen.contains(e.key),title:Text(VisionFootballApi.leagues[e.key]??e.value),onChanged:(v)=>refresh((){if(v==true){chosen.add(e.key);}else{chosen.remove(e.key);}}))])),actions:[TextButton(onPressed:()=>Navigator.pop(ctx,false),child:const Text('Cancelar')),FilledButton(onPressed:()=>Navigator.pop(ctx,true),child:const Text('Guardar'))])));
         if(saved==true)await prefs.setStringList(VisionGoalAlerts.leaguesPref,chosen.map((n)=>n.toString()).toList());
       }
+      VisionGoalAlerts.settingsChanged.value++;
+    }
+  }
+
+  Future<void> _goalScopeSettings(SharedPreferences prefs)async{
+    final entries=VisionGoalAlerts.scopes.entries.toList();
+    final selected=VisionGoalAlerts.selectedScopes(prefs);var index=0;
+    while(mounted){
+      final choice=await _consultationDialog<int>(builder:(_)=>_VisionReminderMenu(title:'Mostrar avisos de goles en',subtitle:'OK para marcar o desmarcar · Los cambios se guardan automáticamente',initialIndex:index,rows:[
+        for(var i=0;i<entries.length;i++)(i,entries[i].value,selected.contains(entries[i].key)?'Sí':'No',selected.contains(entries[i].key)?Icons.check_box:Icons.check_box_outline_blank),
+        (entries.length,'Volver','',Icons.arrow_back),
+      ]));
+      if(choice==null||choice==entries.length||!mounted)return;
+      index=choice;final key=entries[choice].key;
+      if(!selected.remove(key))selected.add(key);
+      await prefs.setStringList(VisionGoalAlerts.scopesPref,selected.toList());
       VisionGoalAlerts.settingsChanged.value++;
     }
   }
@@ -8124,6 +8158,7 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
       return;
     }
     _footballTuneOwner=this;
+    VisionGoalSurface.register(this,context,40,_goalContext);
     visionDiscoverIptvChanged.addListener(_queueRemoteCatalog);
     _visionPalette.addListener(_pipThemeChanged);
     _queueRemoteCatalog();
@@ -8897,6 +8932,7 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
 
   @override
   void dispose() {
+    VisionGoalSurface.unregister(this);
     if(identical(_footballTuneOwner,this))_footballTuneOwner=null;
     _remoteCatalogTimer?.cancel();_discoverWarmTimer?.cancel();
     visionDiscoverIptvChanged.removeListener(_queueRemoteCatalog);
@@ -9712,7 +9748,6 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
         if (_failed && (_showGuidePreview || !_smallVideo)) Positioned(top: _verticalGuide ? verticalVideo.top + 12 : _preview ? 70 : 0, right: _verticalGuide ? 20 : _preview ? null : 0,
           left: _verticalGuide ? verticalVideo.left : _preview ? 20 : 0, bottom: _smallVideo ? null : 0,
           child: Center(child: Text('No se pudo reproducir el canal.'))),
-        if(!_preview&&!_verticalGuide&&!_settingsOpen&&!_recordingPlayback)Positioned(top:20,right:22,child:VisionGoalAlerts(eligible:()=>_goalAlertEligible,viewing:_goalViewing)),
         if(_tsBuffer!=null&&_tsPanel&&!_preview&&!_verticalGuide)Positioned(left:24,right:24,bottom:24,child:_tsOverlay()),
 
         if(_tsBuffer!=null&&_tsProgress&&!_tsPanel&&!_preview&&!_verticalGuide)Positioned(left:24,right:24,bottom:24,child:_tsSeekProgress()),

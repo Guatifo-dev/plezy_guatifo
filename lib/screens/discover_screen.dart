@@ -65,6 +65,7 @@ import '../widgets/plex_trailer_preview.dart';
 import '../widgets/series_ambience.dart';
 import 'livetv/vision_iptv_screen.dart';
 import '../widgets/ambient_spotlight_tint.dart';
+import '../widgets/vision_goal_alerts.dart';
 import '../mixins/refreshable.dart';
 import '../mixins/tab_visibility_aware.dart';
 import '../i18n/strings.g.dart';
@@ -982,6 +983,13 @@ class _DiscoverScreenState extends State<DiscoverScreen>
     setState((){_stopFootball();_sportsSelected=null;});
     rail.requestFocus();return true;
   }
+  VisionGoalContext? _goalDiscoverContext(){
+    if(!_isTabVisible||_liveDisposed)return null;
+    if(_openingLive||_restoringLiveReturn||_preparedLiveReturn!=null||VisionFootballCenter.isOpen||_footballPresentationFrozen||_recordingSelected!=null&&_livePlaying)return const VisionGoalContext.blocked();
+    final c=_liveSelected;
+    if(c==null||!_livePlaying)return const VisionGoalContext('discover');
+    return VisionGoalContext('discover',requiresViewing:true,viewing:visionGoalViewingForDiscover(c));
+  }
   bool get _canReturnFromSports=>_sportsSelected!=null&&_liveSelected!=null&&_livePlaying;
   void _discoverRailBack(){if(!_returnFromSportsToLive())_navigateToSidebar();}
   Widget _liveSpotlight(VisionDiscoverChannel channel, {bool showPreview = true,VisionDiscoverSport? sport}) {
@@ -1658,6 +1666,7 @@ class _DiscoverScreenState extends State<DiscoverScreen>
   @override
   void initState() {
     super.initState();
+    VisionGoalSurface.register(this,context,30,_goalDiscoverContext);
     WidgetsBinding.instance.addObserver(this);
     if (PlatformDetector.isTV()) {
       VisionFootballCenter.visibility.addListener(_footballOverlayChanged);
@@ -1799,6 +1808,7 @@ class _DiscoverScreenState extends State<DiscoverScreen>
 
   @override
   void dispose() {
+    VisionGoalSurface.unregister(this);
     _liveDisposed = true;
     VisionFootballCenter.visibility.removeListener(_footballOverlayChanged);
     if(visionPrepareDiscoverReturn==_prepareLiveReturn)visionPrepareDiscoverReturn=null;
