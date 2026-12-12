@@ -25,13 +25,13 @@ class VisionFootballApi {
   static Future<void> setEspnEnabled(bool value)async{
     await (await SharedPreferences.getInstance()).setBool(espnPref,value);
     _espnGeneration++;_espnBoards.clear();_espnPending.clear();_espnRetryAfter=null;_espnLastError='';
-    _dataRoundCache.remove(141);_dataSeasonCache.remove(141);
+    _dataRoundCache.removeWhere((_,r)=>_espnRoundStart(r)!=null);_dataSeasonCache.removeWhere((_,r)=>r.any((v)=>_espnRoundStart(v)!=null));
   }
   static int _espnGeneration=0;
   static DateTime? _espnRetryAfter;
   static String _espnLastError='';
   static String _espnDiagnostic='Todavía no se ha consultado ESPN.';
-  static String get espnDiagnostic=>_espnDiagnostic;
+  static String get espnDiagnostic=>[_espnDiagnostic,..._espnHistory].join('\n');
   static final _espnBoards=<String,({DateTime at,List<({VisionFootballFixture fixture,int? week})> games})>{};
   static final _espnPending=<String,Future<List<({VisionFootballFixture fixture,int? week})>>>{};
   static Map _espnMap(Object? value)=>value is Map?value:const {};
@@ -145,66 +145,169 @@ class VisionFootballApi {
     catch(_){return const [];}
   }
   static Future<void> refreshEspnMissing(VisionFootballRound round,bool Function() active)async{
-    if(!active()||!await espnEnabled()||!espnCodes.containsKey(round.league)||round.games.any((f)=>f.provider=='ESPN'))return;
+    if(!active()||!await espnEnabled()||!espnCodes.containsKey(round.league)||_espnRoundStart(round)!=null)return;
     final now=DateTime.now();
     final missing=mergeLive(round).where((f)=>!f.finished&&now.difference(f.kickoff).inMinutes>=0&&now.difference(f.kickoff).inHours<24&&(!f.hasScore||f.provider!='API-Football'));
     final dates=<String,DateTime>{for(final f in missing)_day(f.kickoff):f.kickoff};
     for(final day in dates.values.take(2)){if(!active())return;await espnDay(round.league,day,active);}
   }
+  // ESPN accepts individual dates, but range queries can return HTTP 400.
+  // Use explicit calendar blocks and retain historical completed days.
+  static final _espnDayComplete=<String,DateTime>{};
+  static final _espnDayCounts=<String,int>{};
+  static final _espnHistory=<String>[];
+  static Future<void>? _espnDayLoad;
+  static Future<void> _espnDayWrite=Future<void>.value();
+  static Future<File> _espnDayFile()async=>File('${(await getApplicationSupportDirectory()).path}/vision_football_espn_days_v1.json');
+  static String _espnDayKey(int league,DateTime date)=>'$league:${_calendarDate(date)}';
+  static String _calendarDate(DateTime date)=>'${date.year.toString().padLeft(4,'0')}${date.month.toString().padLeft(2,'0')}${date.day.toString().padLeft(2,'0')}';
+  static DateTime espnBlockStart(DateTime date){
+    final local=date.toLocal(),day=DateTime(local.year,local.month,local.day);
+    final offset=switch(day.weekday){DateTime.friday=>0,DateTime.saturday=>1,DateTime.sunday=>2,DateTime.monday=>3,DateTime.tuesday=>0,DateTime.wednesday=>1,_=>2};
+    return DateTime(day.year,day.month,day.day-offset);
+  }
+  static DateTime espnAdjacentBlock(DateTime date,int delta){
+    final start=espnBlockStart(date);
+    return DateTime(start.year,start.month,start.day+(delta>0?(start.weekday==DateTime.friday?4:3):-(start.weekday==DateTime.friday?3:4)));
+  }
+  static String _espnBlockLabel(DateTime day)=>'${day.day.toString().padLeft(2,'0')}/${day.month.toString().padLeft(2,'0')}/${day.year}';
+  static DateTime? _espnRoundStart(VisionFootballRound round){
+    final parts=round.round.split('/');
+    if(parts.length!=3)return null;
+    final d=int.tryParse(parts[0]),m=int.tryParse(parts[1]),y=int.tryParse(parts[2]);
+    if(d==null||m==null||y==null)return null;
+    return DateTime(y,m,d);
+  }
+  static bool isEspnRound(VisionFootballRound round)=>_espnRoundStart(round)!=null;
+  static bool canLoadEspnRound(VisionFootballRound round,int delta){
+    final start=_espnRoundStart(round);
+    if(start==null||!espnCodes.containsKey(round.league))return false;
+    final next=espnAdjacentBlock(start,delta),season=currentEuropeanSeason;
+    return !next.isBefore(DateTime(season,7,1))&&!next.isAfter(DateTime(season+1,6,30));
+  }
+  static Future<void> _loadEspnDays()=>_espnDayLoad??=()async{
+    try{
+      final file=await _espnDayFile();if(!await file.exists())return;
+      final rows=jsonDecode(await file.readAsString());if(rows is! Map)return;
+      final cutoff=DateTime.now().subtract(const Duration(days:400));
+      for(final entry in rows.entries){final row=entry.value;if(row is! Map)continue;final at=DateTime.tryParse(row['at']?.toString()??''),count=_number(row['count']);if(at!=null&&at.isAfter(cutoff)&&count!=null){_espnDayComplete[entry.key.toString()]=at;_espnDayCounts[entry.key.toString()]=count;}}
+    }catch(_){}
+  }();
+  static Future<void> _saveEspnDays()async{
+    _espnDayComplete.removeWhere((_,at)=>at.isBefore(DateTime.now().subtract(const Duration(days:400))));
+    if(_espnDayComplete.length>600){final keys=_espnDayComplete.keys.toList()..sort((a,b)=>_espnDayComplete[b]!.compareTo(_espnDayComplete[a]!));for(final k in keys.skip(600)){_espnDayComplete.remove(k);}}
+    _espnDayCounts.removeWhere((k,_)=>!_espnDayComplete.containsKey(k));
+    _espnDayWrite=_espnDayWrite.then((_)async{
+      try{final file=await _espnDayFile(),temp=File('${file.path}.tmp');await temp.writeAsString(jsonEncode(_espnDayComplete.map((k,v)=>MapEntry(k,{'at':v.toIso8601String(),'count':_espnDayCounts[k]}))),flush:true);await temp.rename(file.path);}catch(_){}
+    });
+    await _espnDayWrite;
+  }
+  static void _logEspnDay(String line){_espnHistory.insert(0,line);if(_espnHistory.length>24)_espnHistory.removeLast();}
+  static Future<List<VisionFootballFixture>> _espnCalendarDay(int league,DateTime day,bool Function() active)async{
+    await _loadEspnDays();await loadFinalResults();
+    final key=_espnDayKey(league,day),date=_calendarDate(day);
+    final old=_finalResults.values.where((f)=>f.provider=='ESPN'&&f.leagueId==league&&_calendarDate(f.kickoff.toLocal())==date).toList();
+    // Only completed days at least 48 hours old can be reused indefinitely.
+    // Empty past days are cached as well, so weekday gaps cost no requests.
+    if(_espnDayComplete.containsKey(key)&&old.length==_espnDayCounts[key]){
+      _logEspnDay('$date · caché histórica · ${old.length} partidos');return old;
+    }
+    try{
+      final rows=await _espnBoard(league,date,active);
+      if(!active())throw const VisionFootballError('Consulta cancelada.');
+      final fixtures=rows.map((r)=>r.fixture).where((f)=>_calendarDate(f.kickoff.toLocal())==date).toList();
+      final merged=<int,VisionFootballFixture>{for(final f in old)f.id:f,for(final f in fixtures)f.id:preferScore(old.where((v)=>v.id==f.id).firstOrNull,f)??f};
+      final result=merged.values.toList();
+      _logEspnDay('$date · ${rows.length} recibidos · ${result.length} en fecha · ${result.where((f)=>f.finished).length} finalizados');
+      if(DateTime.now().difference(DateTime(day.year,day.month,day.day+1))>=const Duration(hours:48)&&result.every((f)=>f.finished&&f.hasScore)){
+        _espnDayComplete[key]=DateTime.now();_espnDayCounts[key]=result.length;await _saveEspnDays();
+      }
+      return result;
+    }on VisionFootballError catch(e){
+      _logEspnDay('$date · ${e.message} · ${old.length} conservados');
+      if(!active())rethrow;
+      if(old.isNotEmpty)return old;
+      rethrow;
+    }
+  }
+  static Future<VisionFootballRound> _loadEspnBlock(int league,DateTime start,bool Function() active)async{
+    if(!await espnEnabled())throw const VisionFootballError('Competición no disponible. Activa ESPN en Ajustes IPTV.');
+    final length=start.weekday==DateTime.friday?4:3;
+    final label=_espnBlockLabel(start),season=currentEuropeanSeason;
+    final games=<int,VisionFootballFixture>{};
+    final prior=_dataSeasonCache[league]?.where((r)=>r.round==label&&r.season==season).firstOrNull;
+    if(prior!=null){for(final f in prior.games){games[f.id]=f;}}
+    var failures=0;
+    for(var i=0;i<length;i++){
+      if(!active())throw const VisionFootballError('Consulta cancelada.');
+      final date=DateTime(start.year,start.month,start.day+i);
+      try{for(final f in await _espnCalendarDay(league,date,active)){games[f.id]=preferScore(games[f.id],f)??f;}}
+      on VisionFootballError{if(!active())rethrow;failures++;}
+      if(_espnRetryAfter?.isAfter(DateTime.now())==true)break;
+    }
+    if(!active())throw const VisionFootballError('Consulta cancelada.');
+    if(games.isEmpty&&failures>0)throw const VisionFootballError('No se pudo recuperar el calendario de estas fechas.');
+    final sorted=games.values.toList()..sort((a,b)=>a.kickoff.compareTo(b.kickoff));
+    final round=VisionFootballRound(league,label,season,List.unmodifiable(sorted),DateTime.now());
+    final rounds=(_dataSeasonCache[league]??const <VisionFootballRound>[]).where((r)=>r.round!=label||r.season!=season).toList()..add(round);
+    rounds.sort((a,b)=>(_espnRoundStart(a)??DateTime(1970)).compareTo(_espnRoundStart(b)??DateTime(1970)));
+    if(rounds.length>70)rounds.removeAt(0);
+    _dataSeasonCache[league]=rounds;
+    _logEspnDay('$label · ${sorted.length} partidos · $failures días con error');
+    return round;
+  }
+  static Future<VisionFootballRound> loadEspnAdjacent(VisionFootballRound round,int delta,bool Function() active)async{
+    if(!canLoadEspnRound(round,delta))return round;
+    var start=espnAdjacentBlock(_espnRoundStart(round)!,delta);
+    // Skip empty midweek blocks, not actual matchdays. Limit each key action
+    // to three blocks; users can continue navigating from an empty block.
+    VisionFootballRound? result;
+    for(var i=0;i<3;i++){
+      if(!active())throw const VisionFootballError('Consulta cancelada.');
+      result=await _loadEspnBlock(round.league,start,active);
+      if(result.games.isNotEmpty||!canLoadEspnRound(result,delta))return result;
+      start=espnAdjacentBlock(start,delta);
+    }
+    return result!;
+  }
+  static Future<VisionFootballRound> refreshEspnRound(VisionFootballRound round,bool Function() active)async{
+    final start=_espnRoundStart(round);
+    if(start==null)return currentRound(round.league,active);
+    final data=await _loadEspnBlock(round.league,start,active);
+    if(_dataRoundCache[round.league]?.round==round.round)_dataRoundCache[round.league]=data;
+    return data;
+  }
   static Future<VisionFootballRound> _espnRound(int league,bool Function() active)async{
     if(!await espnEnabled())throw const VisionFootballError('Competición no disponible. Activa ESPN en Ajustes IPTV.');
     final cached=_dataRoundCache[league];
-    if(cached!=null&&DateTime.now().difference(cached.updatedAt)<interval)return cached;
-    final now=DateTime.now(),season=currentEuropeanSeason;
-    final start=DateTime.utc(season,7,1),end=DateTime.utc(season+1,6,30);
-    final games=<int,({VisionFootballFixture fixture,int? week})>{};
-    final range='${_espnDate(start)}-${_espnDate(end)}';
-    try{
-      final seasonGames=await _espnBoard(league,range,active,freshness:const Duration(minutes:10),limit:500);
-      for(final e in seasonGames){games[e.fixture.id]=e;}
-    }on VisionFootballError{if(!active())rethrow;}
-    // ESPN may cap a season response. Load the surrounding months when
-    // the requested interval is absent/partial, never silently invent rounds.
-    final containsCurrent=games.values.any((e)=>e.fixture.kickoff.difference(now).inDays.abs()<=7);
-    if(!containsCurrent||(league==141&&games.length<462)){
-      for(final offset in [-1,0,1]){
-        if(!active())throw const VisionFootballError('Consulta cancelada.');
-        final from=DateTime.utc(now.year,now.month+offset,1),to=DateTime.utc(now.year,now.month+offset+1,0);
-        try{
-          final month=await _espnBoard(league,'${_espnDate(from)}-${_espnDate(to)}',active,freshness:const Duration(minutes:10),limit:100);
-          for(final e in month){games[e.fixture.id]=e;}
-        }on VisionFootballError{if(!active())rethrow;}
-      }
+    if(cached!=null&&_espnRoundStart(cached)!=null&&DateTime.now().difference(cached.updatedAt)<interval)return cached;
+    final today=espnBlockStart(DateTime.now());
+    var data=await _loadEspnBlock(league,today,active);
+    if(data.games.isEmpty&&canLoadEspnRound(data,-1))data=await loadEspnAdjacent(data,-1,active);
+    if(active())_dataRoundCache[league]=data;
+    return data;
+  }
+
+  /// Real on-disk sizes only; no network activity and no credential changes.
+  static Future<({int resultBytes,int detailBytes,int calendarBytes,int results,int details,int days})> sportsStorage()async{
+    await loadFinalResults();await _loadDetails();await _loadEspnDays();
+    Future<int> bytes(Future<File> source)async{try{final f=await source;return await f.exists()?await f.length():0;}catch(_){return 0;}}
+    return (resultBytes:await bytes(_finalFile()),detailBytes:await bytes(_detailFile()),calendarBytes:await bytes(_espnDayFile()),results:_finalResults.length,details:_detailCache.values.where((d)=>d.fixture.finished&&d.hasData).length,days:_espnDayComplete.length);
+  }
+  static Future<void> clearSportsStorage({required bool results})async{
+    if(results){
+      await loadFinalResults();await _loadEspnDays();
+      _espnGeneration++;_espnPending.clear();_espnBoards.clear();_espnDayComplete.clear();_espnDayCounts.clear();
+      _dataGeneration++;_dataRoundCache.clear();_dataSeasonCache.clear();_dataFallback=const [];_dataFallbackAttempt=null;_dataFallbackPending=null;
+      _generation++;_primaryHistory.clear();_finishedCache.clear();_finishedAttempts.clear();_live=const [];_recent=const [];_lastAttempt=null;_recentAttempt=null;_lastLiveSuccess=null;
+      _directFinalAttempts.clear();_dateFinalAttempts.clear();_detailDates.clear();
+      _finalResults.clear();
+      await _finalWrite;await _espnDayWrite;
+      final f=await _finalFile(),d=await _espnDayFile();if(await f.exists())await f.delete();if(await d.exists())await d.delete();
+    }else{
+      await _loadDetails();_generation++;_detailCache.clear();await _detailWrite;
+      final f=await _detailFile();if(await f.exists())await f.delete();
     }
-    // A single-day lookup is cheap and ensures current live scores are
-    // refreshed independently of the season's calendar cache.
-    for(final f in await espnDay(league,now,active)){final old=games[f.id];games[f.id]=(fixture:f,week:old?.week);}
-    if(!active())throw const VisionFootballError('Consulta cancelada.');
-    if(games.isEmpty){if(cached!=null)return cached;throw const VisionFootballError('No hay calendario disponible para esta competición.');}
-    final groups=<String,List<VisionFootballFixture>>{};
-    final official=games.values.every((g)=>g.week!=null&&g.week!>0);
-    for(final entry in games.values){
-      final local=entry.fixture.kickoff.toLocal();
-      final date=DateTime(local.year,local.month,local.day);
-      // Weekend (Fri–Mon) and midweek (Tue–Thu) blocks when there is no
-      // official matchday field; labels show dates, never guessed numbers.
-      final offset=switch(date.weekday){DateTime.friday=>0,DateTime.saturday=>1,DateTime.sunday=>2,DateTime.monday=>3,DateTime.tuesday=>0,DateTime.wednesday=>1,_=>2};
-      final anchor=date.subtract(Duration(days:offset));
-      final key=official?'Jornada ${entry.week}':'${anchor.day.toString().padLeft(2,'0')}/${anchor.month.toString().padLeft(2,'0')}/${anchor.year}';
-      groups.putIfAbsent(key,()=>[]).add(entry.fixture);
-    }
-    final rounds=groups.entries.map((e){
-      final fixtures=e.value..sort((a,b)=>a.kickoff.compareTo(b.kickoff));
-      return VisionFootballRound(league,e.key,season,List.unmodifiable(fixtures),now);
-    }).toList()..sort((a,b)=>a.games.first.kickoff.compareTo(b.games.first.kickoff));
-    int distance(VisionFootballRound r){
-      final first=r.games.first.kickoff,last=r.games.last.kickoff.add(const Duration(hours:3));
-      return now.isBefore(first)?first.difference(now).inMinutes:now.isAfter(last)?now.difference(last).inMinutes:0;
-    }
-    final ranked=List.of(rounds)..sort((a,b)=>distance(a).compareTo(distance(b)));
-    _dataSeasonCache[league]=rounds;_dataRoundCache[league]=ranked.first;
-    _espnDiagnostic+=' · Calendario: ${games.length} partidos, ${rounds.length} bloques${official?' oficiales':' por fechas'}';
-    return ranked.first;
   }
 
   static int? dataRemaining;
@@ -226,6 +329,7 @@ class VisionFootballApi {
   static final _dataSeasonCache=<int,List<VisionFootballRound>>{};
   static VisionFootballRound? adjacentRound(VisionFootballRound round,int delta){
     final rounds=_dataSeasonCache[round.league];if(rounds==null)return null;
+    if(_espnRoundStart(round)!=null)return null;
     final i=rounds.indexWhere((r)=>r.season==round.season&&r.round==round.round);
     final next=i+delta;return i<0||next<0||next>=rounds.length?null:rounds[next];
   }
@@ -441,7 +545,7 @@ class VisionFootballApi {
   // No per-match API-Football requests and no polling in the background.
   static Future<void> recoverFinals(VisionFootballRound round,bool Function() active)async{
     await loadFinalResults();
-    if(!active()||round.games.any((f)=>f.provider=='ESPN'))return;
+    if(!active()||_espnRoundStart(round)!=null)return;
     final now=DateTime.now();
     final pending=mergeLive(round).where((f)=>needsFinalRecovery(f,now)).toList()
       ..sort((a,b)=>b.kickoff.compareTo(a.kickoff));

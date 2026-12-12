@@ -156,4 +156,14 @@ void main() {
     expect(restored.fixture.scoreText,'2 – 1');
   });
 
+  test('ESPN calendar blocks cover Friday to Monday and Tuesday to Thursday', (){
+    final saturday=DateTime(2026,12,12);
+    final friday=DateTime(2026,12,11);
+    expect(VisionFootballApi.espnBlockStart(saturday),friday);
+    expect(VisionFootballApi.espnBlockStart(DateTime(2026,12,14)),friday);
+    expect(VisionFootballApi.espnAdjacentBlock(friday,1),DateTime(2026,12,15));
+    expect(VisionFootballApi.espnAdjacentBlock(friday,-1),DateTime(2026,12,8));
+    expect(VisionFootballApi.espnAdjacentBlock(DateTime(2026,12,8),-1),DateTime(2026,12,4));
+  });
+
 }

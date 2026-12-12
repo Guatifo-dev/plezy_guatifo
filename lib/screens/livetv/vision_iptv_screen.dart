@@ -5406,7 +5406,8 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
           (7,'Comprobar Football-Data.org',VisionFootballApi.dataQuota,Icons.cloud_done),
           (8,'Diagnóstico de fichas de partidos','Últimas consultas · sin consumo de API',Icons.info_outline),
           (9,'Activar ESPN',(prefs.getBool(VisionFootballApi.espnPref)??true)?'Sí':'No',Icons.sports_soccer),
-          (10,'Diagnóstico ESPN','Última consulta · sin consumo de API',Icons.info_outline),
+          (10,'Diagnóstico ESPN','Historial de consultas · sin consumo de API',Icons.info_outline),
+          (11,'Almacenamiento de datos deportivos','Espacio ocupado y limpieza',Icons.storage),
         ]));
       if(choice==null||!mounted)return;
       selected=choice;
@@ -5481,10 +5482,32 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
         await VisionFootballApi.setEspnEnabled(!(prefs.getBool(VisionFootballApi.espnPref)??true));
       }else if(choice==10){
         await _consultationDialog<void>(builder:(ctx)=>AlertDialog(backgroundColor:_iptvColors.panel,title:const Text('Diagnóstico ESPN'),content:SizedBox(width:510,child:SingleChildScrollView(child:Text(VisionFootballApi.espnDiagnostic))),actions:[FilledButton(autofocus:true,onPressed:()=>Navigator.pop(ctx),child:const Text('Cerrar'))]));
+      }else if(choice==11){
+        await _footballStorageSettings();
       }else if(choice==2||choice==3||choice==8){
         if(!mounted)return;
         await _consultationDialog<void>(builder:(_)=>_VisionFootballDiagnostic(live:choice==3,localDetails:choice==8));
       }
+    }
+  }
+
+  Future<void> _footballStorageSettings()async{
+    var selected=0;
+    String size(int bytes)=>bytes<1024?'$bytes B':bytes<1048576?'${(bytes/1024).toStringAsFixed(1)} KB':'${(bytes/1048576).toStringAsFixed(2)} MB';
+    while(mounted){
+      final data=await VisionFootballApi.sportsStorage();
+      if(!mounted)return;
+      final choice=await _consultationDialog<int>(builder:(_)=>_VisionReminderMenu(title:'Almacenamiento de datos deportivos',subtitle:'Total en disco: ${size(data.resultBytes+data.detailBytes+data.calendarBytes)} · No incluye escudos',initialIndex:selected,rows:[
+        (0,'Borrar caché de resultados','${data.results} partidos · ${size(data.resultBytes)}',Icons.delete_outline),
+        (1,'Borrar caché de fichas ampliadas','${data.details} fichas · ${size(data.detailBytes)}',Icons.delete_outline),
+        (2,'Volver','Calendario: ${data.days} días · ${size(data.calendarBytes)}',Icons.arrow_back),
+      ]));
+      if(choice==null||choice==2||!mounted)return;
+      selected=choice;
+      final confirm=await _consultationDialog<int>(builder:(_)=>_VisionReminderMenu(title:choice==0?'Borrar resultados y calendario':'Borrar fichas ampliadas',subtitle:'No se modificarán tus claves, listas ni ajustes IPTV.',rows:[(0,'Cancelar','',Icons.close),(1,'Borrar','',Icons.delete_outline)]));
+      if(confirm!=1||!mounted)continue;
+      try{await VisionFootballApi.clearSportsStorage(results:choice==0);}
+      catch(_){if(mounted)await _consultationDialog<int>(builder:(_)=>const _VisionReminderMenu(title:'No se pudo borrar la caché',rows:[(0,'OK','',Icons.check)]));}
     }
   }
 

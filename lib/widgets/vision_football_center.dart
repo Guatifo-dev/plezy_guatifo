@@ -63,7 +63,7 @@ class _VisionFootballCenterState extends State<VisionFootballCenter>{
   final _scroll=ScrollController();
   List<int> _leagues=const [];
   List<VisionDiscoverSport> _tv=const [];
-  int _leagueIndex=0,_index=-1,_generation=0;
+  int _leagueIndex=0,_index=-3,_generation=0;
   bool _loading=true,_enabled=false;
   String _message='';
   VisionFootballRound? _round;
@@ -117,7 +117,7 @@ class _VisionFootballCenterState extends State<VisionFootballCenter>{
     try{
       await VisionFootballApi.rememberLeague(league);
       if(!active())return;
-      final data=await VisionFootballApi.currentRound(league,active);
+      final data=selected!=null&&VisionFootballApi.isEspnRound(selected)?await VisionFootballApi.refreshEspnRound(selected,active):await VisionFootballApi.currentRound(league,active);
       if(active())setState((){_round=selected==null?data:VisionFootballApi.retainedRound(selected)??data;_message=_round!.games.isEmpty?'No hay partidos disponibles en esta jornada.':'';});
       // Only explicit open, refresh or competition selection can recover
       // historical scores; cached matchday navigation remains network-free.
@@ -127,7 +127,7 @@ class _VisionFootballCenterState extends State<VisionFootballCenter>{
       }
       // Only a deliberate opening/refresh/league selection may use live quota.
       // The clock timer below never makes requests.
-      if(active()&&league!=141&&data.games.any((f)=>!f.finished&&DateTime.now().difference(f.kickoff).inMinutes>=-10&&DateTime.now().difference(f.kickoff).inMinutes<=180)){
+      if(active()&&!VisionFootballApi.isEspnRound(data)&&data.games.any((f)=>!f.finished&&DateTime.now().difference(f.kickoff).inMinutes>=-10&&DateTime.now().difference(f.kickoff).inMinutes<=180)){
         final settings=await VisionFootballApi.settings();
         if(settings.enabled&&active()){await VisionFootballApi.liveFixtures(active);if(active())setState((){});}
       }
@@ -144,18 +144,27 @@ class _VisionFootballCenterState extends State<VisionFootballCenter>{
     if(!_enabled||_leagues.length<2)return;
     _debounce?.cancel();
     _generation++;
-    setState((){_leagueIndex=(_leagueIndex+delta+_leagues.length)%_leagues.length;_index=-1;_round=VisionFootballApi.cachedRound(_league!);_message='';_loading=true;});
+    setState((){_leagueIndex=(_leagueIndex+delta+_leagues.length)%_leagues.length;_index=-3;_round=VisionFootballApi.cachedRound(_league!);_message='';_loading=true;});
     if(_scroll.hasClients)_scroll.jumpTo(0);
     _debounce=Timer(const Duration(milliseconds:700),()=>unawaited(_load()));
   }
-  void _changeRound(int delta){
+  Future<void> _changeRound(int delta)async{
     final round=_round;if(round==null||_loading)return;
-    final next=VisionFootballApi.adjacentRound(round,delta);if(next==null)return;
-    setState((){_round=next;_index=-2;_message='';});
-    if(_scroll.hasClients)_scroll.jumpTo(0);
+    final next=VisionFootballApi.adjacentRound(round,delta);
+    if(next!=null){setState((){_round=next;_index=-2;_message='';});if(_scroll.hasClients)_scroll.jumpTo(0);return;}
+    if(!VisionFootballApi.canLoadEspnRound(round,delta))return;
+    final generation=++_generation;
+    bool active()=>mounted&&generation==_generation&&_league==round.league&&ModalRoute.of(context)?.isCurrent==true;
+    setState((){_loading=true;_index=-2;_message='';});
+    try{final data=await VisionFootballApi.loadEspnAdjacent(round,delta,active);if(active()){setState((){_round=data;_message=data.games.isEmpty?'No hay partidos en estas fechas.':'';});if(_scroll.hasClients)_scroll.jumpTo(0);}}
+    on VisionFootballError catch(e){if(active())setState(()=>_message=e.message);}
+    catch(_){if(active())setState(()=>_message='No se pudo obtener la jornada.');}
+    finally{if(mounted&&generation==_generation)setState(()=>_loading=false);}
   }
   void _move(int delta){
-    setState(()=>_index=(_index+delta).clamp(_round==null?-1:-2,_games.length-1).toInt());
+    final options=[-3,if(_round!=null)-2,-1,for(var i=0;i<_games.length;i++)i];
+    final current=options.indexOf(_index);
+    setState(()=>_index=options[(current<0?0:current+delta).clamp(0,options.length-1).toInt()]);
     if(_index>=0&&_scroll.hasClients){
       final pos=_scroll.position;
       final offset=(_index*62.0-pos.viewportDimension/2+31).clamp(0.0,pos.maxScrollExtent).toDouble();
@@ -186,10 +195,11 @@ class _VisionFootballCenterState extends State<VisionFootballCenter>{
     }finally{_detailsOpen=false;}
   }
   void _activate(){
+    if(_index==-3)return;
     if(_index==-2){final league=_league;if(league!=null)setState(()=>_round=VisionFootballApi.cachedRound(league)??_round);return;}
     if(_index==-1){if(!_loading)unawaited(_load(keepRound:true));return;}
     final games=_games;
-    if(_index<games.length)unawaited(_details(games[_index]));
+    if(_index>=0&&_index<games.length)unawaited(_details(games[_index]));
   }
   KeyEventResult _key(FocusNode _,KeyEvent e){
     final k=e.logicalKey;
@@ -203,8 +213,8 @@ class _VisionFootballCenterState extends State<VisionFootballCenter>{
       return KeyEventResult.handled;
     }
     if(e is KeyDownEvent||e is KeyRepeatEvent){
-      if(k==LogicalKeyboardKey.arrowLeft){if(_index==-2)_changeRound(-1);else _changeLeague(-1);return KeyEventResult.handled;}
-      if(k==LogicalKeyboardKey.arrowRight){if(_index==-2)_changeRound(1);else _changeLeague(1);return KeyEventResult.handled;}
+      if(k==LogicalKeyboardKey.arrowLeft){if(_index==-2)unawaited(_changeRound(-1));else if(_index==-3)_changeLeague(-1);return KeyEventResult.handled;}
+      if(k==LogicalKeyboardKey.arrowRight){if(_index==-2)unawaited(_changeRound(1));else if(_index==-3)_changeLeague(1);return KeyEventResult.handled;}
       if(k==LogicalKeyboardKey.arrowUp){_move(-1);return KeyEventResult.handled;}
       if(k==LogicalKeyboardKey.arrowDown){_move(1);return KeyEventResult.handled;}
     }
@@ -221,15 +231,15 @@ class _VisionFootballCenterState extends State<VisionFootballCenter>{
       child:Padding(padding:const EdgeInsets.all(20),child:Column(mainAxisSize:MainAxisSize.min,children:[
         Row(children:[const Icon(Icons.sports_soccer,color:Color(0xFF90CAF9)),const SizedBox(width:10),const Expanded(child:Text('Marcadores de fútbol',style:TextStyle(color:Colors.white,fontSize:22,fontWeight:FontWeight.w700))),Text('FD: ${VisionFootballApi.dataQuota}',style:const TextStyle(color:Colors.white54,fontSize:12))]),
         const SizedBox(height:12),
-        Row(children:[
-          GestureDetector(onTap:()=>_changeLeague(-1),child:const Icon(Icons.chevron_left,color:Colors.white70)),
+        GestureDetector(onTap:()=>setState(()=>_index=-3),child:Container(padding:const EdgeInsets.symmetric(vertical:6,horizontal:10),decoration:BoxDecoration(color:_index==-3?const Color(0xFF303E51):Colors.transparent,border:Border.all(color:_index==-3?const Color(0xFF90CAF9):Colors.transparent),borderRadius:BorderRadius.circular(7)),child:Row(children:[
+          GestureDetector(onTap:()=>_changeLeague(-1),child:Icon(Icons.chevron_left,color:_index==-3?const Color(0xFF90CAF9):Colors.white70)),
           Expanded(child:Text(name,textAlign:TextAlign.center,style:const TextStyle(color:Colors.white,fontSize:20,fontWeight:FontWeight.bold))),
-          GestureDetector(onTap:()=>_changeLeague(1),child:const Icon(Icons.chevron_right,color:Colors.white70)),
-        ]),
+          GestureDetector(onTap:()=>_changeLeague(1),child:Icon(Icons.chevron_right,color:_index==-3?const Color(0xFF90CAF9):Colors.white70)),
+        ]))),
         if(_round!=null)Container(padding:const EdgeInsets.symmetric(vertical:6,horizontal:10),decoration:BoxDecoration(color:_index==-2?const Color(0xFF303E51):Colors.transparent,border:Border.all(color:_index==-2?const Color(0xFF90CAF9):Colors.transparent),borderRadius:BorderRadius.circular(7)),child:Row(children:[
-          GestureDetector(onTap:()=>_changeRound(-1),child:Icon(Icons.chevron_left,color:VisionFootballApi.adjacentRound(_round!,-1)==null?Colors.white24:const Color(0xFF90CAF9))),
+          GestureDetector(onTap:()=>_changeRound(-1),child:Icon(Icons.chevron_left,color:VisionFootballApi.adjacentRound(_round!,-1)==null&&!VisionFootballApi.canLoadEspnRound(_round!,-1)?Colors.white24:const Color(0xFF90CAF9))),
           Expanded(child:Text('${_round!.round} · ${_round!.season}/${(_round!.season+1)%100}',textAlign:TextAlign.center,style:const TextStyle(color:Color(0xFF90CAF9),fontSize:15,fontWeight:FontWeight.w600))),
-          GestureDetector(onTap:()=>_changeRound(1),child:Icon(Icons.chevron_right,color:VisionFootballApi.adjacentRound(_round!,1)==null?Colors.white24:const Color(0xFF90CAF9))),
+          GestureDetector(onTap:()=>_changeRound(1),child:Icon(Icons.chevron_right,color:VisionFootballApi.adjacentRound(_round!,1)==null&&!VisionFootballApi.canLoadEspnRound(_round!,1)?Colors.white24:const Color(0xFF90CAF9))),
         ])),
         const SizedBox(height:8),
         GestureDetector(onTap:(){if(!_loading)unawaited(_load(keepRound:true));},child:Container(
@@ -251,7 +261,7 @@ class _VisionFootballCenterState extends State<VisionFootballCenter>{
         const Divider(color:Colors.white24),
         if(_round!=null)Text('Jornada · Actualizado hace ${DateTime.now().difference(_round!.updatedAt).inMinutes.clamp(0,9999)} min',style:const TextStyle(color:Colors.white54,fontSize:11)),
         const Text('Football data provided by football-data.org · API-Football · ESPN',textAlign:TextAlign.center,style:TextStyle(color:Colors.white54,fontSize:10)),
-        const Text('↑ ↓ Seleccionar · ← → Jornada (en cabecera) / Competición · OK Jornada actual / Actualizar / Info · ATRÁS Cerrar',textAlign:TextAlign.center,style:TextStyle(color:Colors.white70,fontSize:12)),
+        const Text('↑ ↓ Seleccionar · ← → Cambiar competición o jornada en su cabecera · OK Actualizar / Info · ATRÁS Cerrar',textAlign:TextAlign.center,style:TextStyle(color:Colors.white70,fontSize:12)),
       ])),
     )));
   }
