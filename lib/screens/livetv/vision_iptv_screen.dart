@@ -4224,6 +4224,9 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
   PhysicalKeyboardKey? _listEditorBackKey;
   bool _idleClosing = false;
   bool _epgBatchReview=false;
+  bool _sportsSettingsActive=false,_sportsEditingKey=false;
+  PhysicalKeyboardKey? _sportsBackKey;
+  ModalRoute<dynamic>? _sportsBackRoute;
   ModalRoute<dynamic>? _epgManualRoute;
   PhysicalKeyboardKey? _epgManualBackKey;
 
@@ -4239,6 +4242,17 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
       return KeyEventResult.handled;
     }
     final back=event.logicalKey==LogicalKeyboardKey.goBack||event.logicalKey==LogicalKeyboardKey.escape||event.logicalKey==LogicalKeyboardKey.browserBack;
+    if(_sportsBackKey==event.physicalKey){
+      if(event is KeyUpEvent){
+        final route=_sportsBackRoute;_sportsBackKey=null;_sportsBackRoute=null;
+        if(route?.isCurrent==true)route!.navigator?.pop();
+      }
+      return KeyEventResult.handled;
+    }
+    if(back&&_sportsSettingsActive&&!_sportsEditingKey&&_consultationRoute?.isCurrent==true){
+      if(event is KeyDownEvent){_sportsBackKey=event.physicalKey;_sportsBackRoute=_consultationRoute;}
+      return KeyEventResult.handled;
+    }
     if(_epgManualBackKey==event.physicalKey){
       if(event is KeyUpEvent){
         _epgManualBackKey=null;
@@ -4280,6 +4294,25 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
 
   Future<T?> _consultationDialog<T>({required WidgetBuilder builder, Color barrierColor = Colors.black54}) async {
     final previous=_consultationRoute;
+    if(_sportsSettingsActive){
+      final origin=FocusManager.instance.primaryFocus;
+      if(barrierColor!=Colors.transparent)await _pipVisible(false);
+      if(!mounted)return null;
+      final route=DialogRoute<T>(context:context,barrierColor:barrierColor,barrierDismissible:false,builder:builder);
+      _consultationRoute=route;
+      try{
+        final result=await Navigator.of(context,rootNavigator:true).push(route);
+        await route.completed;
+        return result;
+      }finally{
+        _consultationRoute=previous;
+        if(mounted){
+          if(previous==null)await _pipVisible(!_smallVideo&&!_settingsOpen);
+          final ctx=origin?.context;
+          if(origin!=null&&ctx!=null&&ctx.mounted&&origin.canRequestFocus&&(ModalRoute.of(ctx)?.isCurrent??true))origin.requestFocus();
+        }
+      }
+    }
     if(barrierColor!=Colors.transparent)await _pipVisible(false);
     try {
       return await showDialog<T>(context: context, barrierColor: barrierColor, builder: (ctx) {
@@ -5457,7 +5490,7 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
       if(!mounted)return;
       final enabled=prefs.getBool(VisionFootballApi.enabledPref)??false;
       final choice=await _consultationDialog<int>(builder:(_)=>_VisionReminderMenu(
-        title:'Marcadores de fútbol',subtitle:'API-Football · Football-Data.org · ESPN',initialIndex:selected,
+        title:'Marcadores de fútbol',subtitle:'API-Football · Football-Data.org · ESPN',initialIndex:selected,submenuIds:const {1,2,3,5,6,7,8,10,11,13},
         rows:[
           (0,'Activar marcadores',enabled?'Sí':'No',Icons.sports_soccer),
           (1,'Clave API-Football',key.isEmpty?'Sin configurar':'Guardada · ••••••••',Icons.key),
@@ -5472,7 +5505,7 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
           (10,'Diagnóstico ESPN','Historial de consultas · sin consumo de API',Icons.info_outline),
           (11,'Almacenamiento de datos deportivos','Espacio ocupado y limpieza',Icons.storage),
           (12,'Traducir descripciones de incidencias',(prefs.getBool(VisionFootballApi.translateDescriptionsPref)??true)?'Sí':'No',Icons.translate),
-          (13,'Avisos de goles en IPTV',(prefs.getBool(VisionGoalAlerts.enabledPref)??false)?'Activados':'Desactivados',Icons.notifications_active_outlined),
+          (13,'Avisos de goles',(prefs.getBool(VisionGoalAlerts.enabledPref)??false)?'Activados':'Desactivados',Icons.notifications_active_outlined),
         ]));
       if(choice==null||!mounted)return;
       selected=choice;
@@ -5484,20 +5517,7 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
           visionDiscoverIptvChanged.value++;
         }
       }else if(choice==1){
-        final controller=TextEditingController();
-        String? value;
-        try{
-          value=await _consultationDialog<String>(builder:(ctx)=>AlertDialog(
-            backgroundColor:_iptvColors.panel,title:const Text('Clave API-Football'),
-            content:SizedBox(width:510,child:TextField(controller:controller,autofocus:true,obscureText:true,autocorrect:false,enableSuggestions:false,
-              decoration:InputDecoration(hintText:key.isEmpty?'Introduce tu clave':'Introduce una nueva clave'),
-              onSubmitted:(v)=>Navigator.pop(ctx,v.trim()))),
-            actions:[
-              if(key.isNotEmpty)TextButton(onPressed:()=>Navigator.pop(ctx,''),child:const Text('Eliminar clave')),
-              TextButton(onPressed:()=>Navigator.pop(ctx),child:const Text('Cancelar')),
-              FilledButton(onPressed:()=>Navigator.pop(ctx,controller.text.trim()),child:const Text('Guardar')),
-            ]));
-        }finally{controller.dispose();}
+        final value=await _sportsApiKey('Clave API-Football',key.isNotEmpty);
         if(!mounted)return;
         if(value!=null){
           if(value.isEmpty&&key.isEmpty)continue;
@@ -5509,20 +5529,7 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
           catch(_){if(mounted)await _consultationDialog<int>(builder:(_)=>const _VisionReminderMenu(title:'No se pudo guardar la clave',subtitle:'Comprueba el formato de la clave API.',rows:[(0,'OK','',Icons.check)]));}
         }
       }else if(choice==6){
-        final controller=TextEditingController();
-        String? value;
-        try{
-          value=await _consultationDialog<String>(builder:(ctx)=>AlertDialog(
-            backgroundColor:_iptvColors.panel,title:const Text('Clave Football-Data.org'),
-            content:SizedBox(width:510,child:TextField(controller:controller,autofocus:true,obscureText:true,autocorrect:false,enableSuggestions:false,
-              decoration:InputDecoration(hintText:dataKey.isEmpty?'Introduce tu clave':'Introduce una nueva clave'),
-              onSubmitted:(v)=>Navigator.pop(ctx,v.trim()))),
-            actions:[
-              if(dataKey.isNotEmpty)TextButton(onPressed:()=>Navigator.pop(ctx,''),child:const Text('Eliminar clave')),
-              TextButton(onPressed:()=>Navigator.pop(ctx),child:const Text('Cancelar')),
-              FilledButton(onPressed:()=>Navigator.pop(ctx,controller.text.trim()),child:const Text('Guardar')),
-            ]));
-        }finally{controller.dispose();}
+        final value=await _sportsApiKey('Clave Football-Data.org',dataKey.isNotEmpty);
         if(!mounted)return;
         if(value!=null){
           if(value.isEmpty&&dataKey.isEmpty)continue;
@@ -5535,18 +5542,22 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
         }
       }else if(choice==7){
         final future=VisionFootballApi.diagnoseData();
-        await _consultationDialog<void>(builder:(ctx)=>AlertDialog(backgroundColor:_iptvColors.panel,title:const Text('Football-Data.org'),
-          content:SizedBox(width:510,child:FutureBuilder<String>(future:future,builder:(_,snapshot)=>snapshot.connectionState==ConnectionState.done?SingleChildScrollView(child:Text(snapshot.data??'No se pudo completar la comprobación.')):const SizedBox(height:80,child:Center(child:CircularProgressIndicator())))),
-          actions:[FilledButton(autofocus:true,onPressed:()=>Navigator.pop(ctx),child:const Text('Cerrar'))]));
+        await _consultationDialog<int>(builder:(_)=>_VisionSportsDiagnosticMenu(title:'Football-Data.org',result:future));
       }else if(choice==5){
-        await VisionFootballCenter.configureFavorites(context);
+        final initial=await VisionFootballApi.favoriteLeagues();
+        if(!mounted)return;
+        final chosen=initial.toSet();
+        final saved=await _consultationDialog<bool>(builder:(_)=>_VisionSportsSettingsMenu(title:'Competiciones favoritas',subtitle:'Centro de resultados · selecciona al menos una',canSave:()=>chosen.isNotEmpty,rows:()=>[
+          for(final e in VisionFootballApi.leagues.entries)_VisionSportsSettingsRow(title:e.value,checked:chosen.contains(e.key),action:()async{if(!chosen.remove(e.key))chosen.add(e.key);}),
+        ]));
+        if(saved==true)await VisionFootballApi.saveFavoriteLeagues(VisionFootballApi.leagues.keys.where(chosen.contains).toList());
       }else if(choice==4){
         if(key.isEmpty){await _consultationDialog<int>(builder:(_)=>const _VisionReminderMenu(title:'Introduce la clave API primero',rows:[(0,'OK','',Icons.check)]));}
         else{final testing=!(prefs.getBool(VisionFootballApi.testPref)??false);await prefs.setBool(VisionFootballApi.testPref,testing);if(testing)await prefs.setBool(VisionFootballApi.enabledPref,true);visionDiscoverIptvChanged.value++;}
       }else if(choice==9){
         await VisionFootballApi.setEspnEnabled(!(prefs.getBool(VisionFootballApi.espnPref)??true));VisionGoalAlerts.settingsChanged.value++;
       }else if(choice==10){
-        await _consultationDialog<void>(builder:(ctx)=>AlertDialog(backgroundColor:_iptvColors.panel,title:const Text('Diagnóstico ESPN'),content:SizedBox(width:510,child:SingleChildScrollView(child:Text(VisionFootballApi.espnDiagnostic))),actions:[FilledButton(autofocus:true,onPressed:()=>Navigator.pop(ctx),child:const Text('Cerrar'))]));
+        await _consultationDialog<int>(builder:(_)=>_VisionSportsDiagnosticMenu(title:'Diagnóstico ESPN',result:Future.value(VisionFootballApi.espnDiagnostic)));
       }else if(choice==13){
         await _goalAlertSettings();
       }else if(choice==12){
@@ -5555,9 +5566,32 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
         await _footballStorageSettings();
       }else if(choice==2||choice==3||choice==8){
         if(!mounted)return;
-        await _consultationDialog<void>(builder:(_)=>_VisionFootballDiagnostic(live:choice==3,localDetails:choice==8));
+        final future=choice==8?Future<String>.value(VisionFootballApi.detailDiagnostic):VisionFootballApi.diagnose(live:choice==3);
+        await _consultationDialog<int>(builder:(_)=>_VisionSportsDiagnosticMenu(title:choice==8?'Diagnóstico de fichas de partidos':choice==3?'Partidos de fútbol en directo':'Comprobar conexión API',result:future));
       }
     }
+  }
+
+  Future<String?> _sportsApiKey(String title,bool existing)async{
+    final controller=TextEditingController();
+    _sportsEditingKey=true;
+    try{
+      return await _consultationDialog<String>(builder:(ctx)=>Dialog(
+        backgroundColor:_iptvColors.panel,shape:RoundedRectangleBorder(borderRadius:BorderRadius.circular(10)),
+        child:ConstrainedBox(constraints:const BoxConstraints(maxWidth:570),child:Padding(padding:const EdgeInsets.all(16),child:Column(mainAxisSize:MainAxisSize.min,crossAxisAlignment:CrossAxisAlignment.stretch,children:[
+          Text(title,style:TextStyle(color:_iptvColors.text,fontSize:20,fontWeight:FontWeight.bold)),
+          const SizedBox(height:12),
+          TextField(controller:controller,autofocus:true,obscureText:true,autocorrect:false,enableSuggestions:false,textInputAction:TextInputAction.done,
+            style:TextStyle(color:_iptvColors.text),decoration:InputDecoration(hintText:existing?'Introduce una nueva clave':'Introduce tu clave',hintStyle:TextStyle(color:_iptvColors.secondary),filled:true,fillColor:_iptvColors.button,focusedBorder:OutlineInputBorder(borderSide:BorderSide(color:_iptvColors.focus,width:2))),
+            onSubmitted:(v){if(ModalRoute.of(ctx)?.isCurrent==true)Navigator.pop(ctx,v.trim());}),
+          const SizedBox(height:12),
+          Wrap(alignment:WrapAlignment.end,spacing:8,children:[
+            if(existing)TextButton(style:_iptvDialogButtonStyle,onPressed:()=>Navigator.pop(ctx,''),child:const Text('Eliminar clave')),
+            TextButton(style:_iptvDialogButtonStyle,onPressed:()=>Navigator.pop(ctx),child:const Text('Cancelar')),
+            TextButton(style:_iptvDialogButtonStyle,onPressed:()=>Navigator.pop(ctx,controller.text.trim()),child:const Text('Guardar')),
+          ]),
+        ])))));
+    }finally{_sportsEditingKey=false;controller.dispose();}
   }
 
   Future<void> _goalAlertSettings()async{
@@ -5569,7 +5603,7 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
       final sound=prefs.getBool(VisionGoalAlerts.soundPref)??false,exclude=prefs.getBool(VisionGoalAlerts.excludePref)??true;
       final leagues=VisionGoalAlerts.selectedLeagues(prefs);
       final soundType=VisionGoalAlerts.soundType(prefs),volume=VisionGoalAlerts.soundVolume(prefs);
-      final choice=await _consultationDialog<int>(builder:(_)=>_VisionReminderMenu(title:'Avisos de goles',subtitle:'Pantallas seleccionadas · ESPN · Sin cuota de las otras API',initialIndex:selected,rows:[
+      final choice=await _consultationDialog<int>(builder:(_)=>_VisionReminderMenu(title:'Avisos de goles',subtitle:'Pantallas seleccionadas · ESPN · Sin cuota de las otras API',initialIndex:selected,submenuIds:const {1,2,5,7,9,10},rows:[
         (0,'Mostrar avisos',enabled?'Sí':'No',Icons.notifications_active_outlined),
         (1,'Frecuencia de actualización',seconds<60?'$seconds s':'${seconds~/60} min',Icons.timer),
         (2,'Duración en pantalla','$duration s',Icons.visibility),
@@ -5605,7 +5639,9 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
       if(choice==4)await prefs.setBool(VisionGoalAlerts.soundPref,!sound);
       if(choice==5){
         final chosen=leagues.toSet();
-        final saved=await _consultationDialog<bool>(builder:(ctx)=>StatefulBuilder(builder:(ctx,refresh)=>AlertDialog(backgroundColor:_iptvColors.panel,title:const Text('Competiciones para los avisos'),content:SizedBox(width:510,height:320,child:ListView(children:[for(final e in VisionFootballApi.espnCodes.entries)CheckboxListTile(autofocus:e.key==140,value:chosen.contains(e.key),title:Text(VisionFootballApi.leagues[e.key]??e.value),onChanged:(v)=>refresh((){if(v==true){chosen.add(e.key);}else{chosen.remove(e.key);}}))])),actions:[TextButton(onPressed:()=>Navigator.pop(ctx,false),child:const Text('Cancelar')),FilledButton(onPressed:()=>Navigator.pop(ctx,true),child:const Text('Guardar'))])));
+        final saved=await _consultationDialog<bool>(builder:(_)=>_VisionSportsSettingsMenu(title:'Competiciones para los avisos',subtitle:'Selecciona las competiciones que deseas monitorizar',rows:()=>[
+          for(final entry in VisionFootballApi.espnCodes.entries)_VisionSportsSettingsRow(title:VisionFootballApi.leagues[entry.key]??entry.value,checked:chosen.contains(entry.key),action:()async{if(!chosen.remove(entry.key))chosen.add(entry.key);}),
+        ]));
         if(saved==true)await prefs.setStringList(VisionGoalAlerts.leaguesPref,chosen.map((n)=>n.toString()).toList());
       }
       VisionGoalAlerts.settingsChanged.value++;
@@ -5614,18 +5650,13 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
 
   Future<void> _goalDiagnosticSettings()async{
     while(mounted){
-      final choice=await _consultationDialog<int>(builder:(ctx)=>AlertDialog(
-        backgroundColor:_iptvColors.panel,
-        title:const Text('Diagnóstico de avisos de goles'),
-        content:SizedBox(width:650,height:320,child:SingleChildScrollView(child:Text(VisionGoalAlerts.diagnostic))),
-        actions:[
-          TextButton(onPressed:()=>Navigator.pop(ctx,1),child:const Text('Borrar historial')),
-          TextButton(onPressed:()=>Navigator.pop(ctx,2),child:const Text('Actualizar')),
-          FilledButton(autofocus:true,onPressed:()=>Navigator.pop(ctx,0),child:const Text('Cerrar')),
-        ],
-      ));
+      final result=Future<String>.value(VisionGoalAlerts.diagnostic);
+      final choice=await _consultationDialog<int>(builder:(_)=>_VisionSportsDiagnosticMenu(title:'Diagnóstico de avisos de goles',result:result,actions:const [(1,'Borrar historial'),(2,'Actualizar'),(0,'Cerrar')]));
       if(choice==null||choice==0||!mounted)return;
-      if(choice==1)VisionGoalAlerts.clearDiagnostic();
+      if(choice==1){
+        final confirmed=await _consultationDialog<int>(builder:(_)=>const _VisionReminderMenu(title:'Borrar historial de avisos',subtitle:'Se reiniciarán también los contadores.',rows:[(0,'Cancelar','',Icons.close),(1,'Borrar','',Icons.delete_outline)]));
+        if(confirmed==1)VisionGoalAlerts.clearDiagnostic();
+      }
     }
   }
 
@@ -5665,7 +5696,7 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
     }
   }
 
-  bool _settingOpens(String key) => _settingsSections.contains(key) || const {'failover','remote_setup','theme','ts_storage','ts_size','seek_seconds','rec_storage','rec_files','rec_diagnostics','rec_total','rec_provider','rec_before','rec_after','rec_manage','reminder_minutes','reminders','lists','m3u','epg','smb_config'}.contains(key);
+  bool _settingOpens(String key) => _settingsSections.contains(key) || const {'sports_today','failover','remote_setup','theme','ts_storage','ts_size','seek_seconds','rec_storage','rec_files','rec_diagnostics','rec_total','rec_provider','rec_before','rec_after','rec_manage','reminder_minutes','reminders','lists','m3u','epg','smb_config'}.contains(key);
   Future<void> _activateSetting() async {
     final key = _settingKeys[_settingsIndex];
     if(key=='sports_today'){
@@ -5676,7 +5707,7 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
       var enabled=prefs.getBool(_sportsEnabledPref)??true;
       var days=_sportsDays(prefs);
       final previousReview=_epgBatchReview;
-      _epgBatchReview=true;
+      _epgBatchReview=true;_sportsSettingsActive=true;
       bool? saved;
       try{
         saved=await _consultationDialog<bool>(builder:(_)=>_VisionSportsSettingsMenu(
@@ -5692,7 +5723,7 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
             for(final sport in options)_VisionSportsSettingsRow(title:sport,checked:selected.contains(_sportKey(sport)),action:()async{final key=_sportKey(sport);if(!selected.remove(key))selected.add(key);}),
           ],
         ));
-      }finally{_epgBatchReview=previousReview;}
+      }finally{_epgBatchReview=previousReview;_sportsSettingsActive=false;_sportsBackKey=null;_sportsBackRoute=null;}
       if(saved==true){
         await prefs.setStringList(_sportsPref,options.where((s)=>selected.contains(_sportKey(s))).toList());
         await prefs.setBool(_sportsEnabledPref,enabled);
@@ -11229,36 +11260,60 @@ class _VisionRecordingListState extends State<_VisionRecordingList>{
   }
 }
 
-class _VisionFootballDiagnostic extends StatefulWidget {
-  const _VisionFootballDiagnostic({required this.live,this.localDetails=false});
-  final bool live,localDetails;
-  @override State<_VisionFootballDiagnostic> createState()=>_VisionFootballDiagnosticState();
+// Read-only sports reports share the IPTV palette and use one explicit
+// remote focus owner. Arrows scroll the report; horizontal arrows choose actions.
+class _VisionSportsDiagnosticMenu extends StatefulWidget{
+  const _VisionSportsDiagnosticMenu({required this.title,required this.result,this.actions=const [(0,'Cerrar')]});
+  final String title;
+  final Future<String> result;
+  final List<(int,String)> actions;
+  @override State<_VisionSportsDiagnosticMenu> createState()=>_VisionSportsDiagnosticMenuState();
 }
-class _VisionFootballDiagnosticState extends State<_VisionFootballDiagnostic>{
-  late final Future<String> _result=widget.localDetails?Future<String>.value(VisionFootballApi.detailDiagnostic):VisionFootballApi.diagnose(live:widget.live);
+class _VisionSportsDiagnosticMenuState extends State<_VisionSportsDiagnosticMenu>{
+  final _focus=FocusNode();
   final _scroll=ScrollController();
-  @override void dispose(){_scroll.dispose();super.dispose();}
-  @override Widget build(BuildContext context)=>Focus(
-    onKeyEvent:(_,event){
-      if(event is! KeyDownEvent&&event is! KeyRepeatEvent)return KeyEventResult.ignored;
-      final key=event.logicalKey;
-      if(key!=LogicalKeyboardKey.arrowUp&&key!=LogicalKeyboardKey.arrowDown)return KeyEventResult.ignored;
-      if(!_scroll.hasClients)return KeyEventResult.ignored;
-      final p=_scroll.position;
-      final delta=key==LogicalKeyboardKey.arrowDown?100.0:-100.0;
-      _scroll.jumpTo((p.pixels+delta).clamp(0.0,p.maxScrollExtent).toDouble());
+  late int _action=widget.actions.length-1;
+  bool _down=false;
+  @override void dispose(){_focus.dispose();_scroll.dispose();super.dispose();}
+  void _close(int? result){if(ModalRoute.of(context)?.isCurrent==true)Navigator.pop(context,result);}
+  KeyEventResult _key(FocusNode _,KeyEvent event){
+    final k=event.logicalKey;
+    if(k==LogicalKeyboardKey.goBack||k==LogicalKeyboardKey.escape||k==LogicalKeyboardKey.browserBack){if(event is KeyUpEvent)_close(null);return KeyEventResult.handled;}
+    if(k==LogicalKeyboardKey.select||k==LogicalKeyboardKey.enter||k==LogicalKeyboardKey.numpadEnter||k==LogicalKeyboardKey.space){
+      if(event is KeyDownEvent)_down=true;
+      if(event is KeyUpEvent&&_down){_down=false;_close(widget.actions[_action].$1);}
       return KeyEventResult.handled;
-    },
-    child:AlertDialog(
-      backgroundColor:_iptvColors.panel,
-      title:Text(widget.localDetails?'Diagnóstico de fichas de partidos':widget.live?'Partidos de fútbol en directo':'Comprobar conexión API'),
-      content:SizedBox(width:560,child:FutureBuilder<String>(future:_result,builder:(_,snapshot){
-        if(snapshot.connectionState!=ConnectionState.done)return const Row(children:[SizedBox(width:24,height:24,child:CircularProgressIndicator()),SizedBox(width:16),Text('Consultando API-Football…')]);
-        return Scrollbar(controller:_scroll,thumbVisibility:true,child:SingleChildScrollView(controller:_scroll,child:Text(snapshot.data??'No se pudo completar la consulta.')));
-      })),
-      actions:[TextButton(autofocus:true,style:_iptvDialogButtonStyle,onPressed:()=>Navigator.pop(context),child:const Text('Cerrar'))],
-    ),
-  );
+    }
+    if(event is KeyDownEvent||event is KeyRepeatEvent){
+      if(k==LogicalKeyboardKey.arrowLeft||k==LogicalKeyboardKey.arrowRight){setState(()=>_action=(_action+(k==LogicalKeyboardKey.arrowLeft?-1:1)).clamp(0,widget.actions.length-1).toInt());return KeyEventResult.handled;}
+      if(k==LogicalKeyboardKey.arrowUp||k==LogicalKeyboardKey.arrowDown){
+        if(_scroll.hasClients){final p=_scroll.position;_scroll.jumpTo((p.pixels+(k==LogicalKeyboardKey.arrowDown?96:-96)).clamp(0.0,p.maxScrollExtent).toDouble());}
+        return KeyEventResult.handled;
+      }
+    }
+    return KeyEventResult.ignored;
+  }
+  @override Widget build(BuildContext context){
+    final screen=MediaQuery.sizeOf(context);
+    return Dialog(backgroundColor:_iptvColors.panel,shape:RoundedRectangleBorder(borderRadius:BorderRadius.circular(10)),insetPadding:const EdgeInsets.symmetric(horizontal:32,vertical:18),
+      child:Focus(focusNode:_focus,autofocus:true,onKeyEvent:_key,child:SizedBox(width:(screen.width*.78).clamp(280.0,720.0).toDouble(),height:(screen.height*.78).clamp(220.0,480.0).toDouble(),
+        child:Padding(padding:const EdgeInsets.all(16),child:Column(crossAxisAlignment:CrossAxisAlignment.stretch,children:[
+          Text(widget.title,style:TextStyle(color:_iptvColors.text,fontSize:20,fontWeight:FontWeight.bold)),
+          const SizedBox(height:12),
+          Expanded(child:FutureBuilder<String>(future:widget.result,builder:(_,snapshot){
+            if(snapshot.connectionState!=ConnectionState.done)return Center(child:Text('Consultando…',style:TextStyle(color:_iptvColors.secondary)));
+            return Scrollbar(controller:_scroll,thumbVisibility:true,child:SingleChildScrollView(controller:_scroll,padding:const EdgeInsets.only(right:12),child:Text(snapshot.data??'No se pudo completar la consulta.',style:TextStyle(color:_iptvColors.text,fontSize:14,height:1.35))));
+          })),
+          const SizedBox(height:12),
+          Row(mainAxisAlignment:MainAxisAlignment.end,children:[
+            for(var i=0;i<widget.actions.length;i++)Flexible(child:GestureDetector(onTap:()=>_close(widget.actions[i].$1),child:Container(margin:const EdgeInsets.only(left:8),padding:const EdgeInsets.symmetric(horizontal:14,vertical:11),
+              decoration:BoxDecoration(color:i==_action?_iptvColors.focus:_iptvColors.button,borderRadius:BorderRadius.circular(7)),
+              child:Text(widget.actions[i].$2,maxLines:1,overflow:TextOverflow.ellipsis,style:TextStyle(color:i==_action?_iptvColors.focusedText:_iptvColors.text,fontSize:14,fontWeight:FontWeight.w600))))),
+          ]),
+          const SizedBox(height:6),
+          Text('↑↓ Desplazar · ←→ Botones · OK Seleccionar · Atrás Volver',style:TextStyle(color:_iptvColors.secondary,fontSize:12)),
+        ])))));
+  }
 }
 
 // Shared TV-first selector: a single focus owner, compact scrolling rows,
@@ -11271,9 +11326,10 @@ class _VisionSportsSettingsRow{
   final Future<void> Function() action;
 }
 class _VisionSportsSettingsMenu extends StatefulWidget{
-  const _VisionSportsSettingsMenu({required this.title,this.subtitle='',required this.rows});
+  const _VisionSportsSettingsMenu({required this.title,this.subtitle='',required this.rows,this.canSave});
   final String title,subtitle;
   final List<_VisionSportsSettingsRow> Function() rows;
+  final bool Function()? canSave;
   @override State<_VisionSportsSettingsMenu> createState()=>_VisionSportsSettingsMenuState();
 }
 class _VisionSportsSettingsMenuState extends State<_VisionSportsSettingsMenu>{
@@ -11292,13 +11348,13 @@ class _VisionSportsSettingsMenuState extends State<_VisionSportsSettingsMenu>{
   }
   void _move(int delta){
     final count=widget.rows().length;
-    if(count==0)return;
-    setState((){if(_footer>=0){_footer=-1;}else if(delta>0&&_index==count-1){_footer=0;}else{_index=(_index+delta).clamp(0,count-1).toInt();}});
+    if(count==0){setState(()=>_footer=0);return;}
+    setState((){if(_footer>=0){if(delta<0)_footer=-1;}else if(delta>0&&_index==count-1){_footer=0;}else{_index=(_index+delta).clamp(0,count-1).toInt();}});
     _reveal();
   }
   Future<void> _activate()async{
     if(_busy||!mounted)return;
-    if(_footer>=0){Navigator.pop(context,_footer==1);return;}
+    if(_footer>=0){if(_footer==0||(widget.canSave?.call()??true))Navigator.pop(context,_footer==1);return;}
     final rows=widget.rows();
     if(_index>=rows.length)return;
     _busy=true;
@@ -11330,10 +11386,11 @@ class _VisionSportsSettingsMenuState extends State<_VisionSportsSettingsMenu>{
     final rows=widget.rows(),screen=MediaQuery.sizeOf(context);
     Widget button(int i,String label){
       final focused=_footer==i;
-      return GestureDetector(onTap:(){if(!_busy)Navigator.pop(context,i==1);},child:Container(
+      final allowed=i==0||(widget.canSave?.call()??true);
+      return GestureDetector(onTap:(){if(!_busy&&allowed)Navigator.pop(context,i==1);},child:Container(
         constraints:const BoxConstraints(minWidth:132,minHeight:42),alignment:Alignment.center,
         decoration:BoxDecoration(color:focused?_iptvColors.focus:_iptvColors.button,borderRadius:BorderRadius.circular(7)),
-        child:Text(label,style:TextStyle(color:focused?_iptvColors.focusedText:_iptvColors.text,fontSize:15,fontWeight:FontWeight.w600))));
+        child:Text(label,style:TextStyle(color:!allowed?_iptvColors.secondary:focused?_iptvColors.focusedText:_iptvColors.text,fontSize:15,fontWeight:FontWeight.w600))));
     }
     return Dialog(backgroundColor:_iptvColors.panel,shape:RoundedRectangleBorder(borderRadius:BorderRadius.circular(10)),insetPadding:const EdgeInsets.symmetric(horizontal:32,vertical:18),
       child:Focus(focusNode:_focus,autofocus:true,onKeyEvent:_key,child:SizedBox(
