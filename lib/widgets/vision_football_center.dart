@@ -94,6 +94,16 @@ class _VisionFootballCenterState extends State<VisionFootballCenter>{
       if(!active())return;
       final data=await VisionFootballApi.currentRound(league,active);
       if(active())setState((){_round=selected==null?data:VisionFootballApi.retainedRound(selected)??data;_message=_round!.games.isEmpty?'No hay partidos disponibles en esta jornada.':'';});
+      // Recover recent missing finals from the shared date-window endpoint.
+      // No new API-Football requests, and never on the clock timer.
+      final now=DateTime.now();
+      if(active()&&_round!=null&&VisionFootballApi.mergeLive(_round!).any((f){
+        final age=now.difference(f.kickoff);
+        return !f.finished&&const {'NS','1H','2H','HT','LIVE','ET','BT','P'}.contains(f.status)&&age.inMinutes>=150&&age.inHours<36;
+      })){
+        await VisionFootballApi.fallbackFixtures(active);
+        if(active())setState((){});
+      }
       // Only a deliberate opening/refresh/league selection may use live quota.
       // The clock timer below never makes requests.
       if(active()&&data.games.any((f)=>!f.finished&&DateTime.now().difference(f.kickoff).inMinutes>=-10&&DateTime.now().difference(f.kickoff).inMinutes<=180)){

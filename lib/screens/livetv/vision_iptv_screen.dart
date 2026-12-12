@@ -5346,41 +5346,40 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
       final group=options.putIfAbsent(key,()=>{});
       group[ck]=(name:e.competition,count:(group[ck]?.count??0)+1);
     }
-    final exclusions=_readIptvMap(prefs.getString(_sportsCompetitionPref));
+    final original=_readIptvMap(prefs.getString(_sportsCompetitionPref));
+    final exclusions=<String,Set<String>>{for(final e in original.entries)if(e.value is List)e.key:(e.value as List).whereType<String>().toSet()};
     for(final key in selected){
-      final old=exclusions[key];
-      if(old is List&&old.isNotEmpty)options.putIfAbsent(key,()=>{});
+      options.putIfAbsent(key,()=>{});
       names.putIfAbsent(key,()=>_sportsDefaults.where((s)=>_sportKey(s)==key).firstOrNull??key);
     }
-    if(options.isEmpty){await _consultationDialog<int>(builder:(_)=>const _VisionReminderMenu(title:'No hay competiciones en la EPG',subtitle:'Actualiza la guía o amplía los días de programación.',rows:[(0,'OK','',Icons.check)]));return;}
-    while(mounted){
-      final keys=options.keys.toList()..sort();
-      final selectedSport=await _consultationDialog<int>(builder:(_)=>_VisionReminderMenu(title:'Competiciones en Discover',subtitle:'Datos locales de la EPG · Sin consultas API',rows:[
-        for(var i=0;i<keys.length;i++)(i,names[keys[i]]??keys[i],'${options[keys[i]]!.length} competiciones',Icons.sports_soccer),
-        (-1,'Cerrar','',Icons.close),
-      ]));
-      if(!mounted||selectedSport==null||selectedSport<0)return;
-      final key=keys[selectedSport],catalogue=options[key]!;
-      final previous=exclusions[key];
-      final hidden=previous is List?previous.whereType<String>().toSet():<String>{};
-      final visibleKeys=catalogue.keys.toList()..sort();
-      final saved=await _consultationDialog<bool>(builder:(ctx)=>StatefulBuilder(builder:(ctx,refresh)=>AlertDialog(
-        backgroundColor:_iptvColors.panel,title:Text(names[key]??key),
-        content:SizedBox(width:560,height:(MediaQuery.sizeOf(ctx).height*.55).clamp(180.0,430.0).toDouble(),child:Column(children:[
-          CheckboxListTile(autofocus:true,value:hidden.isEmpty,title:const Text('Todas las competiciones'),onChanged:(v)=>refresh((){if(v==true){hidden.clear();}else{hidden.addAll(visibleKeys);}})),
-          const Divider(),
-          Expanded(child:ListView(children:[
-            for(final ck in visibleKeys)CheckboxListTile(value:!hidden.contains(ck),title:Text(catalogue[ck]!.name),subtitle:Text('${catalogue[ck]!.count} eventos'),onChanged:(v)=>refresh((){if(v==true){hidden.remove(ck);}else{hidden.add(ck);}})),
-            if(visibleKeys.isEmpty)const Text('No hay eventos actuales. Activa todas para restablecer el filtro.'),
-          ])),
-        ])),
-        actions:[TextButton(onPressed:()=>Navigator.pop(ctx,false),child:const Text('Cancelar')),FilledButton(onPressed:()=>Navigator.pop(ctx,true),child:const Text('Guardar'))],
-      )));
-      if(saved==true){
-        if(hidden.isEmpty){exclusions.remove(key);}else{exclusions[key]=hidden.toList();}
-        await prefs.setString(_sportsCompetitionPref,jsonEncode(exclusions));
-        visionDiscoverIptvChanged.value++;
-      }
+    final keys=options.keys.toList()..sort();
+    final saved=await _consultationDialog<bool>(builder:(_)=>_VisionSportsSettingsMenu(
+      title:'Competiciones en Discover',subtitle:'Selecciona un deporte para configurar sus competiciones',
+      rows:()=>[
+        for(final key in keys)_VisionSportsSettingsRow(
+          title:names[key]??key,subtitle:'${options[key]!.length} competiciones · ${exclusions[key]?.length??0} excluidas',
+          icon:Icons.emoji_events_outlined,
+          action:()async{
+            final catalogue=options[key]!;
+            final hidden=<String>{...?exclusions[key]};
+            final visibleKeys=catalogue.keys.toList()..sort();
+            final confirmed=await _consultationDialog<bool>(builder:(_)=>_VisionSportsSettingsMenu(
+              title:names[key]??key,subtitle:visibleKeys.isEmpty?'No hay competiciones actuales en la EPG.':'Desmarca solo las competiciones que no quieras mostrar.',
+              rows:()=>[
+                _VisionSportsSettingsRow(title:'Todas las competiciones',checked:hidden.isEmpty,
+                  action:()async{if(hidden.isEmpty&&visibleKeys.isNotEmpty){hidden.addAll(visibleKeys);}else{hidden.clear();}}),
+                for(final ck in visibleKeys)_VisionSportsSettingsRow(title:catalogue[ck]!.name,subtitle:'${catalogue[ck]!.count} eventos',checked:!hidden.contains(ck),
+                  action:()async{if(!hidden.remove(ck))hidden.add(ck);}),
+              ],
+            ));
+            if(confirmed==true){if(hidden.isEmpty){exclusions.remove(key);}else{exclusions[key]=hidden;}}
+          },
+        ),
+      ],
+    ));
+    if(saved==true){
+      await prefs.setString(_sportsCompetitionPref,jsonEncode({for(final e in exclusions.entries)if(e.value.isNotEmpty)e.key:e.value.toList()}));
+      visionDiscoverIptvChanged.value++;
     }
   }
 
@@ -5496,18 +5495,19 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
       _epgBatchReview=true;
       bool? saved;
       try{
-        saved=await _consultationDialog<bool>(builder:(ctx)=>StatefulBuilder(builder:(ctx,refresh)=>AlertDialog(
-          backgroundColor:_iptvColors.panel,title:const Text('Deportes'),
-          content:SizedBox(width:560,height:(MediaQuery.sizeOf(ctx).height*.60).clamp(180.0,450.0).toDouble(),child:Column(children:[
-            CheckboxListTile(autofocus:true,value:enabled,title:const Text('Mostrar fila en Discover'),onChanged:(v)=>refresh(()=>enabled=v??false)),
-            ListTile(title:const Text('Días de programación'),subtitle:Text(days==1?'Solo hoy':'$days días (incluido hoy)'),trailing:const Icon(Icons.chevron_right),onTap:()async{final choice=await showDialog<int>(context:ctx,builder:(_)=>_VisionReminderMenu(title:'Días de programación',rows:[for(final n in [1,3,5,7])(n,n==1?'Solo hoy':'$n días (incluido hoy)',n==days?'Actual':'',Icons.calendar_today)]));if(choice!=null&&ctx.mounted)refresh(()=>days=choice);}),
-            ListTile(title:const Text('Marcadores de fútbol'),subtitle:const Text('API-Football · Football-Data.org'),trailing:const Icon(Icons.chevron_right),onTap:()async{await _footballSettings();}),
-            ListTile(title:const Text('Competiciones en Discover'),subtitle:const Text('Filtrar por deporte y competición de la EPG'),trailing:const Icon(Icons.chevron_right),onTap:()async{await _competitionSettings(selected,days);}),
-            const Divider(),
-            Expanded(child:ListView(children:[for(final s in options)CheckboxListTile(value:selected.contains(_sportKey(s)),title:Text(s),onChanged:(v)=>refresh((){if(v==true){selected.add(_sportKey(s));}else{selected.remove(_sportKey(s));}}))])),
-          ])),
-          actions:[TextButton(onPressed:()=>Navigator.pop(ctx,false),child:const Text('Cancelar')),FilledButton(onPressed:()=>Navigator.pop(ctx,true),child:const Text('Guardar'))],
-        )));
+        saved=await _consultationDialog<bool>(builder:(_)=>_VisionSportsSettingsMenu(
+          title:'Deportes',subtitle:'Personaliza la fila de deportes de Discover',
+          rows:()=>[
+            _VisionSportsSettingsRow(title:'Mostrar fila en Discover',checked:enabled,action:()async{enabled=!enabled;}),
+            _VisionSportsSettingsRow(title:'Días de programación',subtitle:days==1?'Solo hoy':'$days días (incluido hoy)',icon:Icons.calendar_today,action:()async{
+              final choice=await _consultationDialog<int>(builder:(_)=>_VisionReminderMenu(title:'Días de programación',rows:[for(final n in [1,3,5,7])(n,n==1?'Solo hoy':'$n días (incluido hoy)',n==days?'Actual':'',Icons.calendar_today)]));
+              if(choice!=null)days=choice;
+            }),
+            _VisionSportsSettingsRow(title:'Marcadores de fútbol',icon:Icons.scoreboard_outlined,action:_footballSettings),
+            _VisionSportsSettingsRow(title:'Competiciones en Discover',icon:Icons.emoji_events_outlined,action:()async{await _competitionSettings(selected,days);}),
+            for(final sport in options)_VisionSportsSettingsRow(title:sport,checked:selected.contains(_sportKey(sport)),action:()async{final key=_sportKey(sport);if(!selected.remove(key))selected.add(key);}),
+          ],
+        ));
       }finally{_epgBatchReview=previousReview;}
       if(saved==true){
         await prefs.setStringList(_sportsPref,options.where((s)=>selected.contains(_sportKey(s))).toList());
@@ -11071,6 +11071,113 @@ class _VisionFootballDiagnosticState extends State<_VisionFootballDiagnostic>{
       actions:[TextButton(autofocus:true,style:_iptvDialogButtonStyle,onPressed:()=>Navigator.pop(context),child:const Text('Cerrar'))],
     ),
   );
+}
+
+// Shared TV-first selector: a single focus owner, compact scrolling rows,
+// and an always visible action footer independent from list length.
+class _VisionSportsSettingsRow{
+  const _VisionSportsSettingsRow({required this.title,this.subtitle='',this.checked,this.icon=Icons.chevron_right,required this.action});
+  final String title,subtitle;
+  final bool? checked;
+  final IconData icon;
+  final Future<void> Function() action;
+}
+class _VisionSportsSettingsMenu extends StatefulWidget{
+  const _VisionSportsSettingsMenu({required this.title,this.subtitle='',required this.rows});
+  final String title,subtitle;
+  final List<_VisionSportsSettingsRow> Function() rows;
+  @override State<_VisionSportsSettingsMenu> createState()=>_VisionSportsSettingsMenuState();
+}
+class _VisionSportsSettingsMenuState extends State<_VisionSportsSettingsMenu>{
+  final _focus=FocusNode();
+  final _scroll=ScrollController();
+  int _index=0,_footer=-1;
+  bool _selectDown=false,_busy=false;
+  static const _extent=48.0;
+  @override void dispose(){_focus.dispose();_scroll.dispose();super.dispose();}
+  void _reveal(){
+    if(!_scroll.hasClients)return;
+    final p=_scroll.position;
+    final top=_index*_extent,bottom=top+_extent;
+    final target=top<p.pixels?top:bottom>p.pixels+p.viewportDimension?bottom-p.viewportDimension:p.pixels;
+    _scroll.jumpTo(target.clamp(0.0,p.maxScrollExtent).toDouble());
+  }
+  void _move(int delta){
+    final count=widget.rows().length;
+    if(count==0)return;
+    setState((){if(_footer>=0){_footer=-1;}else if(delta>0&&_index==count-1){_footer=0;}else{_index=(_index+delta).clamp(0,count-1).toInt();}});
+    _reveal();
+  }
+  Future<void> _activate()async{
+    if(_busy||!mounted)return;
+    if(_footer>=0){Navigator.pop(context,_footer==1);return;}
+    final rows=widget.rows();
+    if(_index>=rows.length)return;
+    _busy=true;
+    try{await rows[_index].action();}finally{
+      _busy=false;
+      if(mounted){setState((){});if(ModalRoute.of(context)?.isCurrent==true)_focus.requestFocus();WidgetsBinding.instance.addPostFrameCallback((_){if(mounted)_reveal();});}
+    }
+  }
+  KeyEventResult _key(FocusNode _,KeyEvent event){
+    final k=event.logicalKey;
+    if(k==LogicalKeyboardKey.goBack||k==LogicalKeyboardKey.escape||k==LogicalKeyboardKey.browserBack){
+      if(event is KeyUpEvent&&!_busy)Navigator.pop(context,false);
+      return KeyEventResult.handled;
+    }
+    if(_busy)return KeyEventResult.handled;
+    if(k==LogicalKeyboardKey.select||k==LogicalKeyboardKey.enter||k==LogicalKeyboardKey.numpadEnter||k==LogicalKeyboardKey.space){
+      if(event is KeyDownEvent)_selectDown=true;
+      if(event is KeyUpEvent&&_selectDown){_selectDown=false;unawaited(_activate());}
+      return KeyEventResult.handled;
+    }
+    if(event is KeyDownEvent||event is KeyRepeatEvent){
+      if(k==LogicalKeyboardKey.arrowUp||k==LogicalKeyboardKey.arrowDown){_move(k==LogicalKeyboardKey.arrowUp?-1:1);return KeyEventResult.handled;}
+      if(k==LogicalKeyboardKey.arrowRight){setState(()=>_footer=_footer<0?0:1);return KeyEventResult.handled;}
+      if(k==LogicalKeyboardKey.arrowLeft){setState(()=>_footer=_footer==1?0:-1);return KeyEventResult.handled;}
+    }
+    return KeyEventResult.ignored;
+  }
+  @override Widget build(BuildContext context){
+    final rows=widget.rows(),screen=MediaQuery.sizeOf(context);
+    Widget button(int i,String label){
+      final focused=_footer==i;
+      return GestureDetector(onTap:(){if(!_busy)Navigator.pop(context,i==1);},child:Container(
+        constraints:const BoxConstraints(minWidth:132,minHeight:42),alignment:Alignment.center,
+        decoration:BoxDecoration(color:focused?_iptvColors.focus:_iptvColors.button,borderRadius:BorderRadius.circular(7)),
+        child:Text(label,style:TextStyle(color:focused?_iptvColors.focusedText:_iptvColors.text,fontSize:15,fontWeight:FontWeight.w600))));
+    }
+    return Dialog(backgroundColor:_iptvColors.panel,shape:RoundedRectangleBorder(borderRadius:BorderRadius.circular(10)),insetPadding:const EdgeInsets.symmetric(horizontal:32,vertical:18),
+      child:Focus(focusNode:_focus,autofocus:true,onKeyEvent:_key,child:SizedBox(
+        width:screen.width*.72>720?720:screen.width*.72,
+        height:(screen.height*.88).clamp(260.0,640.0).toDouble(),
+        child:Padding(padding:const EdgeInsets.all(16),child:Column(crossAxisAlignment:CrossAxisAlignment.stretch,children:[
+          Text(widget.title,style:TextStyle(color:_iptvColors.text,fontSize:22,fontWeight:FontWeight.bold)),
+          if(widget.subtitle.isNotEmpty)Text(widget.subtitle,maxLines:2,overflow:TextOverflow.ellipsis,style:TextStyle(color:_iptvColors.secondary,fontSize:13)),
+          const SizedBox(height:10),
+          Expanded(child:Scrollbar(controller:_scroll,thumbVisibility:rows.length*_extent>screen.height*.55,child:ListView.builder(
+            controller:_scroll,itemExtent:_extent,itemCount:rows.length,itemBuilder:(_,i){
+              final row=rows[i],focused=_footer<0&&_index==i;
+              final fg=focused?_iptvColors.focusedText:_iptvColors.text;
+              return GestureDetector(onTap:(){if(_busy)return;setState((){_index=i;_footer=-1;});unawaited(_activate());},child:Container(
+                margin:const EdgeInsets.only(bottom:4),padding:const EdgeInsets.symmetric(horizontal:12),
+                decoration:BoxDecoration(color:focused?_iptvColors.focus:_iptvColors.button,borderRadius:BorderRadius.circular(7)),
+                child:Row(children:[
+                  Icon(row.checked==null?row.icon:(row.checked! ? Icons.check_box : Icons.check_box_outline_blank),color:fg,size:21),
+                  const SizedBox(width:10),
+                  Expanded(child:Column(mainAxisAlignment:MainAxisAlignment.center,crossAxisAlignment:CrossAxisAlignment.start,children:[
+                    Text(row.title,maxLines:1,overflow:TextOverflow.ellipsis,style:TextStyle(color:fg,fontSize:15)),
+                    if(row.subtitle.isNotEmpty)Text(row.subtitle,maxLines:1,overflow:TextOverflow.ellipsis,style:TextStyle(color:focused?_iptvColors.focusedText:_iptvColors.secondary,fontSize:11)),
+                  ])),
+                  if(row.checked==null)Icon(Icons.chevron_right,color:fg,size:20),
+                ])));
+            }))),
+          const SizedBox(height:10),
+          Row(mainAxisAlignment:MainAxisAlignment.end,children:[button(0,'Cancelar'),const SizedBox(width:10),button(1,'Guardar')]),
+          const SizedBox(height:6),
+          Text('↑↓ Lista · → Botones · ← Volver a la lista · OK Seleccionar · Atrás Cancelar',maxLines:2,style:TextStyle(color:_iptvColors.secondary,fontSize:12)),
+        ])))));
+  }
 }
 
 class _VisionReminderMenu extends StatefulWidget {

@@ -58,4 +58,30 @@ void main() {
     expect(VisionFootballFixture.match([finalScore], 'Real Madrid - Barcelona',
       kickoff, end, recordDiagnostic: false, allowFinished: true), same(finalScore));
   });
+  test('a valid final takes precedence over a later observation of a live score', () {
+    final live = fixture(observed: time.add(const Duration(hours: 2)));
+    final completed = fixture(provider: 'Football-Data.org', status: 'FT',
+      home: 2, sourceTime: time.add(const Duration(hours: 1)));
+    expect(VisionFootballApi.preferScore(live, completed), same(completed));
+  });
+
+  test('a newer confirmed final can correct a previous final', () {
+    final old = fixture(provider: 'Football-Data.org', status: 'FT',
+      home: 2, sourceTime: time);
+    final corrected = fixture(provider: 'Football-Data.org', status: 'FT',
+      home: 1, sourceTime: time.add(const Duration(minutes: 5)));
+    expect(VisionFootballApi.preferScore(old, corrected), same(corrected));
+  });
+
+  test('persistent final cache preserves the result and rejects live records', () {
+    final original = fixture(provider: 'Football-Data.org', status: 'FT',
+      home: 2, sourceTime: time);
+    final restored = VisionFootballFixture.fromFinalCache(original.toFinalCache());
+    expect(restored?.scoreText, original.scoreText);
+    expect(restored?.kickoff, original.kickoff);
+    expect(restored?.sourceUpdatedAt, original.sourceUpdatedAt);
+    expect(restored?.finished, true);
+    expect(VisionFootballFixture.fromFinalCache(fixture().toFinalCache()), isNull);
+  });
+
 }

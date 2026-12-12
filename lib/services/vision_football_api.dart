@@ -54,8 +54,75 @@ class VisionFootballApi {
   static Future<void> rememberLeague(int id)async{final p=await SharedPreferences.getInstance();await p.setInt(lastLeaguePref,id);}
   static int get currentEuropeanSeason{final now=DateTime.now();return now.month>=7?now.year:now.year-1;}
   static VisionFootballRound? cachedRound(int league)=>_dataRoundCache[league];
+  static Future<File> _finalFile()async=>File('${(await getApplicationSupportDirectory()).path}/vision_football_final_results_v1.json');
+  static final _finalResults=<String,VisionFootballFixture>{};
+  static Future<void>? _finalLoad;
+  static Future<void> _finalWrite=Future<void>.value();
+  static String _finalKey(VisionFootballFixture f)=>'${f.provider}:${f.id}';
+  static bool _sameResult(VisionFootballFixture a,VisionFootballFixture b){
+    if(a.leagueId==null||a.leagueId!=b.leagueId)return false;
+    if(a.provider==b.provider&&a.id==b.id)return true;
+    return a.kickoff.difference(b.kickoff).inMinutes.abs()<=20&&VisionFootballFixture.sameTeams(a,b);
+  }
+  static Future<void> loadFinalResults()=>_finalLoad??=_readFinalResults();
+  static Future<void> _readFinalResults()async{
+    try{
+      final file=await _finalFile();
+      if(!await file.exists())return;
+      final rows=jsonDecode(await file.readAsString());
+      if(rows is! List)return;
+      final cutoff=DateTime.now().subtract(const Duration(days:400));
+      for(final row in rows.whereType<Map>()){
+        final f=VisionFootballFixture.fromFinalCache(row);
+        if(f!=null&&!f.kickoff.isBefore(cutoff))_finalResults[_finalKey(f)]=f;
+      }
+    }catch(_){}
+  }
+  static Future<void> _rememberFinalResults(Iterable<VisionFootballFixture> fixtures)async{
+    await loadFinalResults();
+    var changed=false;
+    final cutoff=DateTime.now().subtract(const Duration(days:400));
+    for(final f in fixtures){
+      if(!f.finished||!f.hasScore||f.leagueId==null||f.kickoff.isBefore(cutoff))continue;
+      final key=_finalKey(f),old=_finalResults[key];
+      if(old!=null){
+        if(!identical(preferScore(old,f),f))continue;
+        if(old.homeGoals==f.homeGoals&&old.awayGoals==f.awayGoals&&old.status==f.status&&old.sourceUpdatedAt==f.sourceUpdatedAt)continue;
+      }
+      _finalResults[key]=f;changed=true;
+    }
+    if(!changed)return;
+    _finalResults.removeWhere((_,f)=>f.kickoff.isBefore(cutoff));
+    if(_finalResults.length>6000){
+      final keys=_finalResults.keys.toList()..sort((a,b)=>_finalResults[b]!.kickoff.compareTo(_finalResults[a]!.kickoff));
+      for(final key in keys.skip(6000)){_finalResults.remove(key);}
+    }
+    _finalWrite=_finalWrite.then((_)async{
+      try{
+        final file=await _finalFile();
+        await file.parent.create(recursive:true);
+        final temp=File('${file.path}.tmp');
+        await temp.writeAsString(jsonEncode(_finalResults.values.map((f)=>f.toFinalCache()).toList()),flush:true);
+        await temp.rename(file.path);
+      }catch(_){}
+    });
+    await _finalWrite;
+  }
+  static VisionFootballFixture _withFinalResult(VisionFootballFixture base){
+    if(base.leagueId==null)return base;
+    var selected=base;
+    // Provider-specific IDs are never compared across providers.
+    final exact=_finalResults[_finalKey(base)];
+    if(exact!=null)selected=preferScore(selected,exact)??selected;
+    for(final f in _finalResults.values){
+      if(f.provider!=base.provider&&_sameResult(f,base))selected=preferScore(selected,f)??selected;
+    }
+    return selected;
+  }
   static List<VisionFootballFixture> mergeLive(VisionFootballRound round)=>[for(final f in round.games) _mergeDataMatch(f,round.league)];
   static VisionFootballFixture _mergeDataMatch(VisionFootballFixture base,int league){
+    final remembered=_withFinalResult(base);
+    if(remembered.finished&&remembered.hasScore)return remembered;
     if(DateTime.now().isBefore(base.kickoff.subtract(const Duration(minutes:10))))return base;
     bool same(VisionFootballFixture f)=>f.leagueId==league&&f.kickoff.difference(base.kickoff).inMinutes.abs()<=20&&VisionFootballFixture.sameTeams(f,base);
     final data=_dataFallback.where(same).toList();
@@ -104,6 +171,7 @@ class VisionFootballApi {
     }on VisionFootballError catch(e){return e.message;}catch(_){return 'No se pudo completar la comprobación.';}
   }
   static Future<VisionFootballRound> currentRound(int league,bool Function() active)async{
+    await loadFinalResults();
     final code=dataCodes[league];
     if(code==null)throw const VisionFootballError('Competición no disponible en Football-Data.org.');
     final cached=_dataRoundCache[league];
@@ -121,6 +189,8 @@ class VisionFootballApi {
       groups.putIfAbsent((stage:row['stage']?.toString()??'',day:_number(row['matchday']),season:year??currentEuropeanSeason),()=>[]).add(f);
     }
     if(groups.isEmpty)throw const VisionFootballError('No hay partidos válidos.');
+    await _rememberFinalResults(groups.values.expand((games)=>games));
+    if(!active())throw const VisionFootballError('Consulta cancelada.');
     final now=DateTime.now();
     // Use the main cluster of fixtures, rather than the provider matchday
     // counter or a single rescheduled fixture.
@@ -205,6 +275,8 @@ class VisionFootballApi {
         final f=VisionFootballFixture.parseData(row,league);
         if(f!=null&&(f.live||f.finished)&&f.hasScore)fixtures.add(f);
       }
+      await _rememberFinalResults(fixtures);
+      if(generation!=_dataGeneration)return const [];
       _fallbackDiagnostic='Football-Data.org · ${_localTime(DateTime.now())} · ${fixtures.length} marcadores válidos.';
       return _dataFallback=List.unmodifiable(fixtures);
     }on VisionFootballError catch(e){
@@ -222,6 +294,8 @@ class VisionFootballApi {
     if(candidate==null||!candidate.hasScore)return previous;
     if(!previous.hasScore)return candidate;
     if(previous.finished&&!candidate.finished)return previous;
+    // A confirmed final takes precedence over an incomplete phase.
+    if(candidate.finished&&!previous.finished)return candidate;
     if(previous.live&&!candidate.live&&!candidate.finished)return previous;
     if(previous.provider==candidate.provider){
       final old=previous.sourceUpdatedAt??previous.updatedAt;
@@ -242,9 +316,16 @@ class VisionFootballApi {
 
   static Future<VisionFootballFixture?> scoreForEvent(List<VisionFootballFixture> primary,String title,DateTime start,DateTime stop,VisionFootballFixture? prior,bool Function() active)async{
     if(!active())return null;
+    await loadFinalResults();
+    if(!active())return null;
     final match=VisionFootballFixture.match(primary,title,start,stop);
     final remembered=VisionFootballFixture.match(_primaryHistory.values.toList(),title,start,stop,recordDiagnostic:false,allowFinished:true);
-    final previous=preferScore(prior,remembered);
+    final cachedMatches=_finalResults.values.where((f)=>f.kickoff.isAfter(start.subtract(const Duration(hours:2)))&&f.kickoff.isBefore(stop)&&VisionFootballFixture._matchReason(f,title,start,stop,allowFinished:true)=='Coincidencia válida').toList();
+    VisionFootballFixture? stored;
+    if(cachedMatches.isNotEmpty&&cachedMatches.every((f)=>_sameResult(f,cachedMatches.first))){
+      for(final f in cachedMatches){stored=preferScore(stored,f);}
+    }
+    final previous=preferScore(preferScore(prior,remembered),stored);
     if(match!=null){
       final selected=preferScore(previous,match);
       _lastMatchReport+='\nFuente seleccionada: ${selected?.provider??match.provider}';
@@ -330,11 +411,14 @@ class VisionFootballApi {
       if(generation!=_generation)return const [];
       final rows=data['response'];
       if(rows is! List)throw const VisionFootballError('Respuesta de partidos no reconocida.');
-      final fixtures=<VisionFootballFixture>[];
+      final fixtures=<VisionFootballFixture>[],finals=<VisionFootballFixture>[];
       for(final row in rows.whereType<Map>()){
         final f=VisionFootballFixture.parse(row);
         if(f!=null&&f.live)fixtures.add(f);
+        if(f!=null&&f.finished)finals.add(f);
       }
+      if(finals.isNotEmpty)await _rememberFinalResults(finals);
+      if(generation!=_generation)return const [];
       fixtures.sort((a,b)=>a.id.compareTo(b.id));
       _lastLiveSuccess=DateTime.now();
       _primaryHistory.removeWhere((_,f)=>DateTime.now().difference(f.kickoff)>const Duration(days:2));
@@ -368,7 +452,7 @@ class VisionFootballApi {
       if(rows is List){
         for(final row in rows.whereType<Map>()){
           final f=VisionFootballFixture.parse(row);
-          if(f!=null&&f.id==id&&f.finished){_primaryHistory[id]=f;return _finishedCache[id]=f;}
+          if(f!=null&&f.id==id&&f.finished){_primaryHistory[id]=f;_finishedCache[id]=f;await _rememberFinalResults([f]);return f;}
         }
       }
       return null;
@@ -596,6 +680,21 @@ class VisionFootballFixture {
     final league=competition is Map?competition['name']?.toString()??'':'';
     if(duplicate)debugPrint('[VisionFootball] Fixture $id: API returned same crest URL for teams $homeId / $awayId; resolving by team ID');
     return VisionFootballFixture(id:id,home:home,away:away,homeLogo:logo(homeRaw,homeId),awayLogo:logo(awayRaw,awayId),homeId:homeId,awayId:awayId,league:league,leagueId:competition is Map?VisionFootballApi._number(competition['id']):null,updatedAt:DateTime.now(),kickoff:DateTime.fromMillisecondsSinceEpoch(stamp*1000,isUtc:true),homeGoals:hg,awayGoals:ag,status:status,minute:VisionFootballApi._number(st['elapsed']),extra:VisionFootballApi._number(st['extra']));
+  }
+  Map<String,dynamic> toFinalCache()=>{
+    'id':id,'home':home,'away':away,'homeShort':homeShort,'awayShort':awayShort,
+    'homeLogo':homeLogo,'awayLogo':awayLogo,'homeId':homeId,'awayId':awayId,
+    'league':league,'leagueId':leagueId,'kickoff':kickoff.toIso8601String(),
+    'updatedAt':updatedAt.toIso8601String(),'sourceUpdatedAt':sourceUpdatedAt?.toIso8601String(),
+    'homeGoals':homeGoals,'awayGoals':awayGoals,'status':status,'provider':provider,
+  };
+  static VisionFootballFixture? fromFinalCache(Map row){
+    final id=VisionFootballApi._number(row['id']),leagueId=VisionFootballApi._number(row['leagueId']);
+    final kickoff=DateTime.tryParse(row['kickoff']?.toString()??''),updated=DateTime.tryParse(row['updatedAt']?.toString()??'');
+    final hg=VisionFootballApi._number(row['homeGoals']),ag=VisionFootballApi._number(row['awayGoals']);
+    final home=row['home']?.toString()??'',away=row['away']?.toString()??'',status=row['status']?.toString()??'';
+    if(id==null||leagueId==null||kickoff==null||updated==null||hg==null||ag==null||home.isEmpty||away.isEmpty||!const {'FT','AET','PEN'}.contains(status))return null;
+    return VisionFootballFixture(id:id,leagueId:leagueId,home:home,away:away,homeShort:row['homeShort']?.toString()??'',awayShort:row['awayShort']?.toString()??'',homeLogo:row['homeLogo']?.toString()??'',awayLogo:row['awayLogo']?.toString()??'',homeId:VisionFootballApi._number(row['homeId']),awayId:VisionFootballApi._number(row['awayId']),league:row['league']?.toString()??'',kickoff:kickoff,updatedAt:updated,sourceUpdatedAt:DateTime.tryParse(row['sourceUpdatedAt']?.toString()??''),homeGoals:hg,awayGoals:ag,status:status,provider:row['provider']?.toString()??'Football-Data.org');
   }
   static VisionFootballFixture? parseData(Map row,int leagueId){
     final h=row['homeTeam'],a=row['awayTeam'],score=row['score'],competition=row['competition'];
