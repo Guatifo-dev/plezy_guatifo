@@ -84,4 +84,14 @@ void main() {
     expect(VisionFootballFixture.fromFinalCache(fixture().toFinalCache()), isNull);
   });
 
+  test('past pending fixtures need recovery but future and confirmed results do not', () {
+    final now = kickoff.add(const Duration(hours: 12));
+    expect(VisionFootballApi.needsFinalRecovery(fixture(status: 'NS', home: null, away: null), now), true);
+    expect(VisionFootballApi.needsFinalRecovery(fixture(status: 'FT'), now), false);
+    expect(VisionFootballApi.needsFinalRecovery(fixture(status: 'FT', home: null, away: null), now), true);
+    expect(VisionFootballApi.needsFinalRecovery(fixture(status: 'NS'), kickoff.subtract(const Duration(hours: 1))), false);
+    expect(VisionFootballApi.needsFinalRecovery(fixture(status: 'PST'), now), false);
+    expect(VisionFootballApi.needsFinalRecovery(fixture(status: 'NS'), kickoff.add(const Duration(days: 8))), false);
+  });
+
 }
