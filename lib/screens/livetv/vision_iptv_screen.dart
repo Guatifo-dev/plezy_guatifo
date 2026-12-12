@@ -5408,6 +5408,7 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
           (9,'Activar ESPN',(prefs.getBool(VisionFootballApi.espnPref)??true)?'Sí':'No',Icons.sports_soccer),
           (10,'Diagnóstico ESPN','Historial de consultas · sin consumo de API',Icons.info_outline),
           (11,'Almacenamiento de datos deportivos','Espacio ocupado y limpieza',Icons.storage),
+          (12,'Traducir descripciones de incidencias',(prefs.getBool(VisionFootballApi.translateDescriptionsPref)??true)?'Sí':'No',Icons.translate),
         ]));
       if(choice==null||!mounted)return;
       selected=choice;
@@ -5482,6 +5483,8 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
         await VisionFootballApi.setEspnEnabled(!(prefs.getBool(VisionFootballApi.espnPref)??true));
       }else if(choice==10){
         await _consultationDialog<void>(builder:(ctx)=>AlertDialog(backgroundColor:_iptvColors.panel,title:const Text('Diagnóstico ESPN'),content:SizedBox(width:510,child:SingleChildScrollView(child:Text(VisionFootballApi.espnDiagnostic))),actions:[FilledButton(autofocus:true,onPressed:()=>Navigator.pop(ctx),child:const Text('Cerrar'))]));
+      }else if(choice==12){
+        await prefs.setBool(VisionFootballApi.translateDescriptionsPref,!(prefs.getBool(VisionFootballApi.translateDescriptionsPref)??true));
       }else if(choice==11){
         await _footballStorageSettings();
       }else if(choice==2||choice==3||choice==8){

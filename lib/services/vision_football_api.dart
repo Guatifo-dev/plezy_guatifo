@@ -7,6 +7,7 @@ import 'package:flutter/material.dart' show Color;
 import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'credential_vault.dart';
+import 'vision_hypermotion_calendar.dart';
 
 /// Personal API credential, outside the portable IPTV preference backup.
 class VisionFootballApi {
@@ -25,12 +26,14 @@ class VisionFootballApi {
   static Future<void> setEspnEnabled(bool value)async{
     await (await SharedPreferences.getInstance()).setBool(espnPref,value);
     _espnGeneration++;_espnBoards.clear();_espnPending.clear();_espnRetryAfter=null;_espnLastError='';
-    _dataRoundCache.removeWhere((_,r)=>_espnRoundStart(r)!=null);_dataSeasonCache.removeWhere((_,r)=>r.any((v)=>_espnRoundStart(v)!=null));
+    _dataRoundCache.removeWhere((_,r)=>isEspnRound(r));_dataSeasonCache.removeWhere((_,r)=>r.any(isEspnRound));_hyperKnown.clear();_espnCalendarDates.clear();
   }
   static int _espnGeneration=0;
   static DateTime? _espnRetryAfter;
   static String _espnLastError='';
   static String _espnDiagnostic='Todavía no se ha consultado ESPN.';
+  static const translateDescriptionsPref='vision_football_translate_descriptions';
+  static Future<bool> translateDescriptions()async=>(await SharedPreferences.getInstance()).getBool(translateDescriptionsPref)??true;
   static String get espnDiagnostic=>[_espnDiagnostic,..._espnHistory].join('\n');
   static final _espnBoards=<String,({DateTime at,List<({VisionFootballFixture fixture,int? week})> games})>{};
   static final _espnPending=<String,Future<List<({VisionFootballFixture fixture,int? week})>>>{};
@@ -123,6 +126,7 @@ class VisionFootballApi {
     bool valid()=>active()&&generation==_espnGeneration;
     final task=()async{
       final data=await _espnGet(league,'scoreboard',{'dates':dates,'limit':'$limit'},valid);
+      for(final meta in _espnList(data['leagues'])){final values=meta['calendar'];if(meta['calendarIsWhitelist']==true&&values is List){final days=<String>{};for(final value in values){final parsed=DateTime.tryParse(value.toString());if(parsed!=null)days.add(_day(parsed).replaceAll('-',''));}if(days.isNotEmpty)_espnCalendarDates[league]=days;}}
       final rows=data['events'];if(rows is! List)throw const VisionFootballError('Calendario alternativo no reconocido.');
       final games=<({VisionFootballFixture fixture,int? week})>[];
       for(final row in rows.whereType<Map>()){
@@ -145,7 +149,7 @@ class VisionFootballApi {
     catch(_){return const [];}
   }
   static Future<void> refreshEspnMissing(VisionFootballRound round,bool Function() active)async{
-    if(!active()||!await espnEnabled()||!espnCodes.containsKey(round.league)||_espnRoundStart(round)!=null)return;
+    if(!active()||!await espnEnabled()||!espnCodes.containsKey(round.league)||isEspnRound(round))return;
     final now=DateTime.now();
     final missing=mergeLive(round).where((f)=>!f.finished&&now.difference(f.kickoff).inMinutes>=0&&now.difference(f.kickoff).inHours<24&&(!f.hasScore||f.provider!='API-Football'));
     final dates=<String,DateTime>{for(final f in missing)_day(f.kickoff):f.kickoff};
@@ -156,6 +160,7 @@ class VisionFootballApi {
   static final _espnDayComplete=<String,DateTime>{};
   static final _espnDayCounts=<String,int>{};
   static final _espnHistory=<String>[];
+  static final _espnCalendarDates=<int,Set<String>>{};
   static Future<void>? _espnDayLoad;
   static Future<void> _espnDayWrite=Future<void>.value();
   static Future<File> _espnDayFile()async=>File('${(await getApplicationSupportDirectory()).path}/vision_football_espn_days_v1.json');
@@ -178,8 +183,9 @@ class VisionFootballApi {
     if(d==null||m==null||y==null)return null;
     return DateTime(y,m,d);
   }
-  static bool isEspnRound(VisionFootballRound round)=>_espnRoundStart(round)!=null;
+  static bool isEspnRound(VisionFootballRound round)=>_officialHyper(round)||_espnRoundStart(round)!=null;
   static bool canLoadEspnRound(VisionFootballRound round,int delta){
+    if(_officialHyper(round)){final n=VisionHypermotionCalendar.number(round.round)!+delta;return n>=1&&n<=42;}
     final start=_espnRoundStart(round);
     if(start==null||!espnCodes.containsKey(round.league))return false;
     final next=espnAdjacentBlock(start,delta),season=currentEuropeanSeason;
@@ -258,6 +264,7 @@ class VisionFootballApi {
   }
   static Future<VisionFootballRound> loadEspnAdjacent(VisionFootballRound round,int delta,bool Function() active)async{
     if(!canLoadEspnRound(round,delta))return round;
+    if(_officialHyper(round))return _officialHyperRound(VisionHypermotionCalendar.number(round.round)!+delta,active);
     var start=espnAdjacentBlock(_espnRoundStart(round)!,delta);
     // Skip empty midweek blocks, not actual matchdays. Limit each key action
     // to three blocks; users can continue navigating from an empty block.
@@ -271,15 +278,84 @@ class VisionFootballApi {
     return result!;
   }
   static Future<VisionFootballRound> refreshEspnRound(VisionFootballRound round,bool Function() active)async{
+    if(_officialHyper(round)){final data=await _officialHyperRound(VisionHypermotionCalendar.number(round.round)!,active);if(_dataRoundCache[141]?.round==round.round)_dataRoundCache[141]=data;return data;}
     final start=_espnRoundStart(round);
     if(start==null)return currentRound(round.league,active);
     final data=await _loadEspnBlock(round.league,start,active);
     if(_dataRoundCache[round.league]?.round==round.round)_dataRoundCache[round.league]=data;
     return data;
   }
+  static bool _officialHyper(VisionFootballRound round)=>round.league==141&&round.season==VisionHypermotionCalendar.season&&VisionHypermotionCalendar.number(round.round)!=null;
+  static const _hyperAliases=<List<String>>[
+    ['albacete balompie','albacete','albacete bp'],['ud almeria','almeria'],['fc andorra','andorra'],['burgos cf','burgos'],['cadiz cf','cadiz'],['cd castellon','castellon'],['rc celta fortuna','celta fortuna','celta vigo b','celta b','celta de vigo b'],['ad ceuta fc','ceuta','ad ceuta'],['cordoba cf','cordoba'],['sd eibar','eibar'],['cd eldense','eldense'],['girona fc','girona'],['granada cf','granada'],['cd leganes','leganes'],['ud las palmas','las palmas'],['rcd mallorca','mallorca','real mallorca'],['real oviedo','oviedo'],['real sociedad b','real sociedad de futbol b','real sociedad ii','sociedad b'],['ce sabadell fc','ce sabadell','sabadell'],['real sporting de gijon','sporting gijon','sporting de gijon','real sporting','sporting'],['cd tenerife','tenerife'],['real valladolid cf','real valladolid','valladolid']
+  ];
+  static int? _hyperTeam(String full,String short){
+    final a=VisionFootballFixture.normalize(full),b=VisionFootballFixture.normalize(short);
+    final hits=<int>[for(var i=0;i<_hyperAliases.length;i++)if(_hyperAliases[i].contains(a)||_hyperAliases[i].contains(b))i];
+    return hits.length==1?hits.single:null;
+  }
+  static int? hyperMatchday(VisionFootballFixture f){
+    if(f.leagueId!=141)return null;
+    final h=_hyperTeam(f.home,f.homeShort),a=_hyperTeam(f.away,f.awayShort);
+    if(h==null||a==null)return null;
+    for(var i=1;i<=42;i++){if(VisionHypermotionCalendar.games(i).any((p)=>p[0]==h&&p[1]==a))return i;}
+    return null;
+  }
+  static final _hyperKnown=<String,VisionFootballFixture>{};
+  static String? _hyperPair(VisionFootballFixture f){
+    final h=_hyperTeam(f.home,f.homeShort),a=_hyperTeam(f.away,f.awayShort);
+    return h==null||a==null?null:'$h:$a';
+  }
+  static Future<VisionFootballRound> _officialHyperRound(int number,bool Function() active)async{
+    if(!await espnEnabled())throw const VisionFootballError('Activa ESPN en Ajustes IPTV.');
+    await loadFinalResults();
+    final nominal=VisionHypermotionCalendar.date(number);
+    final season=VisionHypermotionCalendar.season,now=DateTime.now();
+    // In the regular season all official dates are Sundays. Query the
+    // weekend, plus Tue–Thu when ESPN's calendar has a listed moved game.
+    final first=DateTime(nominal.year,nominal.month,nominal.day-2);
+    for(final f in _finalResults.values.where((f)=>f.provider=='ESPN'&&f.leagueId==141&&!f.kickoff.isBefore(DateTime(season,7,1))&&f.kickoff.isBefore(DateTime(season+1,7,1)))){
+      final k=_hyperPair(f);if(k!=null)_hyperKnown[k]=preferScore(_hyperKnown[k],f)??f;
+    }
+    void remember(VisionFootballFixture f){
+      final k=_hyperPair(f);
+      if(k==null||hyperMatchday(f)==null){_logEspnDay('No asociado: ${f.home} - ${f.away}');return;}
+      final old=_hyperKnown[k];
+      _hyperKnown[k]=old==null||!old.hasScore&&!f.hasScore?f:preferScore(old,f)??f;
+    }
+    for(var i=0;i<7;i++){
+      if(!active())throw const VisionFootballError('Consulta cancelada.');
+      final day=DateTime(first.year,first.month,first.day+i);
+      if(i>=4&&!(_espnCalendarDates[141]?.contains(_calendarDate(day))??false))continue;
+      // Do not skip unconfirmed future weekend dates.
+      if(day.isBefore(DateTime(now.year,now.month,now.day))&&_espnCalendarDates[141]?.isNotEmpty==true&&!_espnCalendarDates[141]!.contains(_calendarDate(day)))continue;
+      try{for(final f in await _espnCalendarDay(141,day,active)){remember(f);}}on VisionFootballError{if(!active())rethrow;}
+      if(_espnRetryAfter?.isAfter(DateTime.now())==true)break;
+    }
+    if(!active())throw const VisionFootballError('Consulta cancelada.');
+    final teams=VisionHypermotionCalendar.teams,games=<VisionFootballFixture>[];
+    for(final p in VisionHypermotionCalendar.games(number)){
+      final known=_hyperKnown['${p[0]}:${p[1]}'];
+      if(known!=null){games.add(known);continue;}
+      // An official pairing is not a confirmed kickoff. Never invent
+      // scores, ESPN IDs or hours for a match not yet returned by ESPN.
+      games.add(VisionFootballFixture(id:-(number*1000+p[0]*22+p[1]+1),home:teams[p[0]],away:teams[p[1]],homeLogo:'',awayLogo:'',homeId:null,awayId:null,kickoff:nominal,status:'TBD',homeGoals:null,awayGoals:null,league:'LaLiga Hypermotion',leagueId:141,updatedAt:now,provider:'RFEF'));
+    }
+    games.sort((a,b){if(a.provider=='RFEF'&&b.provider!='RFEF')return 1;if(b.provider=='RFEF'&&a.provider!='RFEF')return -1;return a.kickoff.compareTo(b.kickoff);});
+    final round=VisionFootballRound(141,'Jornada $number',season,List.unmodifiable(games),now);
+    final all=(_dataSeasonCache[141]??const <VisionFootballRound>[]).where((r)=>r.round!=round.round||r.season!=season).toList()..add(round);
+    _dataSeasonCache[141]=all;
+    _logEspnDay('RFEF Jornada $number · ${games.where((f)=>f.provider!='RFEF').length}/11 asociados · ${games.where((f)=>f.provider=='RFEF').length} pendientes de datos');
+    return round;
+  }
   static Future<VisionFootballRound> _espnRound(int league,bool Function() active)async{
     if(!await espnEnabled())throw const VisionFootballError('Competición no disponible. Activa ESPN en Ajustes IPTV.');
     final cached=_dataRoundCache[league];
+    if(league==141&&currentEuropeanSeason==VisionHypermotionCalendar.season){
+      final number=VisionHypermotionCalendar.current(DateTime.now());
+      if(cached!=null&&cached.round=='Jornada $number'&&DateTime.now().difference(cached.updatedAt)<interval)return cached;
+      final data=await _officialHyperRound(number,active);if(active())_dataRoundCache[141]=data;return data;
+    }
     if(cached!=null&&_espnRoundStart(cached)!=null&&DateTime.now().difference(cached.updatedAt)<interval)return cached;
     final today=espnBlockStart(DateTime.now());
     var data=await _loadEspnBlock(league,today,active);
@@ -297,7 +373,7 @@ class VisionFootballApi {
   static Future<void> clearSportsStorage({required bool results})async{
     if(results){
       await loadFinalResults();await _loadEspnDays();
-      _espnGeneration++;_espnPending.clear();_espnBoards.clear();_espnDayComplete.clear();_espnDayCounts.clear();
+      _espnGeneration++;_espnPending.clear();_espnBoards.clear();_espnDayComplete.clear();_espnDayCounts.clear();_hyperKnown.clear();_espnCalendarDates.clear();
       _dataGeneration++;_dataRoundCache.clear();_dataSeasonCache.clear();_dataFallback=const [];_dataFallbackAttempt=null;_dataFallbackPending=null;
       _generation++;_primaryHistory.clear();_finishedCache.clear();_finishedAttempts.clear();_live=const [];_recent=const [];_lastAttempt=null;_recentAttempt=null;_lastLiveSuccess=null;
       _directFinalAttempts.clear();_dateFinalAttempts.clear();_detailDates.clear();
@@ -329,7 +405,7 @@ class VisionFootballApi {
   static final _dataSeasonCache=<int,List<VisionFootballRound>>{};
   static VisionFootballRound? adjacentRound(VisionFootballRound round,int delta){
     final rounds=_dataSeasonCache[round.league];if(rounds==null)return null;
-    if(_espnRoundStart(round)!=null)return null;
+    if(isEspnRound(round))return null;
     final i=rounds.indexWhere((r)=>r.season==round.season&&r.round==round.round);
     final next=i+delta;return i<0||next<0||next>=rounds.length?null:rounds[next];
   }
@@ -414,6 +490,7 @@ class VisionFootballApi {
   }
   static List<VisionFootballFixture> mergeLive(VisionFootballRound round)=>[for(final f in round.games) _mergeDataMatch(f,round.league)];
   static VisionFootballFixture _mergeDataMatch(VisionFootballFixture base,int league){
+    if(base.provider=='RFEF'){final key=_hyperPair(base);final known=key==null?null:_hyperKnown[key];return known??base;}
     final remembered=_withFinalResult(base);
     if(remembered.finished&&remembered.hasScore)return remembered;
     if(DateTime.now().isBefore(base.kickoff.subtract(const Duration(minutes:10))))return base;
@@ -545,7 +622,7 @@ class VisionFootballApi {
   // No per-match API-Football requests and no polling in the background.
   static Future<void> recoverFinals(VisionFootballRound round,bool Function() active)async{
     await loadFinalResults();
-    if(!active()||_espnRoundStart(round)!=null)return;
+    if(!active()||isEspnRound(round))return;
     final now=DateTime.now();
     final pending=mergeLive(round).where((f)=>needsFinalRecovery(f,now)).toList()
       ..sort((a,b)=>b.kickoff.compareTo(a.kickoff));

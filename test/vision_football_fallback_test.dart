@@ -1,5 +1,7 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:plezy/services/vision_football_api.dart';
+import 'package:plezy/services/vision_hypermotion_calendar.dart';
+import 'package:plezy/services/vision_football_spanish.dart';
 
 void main() {
   final kickoff = DateTime.utc(2026, 12, 12, 18);
@@ -164,6 +166,20 @@ void main() {
     expect(VisionFootballApi.espnAdjacentBlock(friday,1),DateTime(2026,12,15));
     expect(VisionFootballApi.espnAdjacentBlock(friday,-1),DateTime(2026,12,8));
     expect(VisionFootballApi.espnAdjacentBlock(DateTime(2026,12,8),-1),DateTime(2026,12,4));
+  });
+
+  test('official Hypermotion calendar has 42 valid rounds and 462 unique directed pairings', (){
+    final pairs=<String>{};
+    expect(VisionHypermotionCalendar.rounds.length,42);
+    for(var i=1;i<=42;i++){final games=VisionHypermotionCalendar.games(i);expect(games.length,11);expect(games.expand((p)=>p).toSet().length,22);for(final p in games){expect(pairs.add(p.join(':')),true);}}
+    expect(pairs.length,462);
+    expect(VisionHypermotionCalendar.current(DateTime(2026,12,12)),18);
+    expect(VisionHypermotionCalendar.date(42),DateTime(2027,6,6));
+  });
+  test('translate complete penalty narration and preserve unknown text', (){
+    expect(VisionFootballSpanish.description('Toni converts the penalty with a right footed shot to the bottom right corner.'),'Toni transforma el penalti con un disparo con la pierna derecha a la esquina inferior derecha.');
+    const unknown='Toni attempts a new unexpected action.';
+    expect(VisionFootballSpanish.description(unknown),unknown);
   });
 
 }

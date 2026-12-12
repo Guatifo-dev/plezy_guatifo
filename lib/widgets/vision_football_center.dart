@@ -173,13 +173,14 @@ class _VisionFootballCenterState extends State<VisionFootballCenter>{
   }
   String _time(VisionFootballFixture f){
     if(f.live||f.finished)return f.breakTime?f.stateLabel:f.finished?f.stateLabel:f.clock;
+    if(f.provider=='RFEF')return f.kickoff.isBefore(DateTime.now().subtract(const Duration(days:2)))?'Sin datos':'Horario sin confirmar';
     if(f.status!='NS')return f.stateLabel;
     final t=f.kickoff.toLocal();
     String pad(int n)=>n.toString().padLeft(2,'0');
     return '${pad(t.day)}/${pad(t.month)} · ${pad(t.hour)}:${pad(t.minute)}';
   }
   Future<void> _details(VisionFootballFixture f)async{
-    if(_detailsOpen||!mounted)return;
+    if(_detailsOpen||!mounted||f.provider=='RFEF')return;
     _detailsOpen=true;
     final channel=_broadcast(f);
     try{

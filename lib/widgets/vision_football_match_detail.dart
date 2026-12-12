@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_svg/flutter_svg.dart';
 import '../services/vision_football_api.dart';
+import '../services/vision_football_spanish.dart';
 
 /// TV-first match detail. Only opening it and the Refresh button can query.
 class VisionFootballMatchDetailDialog extends StatefulWidget{
@@ -19,7 +20,7 @@ class _VisionFootballMatchDetailDialogState extends State<VisionFootballMatchDet
   final _scroll=ScrollController();
   VisionFootballMatchDetail? _data;
   String _message='';
-  bool _loading=true,_selectDown=false;
+  bool _loading=true,_selectDown=false,_translate=true;
   int _tab=0,_zone=0,_buttonIndex=0,_generation=0;
   static const _tabs=['Incidencias','Estadísticas','Alineaciones'];
   bool get _canTune=>widget.broadcast!=null&&widget.allowTune;
@@ -33,6 +34,7 @@ class _VisionFootballMatchDetailDialogState extends State<VisionFootballMatchDet
     if(!active())return;
     setState((){_loading=true;_message='';});
     try{
+      final translate=await VisionFootballApi.translateDescriptions();if(active())setState(()=>_translate=translate);
       final cached=await VisionFootballApi.cachedMatchDetail(widget.fixture);
       if(!active())return;
       if(cached!=null)setState(()=>_data=cached);
@@ -140,7 +142,7 @@ class _VisionFootballMatchDetailDialogState extends State<VisionFootballMatchDet
     'normal goal'=>'Gol','own goal'=>'Gol en propia puerta','penalty'=>'Gol de penalti','missed penalty'=>'Penalti fallado',
     'yellow card'=>'Tarjeta amarilla','red card'=>'Tarjeta roja','second yellow card'=>'Segunda amarilla',
     'goal cancelled'=>'Gol anulado','penalty confirmed'=>'Penalti confirmado','goal confirmed'=>'Gol confirmado',
-    'penalty cancelled'=>'Penalti anulado',_=>type.toLowerCase()=='subst'?'Sustitución':type.toLowerCase()=='var'?'VAR · $detail':detail.isEmpty?type:detail,
+    'penalty cancelled'=>'Penalti anulado',_=>type.toLowerCase()=='subst'?'Sustitución':VisionFootballSpanish.labels[detail.toLowerCase()]??(_translate?VisionFootballSpanish.description(detail.isEmpty?type:detail):detail.isEmpty?type:detail),
   };
   Widget _eventContent(Map e){
     final type=_str(e['type']),detail=_str(e['detail']),player=_str(_map(e['player'])['name']),assist=_str(_map(e['assist'])['name']);
@@ -150,7 +152,7 @@ class _VisionFootballMatchDetailDialogState extends State<VisionFootballMatchDet
     return Row(children:[
       Icon(icon,color:color,size:18),const SizedBox(width:6),
       Expanded(child:Column(crossAxisAlignment:CrossAxisAlignment.start,mainAxisSize:MainAxisSize.min,children:[
-        Text(player.isEmpty?_eventDetail(type,detail):player,style:const TextStyle(color:Colors.white,fontSize:14,fontWeight:FontWeight.w600)),
+        Text(player.isEmpty?_eventDetail(type,detail):(_translate?VisionFootballSpanish.description(player):player),style:const TextStyle(color:Colors.white,fontSize:14,fontWeight:FontWeight.w600)),
         if(player.isNotEmpty||assist.isNotEmpty)Text([if(player.isNotEmpty)_eventDetail(type,detail),if(assist.isNotEmpty)lower=='subst'?'Cambio: $assist':'Asistencia: $assist'].join(' · '),style:const TextStyle(color:Colors.white60,fontSize:11)),
       ])),
     ]);
@@ -172,7 +174,7 @@ class _VisionFootballMatchDetailDialogState extends State<VisionFootballMatchDet
       }),
     ]);
   }
-  static const _statLabels={'Ball Possession':'Posesión','Total Shots':'Disparos','Shots on Goal':'Disparos a puerta','Shots off Goal':'Disparos fuera','Blocked Shots':'Disparos bloqueados','Shots insidebox':'Disparos dentro del área','Shots outsidebox':'Disparos fuera del área','Corner Kicks':'Córneres','Fouls':'Faltas','Offsides':'Fueras de juego','Yellow Cards':'Tarjetas amarillas','Red Cards':'Tarjetas rojas','Goalkeeper Saves':'Paradas','Total passes':'Pases','Passes accurate':'Pases acertados','Passes %':'Precisión de pase','expected_goals':'Goles esperados (xG)','goals_prevented':'Goles evitados'};
+  static const _statLabels={'Ball Possession':'Posesión','Total Shots':'Disparos','Shots on Goal':'Disparos a puerta','Shots off Goal':'Disparos fuera','Blocked Shots':'Disparos bloqueados','Shots insidebox':'Disparos dentro del área','Shots outsidebox':'Disparos fuera del área','Corner Kicks':'Córneres','Fouls':'Faltas','Offsides':'Fueras de juego','Yellow Cards':'Tarjetas amarillas','Red Cards':'Tarjetas rojas','Goalkeeper Saves':'Paradas','Total passes':'Pases','Passes accurate':'Pases acertados','Passes %':'Precisión de pase','expected_goals':'Goles esperados (xG)','goals_prevented':'Goles evitados','Possession':'Posesión','Shots':'Disparos','Shots on Target':'Disparos a puerta','Shots off Target':'Disparos fuera','Corners':'Córneres','Saves':'Paradas','Fouls Committed':'Faltas cometidas','Pass Accuracy':'Precisión de pase','Total Passes':'Pases','Accurate Passes':'Pases acertados'};
   Map<String,Object?> _statsFor(int? id){
     if(id==null)return {};
     final result=<String,Object?>{};
@@ -213,7 +215,7 @@ class _VisionFootballMatchDetailDialogState extends State<VisionFootballMatchDet
       return Padding(padding:const EdgeInsets.symmetric(vertical:3),child:Row(children:[
         SizedBox(width:30,child:Text(_str(p['number']),style:const TextStyle(color:_accent,fontWeight:FontWeight.w600))),
         Expanded(child:Text(_str(p['name']),style:const TextStyle(color:Colors.white,fontSize:13))),
-        Text(_str(p['pos']),style:const TextStyle(color:Colors.white54,fontSize:11)),
+        Text(VisionFootballSpanish.position(_str(p['pos'])),style:const TextStyle(color:Colors.white54,fontSize:11)),
       ]));
     }
     return Expanded(child:Padding(padding:const EdgeInsets.symmetric(horizontal:12),child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
