@@ -1144,6 +1144,45 @@ class VisionFootballApi {
     return candidate;
   }
 
+  /// Read existing scoreboards only. This never starts a provider request,
+  /// loads a file, or updates a cache timestamp/diagnostic.
+  static VisionFootballFixture? cachedScoreForEvent(String title,DateTime start,DateTime stop,{int? league,bool includeEspn=true}){
+    return matchCachedScores([
+      ..._live,..._primaryHistory.values,..._finishedCache.values,..._finalResults.values,
+      ..._dataFallback,
+      ..._dataSeasonCache.values.expand((rounds)=>rounds).expand((round)=>round.games),
+      if(includeEspn)..._espnBoards.values.expand((board)=>board.games.map((game)=>game.fixture)),
+    ],title,start,stop,league:league,includeEspn:includeEspn);
+  }
+
+  /// Keep provider identifiers separate; require all candidates to describe
+  /// the same fixture before using the existing score precedence rules.
+  static VisionFootballFixture? matchCachedScores(Iterable<VisionFootballFixture> candidates,String title,DateTime start,DateTime stop,{int? league,bool includeEspn=true}){
+    final matches=<String,VisionFootballFixture>{};
+    for(final f in candidates){
+      if(!f.hasScore||(!includeEspn&&f.provider=='ESPN')||(league!=null&&f.leagueId!=league))continue;
+      if(VisionFootballFixture._matchReason(f,title,start,stop,allowFinished:true)!='Coincidencia válida')continue;
+      final key='${f.provider}:${f.id}';
+      matches[key]=preferScore(matches[key],f)!;
+    }
+    if(matches.isEmpty)return null;
+    final first=matches.values.first;
+    if(matches.values.any((f)=>!identical(f,first)&&!_sameResult(first,f)))return null;
+    VisionFootballFixture? result;
+    for(final f in matches.values){result=preferScore(result,f);}
+    return result;
+  }
+
+  /// The debounce is only for network work. A recent score keeps its real
+  /// expiry, including when the remote moves away and comes back.
+  static Duration cachedScoreRefreshDelay(VisionFootballFixture? score,DateTime now){
+    const debounce=Duration(seconds:1);
+    if(score==null)return debounce;
+    final left=interval-now.difference(score.updatedAt);
+    if(left<debounce)return debounce;
+    return left>interval?interval:left;
+  }
+
   static Future<VisionFootballFixture?> scoreForEvent(List<VisionFootballFixture> primary,String title,DateTime start,DateTime stop,VisionFootballFixture? prior,bool Function() active,{int? espnLeague})async{
     if(!active())return null;
     await loadFinalResults();

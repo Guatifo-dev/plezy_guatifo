@@ -584,7 +584,7 @@ class _DiscoverScreenState extends State<DiscoverScreen>
     _footballActivity=DateTime.now();
     final id=_footballEventId,generation=_footballGeneration;
     if(id!=null&&_footballActive(id,generation)&&!_footballPolling&&_footballTimer==null){
-      _footballTimer=Timer(const Duration(seconds:1),()=>unawaited(_pollFootball(id,generation)));
+      unawaited(_primeFootball(id,generation));
     }
     return false;
   }
@@ -608,8 +608,47 @@ class _DiscoverScreenState extends State<DiscoverScreen>
     _footballEventId=event.id;
     _footballActivity=DateTime.now();
     final generation=_footballGeneration;
-    _footballTimer=Timer(const Duration(seconds:1),()=>unawaited(_pollFootball(event.id,generation)));
+    unawaited(_primeFootball(event.id,generation));
   }
+
+  Future<void> _primeFootball(String id,int generation)async{
+    if(!_footballActive(id,generation)||_footballPolling)return;
+    _footballPolling=true;
+    VisionFootballFixture? cached;
+    bool schedule=false;
+    try{
+      final settings=await VisionFootballApi.settings();
+      if(!_footballActive(id,generation))return;
+      final event=_sportsSelected!;
+      if(!settings.enabled||(!settings.test&&!event.live)){
+        if(_footballScore!=null)setState(()=>_footballScore=null);
+        return;
+      }
+      schedule=true;
+      if(!settings.test){
+        final includeEspn=await VisionFootballApi.espnEnabled();
+        if(!_footballActive(id,generation))return;
+        final start=event.channel.start,stop=event.channel.stop;
+        if(start!=null&&stop!=null){
+          cached=VisionFootballApi.cachedScoreForEvent(epgPlainText(event.channel.programme),start,stop,league:VisionFootballApi.espnLeagueForCompetition(event.competition),includeEspn:includeEspn);
+        }
+        if(cached!=null){
+          final score=cached;
+          setState((){_footballScore=score;_footballTest=false;_footballAge=DateTime.now().difference(score.updatedAt).inMinutes;});
+        }
+      }
+    }catch(_){schedule=true;}
+    finally{
+      if(generation==_footballGeneration){
+        _footballPolling=false;
+        if(schedule&&_footballActive(id,generation)&&DateTime.now().difference(_footballActivity)<VisionFootballApi.interval){
+          _footballTimer?.cancel();
+          _footballTimer=Timer(VisionFootballApi.cachedScoreRefreshDelay(cached,DateTime.now()),()=>unawaited(_pollFootball(id,generation)));
+        }
+      }
+    }
+  }
+
   Future<void> _pollFootball(String id,int generation)async{
     bool active()=>_footballActive(id,generation);
     _footballTimer=null;
@@ -626,6 +665,16 @@ class _DiscoverScreenState extends State<DiscoverScreen>
       }
       bool queryActive()=>active()&&DateTime.now().difference(_footballActivity)<VisionFootballApi.interval&&(settings.test||_sportsSelected!.live);
       final espnLeague=VisionFootballApi.espnLeagueForCompetition(event.competition);
+      if(!settings.test&&event.channel.start!=null&&event.channel.stop!=null){
+        final includeEspn=await VisionFootballApi.espnEnabled();
+        if(!queryActive())return;
+        final cached=VisionFootballApi.cachedScoreForEvent(epgPlainText(event.channel.programme),event.channel.start!,event.channel.stop!,league:espnLeague,includeEspn:includeEspn);
+        if(cached!=null&&DateTime.now().difference(cached.updatedAt)<VisionFootballApi.interval){
+          setState((){_footballScore=cached;_footballTest=false;_footballAge=DateTime.now().difference(cached.updatedAt).inMinutes;});
+          _footballTimer=Timer(VisionFootballApi.cachedScoreRefreshDelay(cached,DateTime.now()),()=>unawaited(_pollFootball(id,generation)));
+          return;
+        }
+      }
       final fixtures=espnLeague==141&&!settings.test&&await VisionFootballApi.espnEnabled()?const <VisionFootballFixture>[]:await VisionFootballApi.liveFixtures(queryActive);
       if(!queryActive())return;
       VisionFootballFixture? score;
@@ -643,7 +692,7 @@ class _DiscoverScreenState extends State<DiscoverScreen>
     finally{
       if(generation==_footballGeneration){
         _footballPolling=false;
-        if(active()&&DateTime.now().difference(_footballActivity)<VisionFootballApi.interval)_footballTimer=Timer(VisionFootballApi.interval,()=>unawaited(_pollFootball(id,generation)));
+        if(active()&&DateTime.now().difference(_footballActivity)<VisionFootballApi.interval)_footballTimer??=Timer(VisionFootballApi.interval,()=>unawaited(_pollFootball(id,generation)));
         else if(!active()&&mounted)setState(_stopFootball);
       }
     }

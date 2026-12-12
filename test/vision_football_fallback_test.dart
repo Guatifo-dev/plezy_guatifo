@@ -53,6 +53,24 @@ void main() {
     expect(VisionFootballSpanish.description(original),'Gol de penalti en el minuto 38');
   });
 
+  test('Discover cache matches the focused game without mixing provider IDs', (){
+    final primary=fixture();
+    final newer=fixture(provider:'ESPN',home:2,observed:time.add(const Duration(seconds:20)));
+    final stop=kickoff.add(const Duration(hours:2));
+    expect(VisionFootballApi.matchCachedScores([primary,newer],'Real Madrid - Barcelona',kickoff,stop,league:140),same(newer));
+    expect(VisionFootballApi.matchCachedScores([primary,newer],'Real Madrid - Barcelona',kickoff,stop,league:140,includeEspn:false),same(primary));
+    expect(VisionFootballApi.matchCachedScores([primary,newer],'Cadiz - Granada',kickoff,stop),isNull);
+    expect(VisionFootballApi.matchCachedScores([primary,newer],'Real Madrid - Barcelona',kickoff,stop,league:141),isNull);
+    expect(VisionFootballApi.matchCachedScores([fixture(home:null,away:null)],'Real Madrid - Barcelona',kickoff,stop),isNull);
+  });
+  test('Discover cache refresh uses its original expiry, not a new 60 seconds', (){
+    final score=fixture();
+    expect(VisionFootballApi.cachedScoreRefreshDelay(score,time.add(const Duration(seconds:20))),const Duration(seconds:40));
+    expect(VisionFootballApi.cachedScoreRefreshDelay(score,time.add(const Duration(seconds:59))),const Duration(seconds:1));
+    expect(VisionFootballApi.cachedScoreRefreshDelay(score,time.add(const Duration(seconds:90))),const Duration(seconds:1));
+    expect(VisionFootballApi.cachedScoreRefreshDelay(null,time),const Duration(seconds:1));
+  });
+
   test('older secondary score cannot replace primary', () {
     final primary = fixture();
     final delayed = fixture(provider: 'Football-Data.org', home: 0,
