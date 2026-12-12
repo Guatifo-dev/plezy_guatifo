@@ -5569,7 +5569,7 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
       final sound=prefs.getBool(VisionGoalAlerts.soundPref)??false,exclude=prefs.getBool(VisionGoalAlerts.excludePref)??true;
       final leagues=VisionGoalAlerts.selectedLeagues(prefs);
       final soundType=VisionGoalAlerts.soundType(prefs),volume=VisionGoalAlerts.soundVolume(prefs);
-      final choice=await _consultationDialog<int>(builder:(_)=>_VisionReminderMenu(title:'Avisos de goles',subtitle:'Solo IPTV a pantalla completa · ESPN · Sin cuota de las otras API',initialIndex:selected,rows:[
+      final choice=await _consultationDialog<int>(builder:(_)=>_VisionReminderMenu(title:'Avisos de goles',subtitle:'Pantallas seleccionadas · ESPN · Sin cuota de las otras API',initialIndex:selected,rows:[
         (0,'Mostrar avisos',enabled?'Sí':'No',Icons.notifications_active_outlined),
         (1,'Frecuencia de actualización',seconds<60?'$seconds s':'${seconds~/60} min',Icons.timer),
         (2,'Duración en pantalla','$duration s',Icons.visibility),
@@ -5580,10 +5580,12 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
         (7,'Volumen del aviso',const ['Bajo','Medio','Alto'][volume],Icons.volume_down),
         (8,'Probar sonido','Sin consultar ESPN',Icons.play_circle_outline),
         (9,'Mostrar avisos en','${VisionGoalAlerts.selectedScopes(prefs).length} pantallas seleccionadas',Icons.monitor),
-        (10,'Volver','',Icons.arrow_back),
+        (10,'Diagnóstico de avisos de goles','Historial y motivos de descarte',Icons.bug_report_outlined),
+        (11,'Volver','',Icons.arrow_back),
       ]));
-      if(choice==null||choice==10||!mounted)return;
+      if(choice==null||choice==11||!mounted)return;
       selected=choice;
+      if(choice==10){await _goalDiagnosticSettings();continue;}
       if(choice==9){await _goalScopeSettings(prefs);}
       if(choice==0)await prefs.setBool(VisionGoalAlerts.enabledPref,!enabled);
       if(choice==6)await prefs.setString(VisionGoalAlerts.soundTypePref,soundType=='whistle'?'chime':'whistle');
@@ -5607,6 +5609,23 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
         if(saved==true)await prefs.setStringList(VisionGoalAlerts.leaguesPref,chosen.map((n)=>n.toString()).toList());
       }
       VisionGoalAlerts.settingsChanged.value++;
+    }
+  }
+
+  Future<void> _goalDiagnosticSettings()async{
+    while(mounted){
+      final choice=await _consultationDialog<int>(builder:(ctx)=>AlertDialog(
+        backgroundColor:_iptvColors.panel,
+        title:const Text('Diagnóstico de avisos de goles'),
+        content:SizedBox(width:650,height:320,child:SingleChildScrollView(child:Text(VisionGoalAlerts.diagnostic))),
+        actions:[
+          TextButton(onPressed:()=>Navigator.pop(ctx,1),child:const Text('Borrar historial')),
+          TextButton(onPressed:()=>Navigator.pop(ctx,2),child:const Text('Actualizar')),
+          FilledButton(autofocus:true,onPressed:()=>Navigator.pop(ctx,0),child:const Text('Cerrar')),
+        ],
+      ));
+      if(choice==null||choice==0||!mounted)return;
+      if(choice==1)VisionGoalAlerts.clearDiagnostic();
     }
   }
 

@@ -74,6 +74,41 @@ class VisionGoalAlerts extends StatefulWidget {
   static const enabledPref='vision_football_goal_alerts',intervalPref='vision_football_goal_interval',durationPref='vision_football_goal_duration',excludePref='vision_football_goal_exclude',soundPref='vision_football_goal_sound',leaguesPref='vision_football_goal_leagues';
   static const soundTypePref='vision_football_goal_sound_type',volumePref='vision_football_goal_sound_volume';
   static final settingsChanged=ValueNotifier<int>(0);
+  static final _diagnosticHistory=<String>[];
+  static String _diagnosticState='Inicializando';
+  static String _diagnosticMatch='Sin evaluar';
+  static String _diagnosticNext='Sin consulta prevista';
+  static String _diagnosticLast='Sin consultas';
+  static int _diagnosticMatches=0,_diagnosticGoals=0,_diagnosticShown=0,_diagnosticDropped=0;
+  static String _stamp(DateTime at)=>at.toLocal().toString().substring(0,19);
+  static void _log(String message){
+    final entry='${_stamp(DateTime.now())} · $message';
+    _diagnosticHistory.add(entry);
+    if(_diagnosticHistory.length>500)_diagnosticHistory.removeAt(0);
+    debugPrint('VisionGoalAlerts: $entry');
+  }
+  static void _state(String state){
+    if(_diagnosticState==state)return;
+    _diagnosticState=state;_log('Estado: $state');
+  }
+  static void _match(String state){
+    if(_diagnosticMatch==state)return;
+    _diagnosticMatch=state;_log('Antispoiler: $state');
+  }
+  static String get diagnostic=>[
+    'Estado: $_diagnosticState',
+    'Identificación: $_diagnosticMatch',
+    'Última consulta: $_diagnosticLast',
+    'Próxima consulta: $_diagnosticNext',
+    'Partidos en marcadores: $_diagnosticMatches',
+    'Goles detectados: $_diagnosticGoals · Avisos mostrados: $_diagnosticShown · Descartados: $_diagnosticDropped',
+    'Historial de esta sesión (máximo 500 entradas, más recientes primero)',
+    ..._diagnosticHistory.reversed,
+  ].join('\n');
+  static void clearDiagnostic(){
+    _diagnosticHistory.clear();_diagnosticGoals=0;_diagnosticShown=0;_diagnosticDropped=0;
+    _log('Historial y contadores reiniciados');
+  }
   static String soundType(SharedPreferences p)=>p.getString(soundTypePref)=='chime'?'chime':'whistle';
   static int soundVolume(SharedPreferences p){final n=p.getInt(volumePref)??0;return n.clamp(0,2).toInt();}
   static Future<bool> playSound(String type,int volume)async{
@@ -105,7 +140,7 @@ class _VisionGoalAlertsState extends State<VisionGoalAlerts> with WidgetsBinding
   void _syncSurface(){
     if(!mounted)return;
     final next=_foreground&&_enabled?VisionGoalSurface.current():null;
-    if(next?.key!=_surface?.key){_surface=next;_queue.clear();_hide?.cancel();if(_notice!=null)setState(()=>_notice=null);}
+    if(next?.key!=_surface?.key){_discardQueue('Cambio de pantalla o programa');_surface=next;_hide?.cancel();if(_notice!=null)setState(()=>_notice=null);}
     else{_surface=next;}
   }
   Future<void> _configure()async{
@@ -118,17 +153,33 @@ class _VisionGoalAlertsState extends State<VisionGoalAlerts> with WidgetsBinding
     _soundType=VisionGoalAlerts.soundType(p);_volume=VisionGoalAlerts.soundVolume(p);
     _interval=VisionGoalAlerts.intervalSeconds(p);_duration=VisionGoalAlerts.durationSeconds(p);
     _leagues=VisionGoalAlerts.selectedLeagues(p);_scopes=VisionGoalAlerts.selectedScopes(p);
+    VisionGoalAlerts._state(!_enabled?'Avisos o ESPN desactivados':_leagues.isEmpty?'Sin competiciones seleccionadas':_scopes.isEmpty?'Sin pantallas seleccionadas':'Configurado');
+    VisionGoalAlerts._log('Configuración: competiciones ${_leagues.map(_leagueName).join(", ")} · pantallas ${_scopes.join(", ")} · intervalo $_interval s · antiespoiler $_exclude');
     if(_enabled&&_leagues.isNotEmpty&&_scopes.isNotEmpty){_syncSurface();_surfaceTimer=Timer.periodic(const Duration(milliseconds:250),(_)=>_syncSurface());_timer=Timer.periodic(const Duration(seconds:5),(_)=>unawaited(_tick()));unawaited(_tick());}
   }
+  void _discardQueue(String reason){
+    for(final f in _queue){_drop(f,reason);}
+    _queue.clear();
+  }
+  String _leagueName(int league)=>VisionFootballApi.leagues[league]??'$league';
+  String _describe(VisionFootballFixture f)=>'${f.home} - ${f.away} · ${f.scoreText} · ${f.league} · id ${f.id}';
+  void _drop(VisionFootballFixture f,String reason){
+    VisionGoalAlerts._diagnosticDropped++;
+    VisionGoalAlerts._log('DESCARTADO: ${_describe(f)} · $reason');
+  }
   void _reset(){
-    _sessionActive=false;_due.clear();_seen.clear();_boards.clear();_queue.clear();_viewingKey=null;
+    _discardQueue('Reconfiguración');
+    _sessionActive=false;_due.clear();_seen.clear();_boards.clear();_viewingKey=null;
+    VisionGoalAlerts._diagnosticNext='Sin consulta prevista';VisionGoalAlerts._diagnosticMatches=0;
     _hide?.cancel();_hide=null;
     if(_notice!=null&&mounted)setState(()=>_notice=null);
   }
   void _pause(){
     // Preserve scheduled ESPN reads across route changes; discard stale goal
     // baselines so a returning user never receives missed goals as new.
-    _sessionActive=false;_seen.clear();_queue.clear();_viewingKey=null;
+    _discardQueue('Seguimiento suspendido');
+    _sessionActive=false;_seen.clear();_viewingKey=null;
+    VisionGoalAlerts._log('Seguimiento suspendido: se descarta la referencia anterior para no anunciar goles atrasados');
     _hide?.cancel();_hide=null;
     if(_notice!=null&&mounted)setState(()=>_notice=null);
   }
@@ -136,30 +187,41 @@ class _VisionGoalAlertsState extends State<VisionGoalAlerts> with WidgetsBinding
   String _key(VisionFootballFixture f)=>'${f.leagueId}:${f.id}';
   String _day(DateTime d)=>'${d.year}-${d.month}-${d.day}';
   String _viewKey(VisionGoalViewing? v)=>v==null?'': '${v.title}|${v.start.millisecondsSinceEpoch}';
-  bool _safe(VisionFootballFixture f){
-    if(!_active)return false;
-    if(!_exclude)return true;
-    final v=_surface?.viewing;if(v==null)return _surface?.requiresViewing==false;
-    // Match the exact current programme before permitting any goal alert.
+  VisionFootballFixture? _currentMatch(VisionGoalViewing v){
     final all=<VisionFootballFixture>[for(final b in _boards.values)...b];
-    final current=VisionFootballFixture.match(all,v.title,v.start,v.stop,allowFinished:true,recordDiagnostic:false);
-    if(current!=null)return _key(current)!=_key(f);
-    // If a sporting programme cannot be matched with confidence, do not
-    // announce any goals. No guess based on a channel name alone.
-    if(v.possiblyFootball)return false;
-    return VisionFootballFixture.match([f],v.title,v.start,v.stop,allowFinished:true,recordDiagnostic:false)==null;
+    return VisionFootballFixture.match(all,v.title,v.start,v.stop,allowFinished:true,recordDiagnostic:false);
+  }
+  String? _suppression(VisionFootballFixture f){
+    if(!_active)return 'Pantalla no habilitada o aplicación inactiva';
+    if(!_exclude)return null;
+    final v=_surface?.viewing;
+    if(v==null)return _surface?.requiresViewing==false?null:'Sin EPG válida del programa en reproducción';
+    final current=_currentMatch(v);
+    if(current!=null)return _key(current)!=_key(f)?null:'Coincide con partido en reproducción: ${_describe(current)} · EPG: ${v.title}';
+    if(v.possiblyFootball)return 'Posible fútbol sin identificación segura: ${v.title}';
+    return VisionFootballFixture.match([f],v.title,v.start,v.stop,allowFinished:true,recordDiagnostic:false)==null?null:'Coincidencia directa con programa: ${v.title}';
+  }
+  bool _safe(VisionFootballFixture f)=>_suppression(f)==null;
+  void _reportIdentification(){
+    if(!_exclude){VisionGoalAlerts._match('Protección desactivada');return;}
+    final v=_surface?.viewing;
+    if(v==null){VisionGoalAlerts._match(_surface?.requiresViewing==true?'Sin EPG válida; avisos bloqueados':'No se requiere identificar un partido');return;}
+    final m=_currentMatch(v);
+    VisionGoalAlerts._match(m!=null?'EPG: ${v.title} · identificado: ${_describe(m)}': 'EPG: ${v.title} · ${v.possiblyFootball?"Posible fútbol sin coincidencia; todos los avisos bloqueados":"No identificado como fútbol; avisos permitidos"}');
   }
   Future<void> _tick()async{
     _syncSurface();
     if(!_active){
+      VisionGoalAlerts._state(!_foreground?'Aplicación en segundo plano':_surface==null?'Sin pantalla activa identificada':_surface!.scope.isEmpty?'Pantalla o estado temporalmente bloqueado':'Pantalla no seleccionada: ${_surface!.scope}');
       if(_sessionActive){_generation++;_pause();}
       return;
     }
     if(_busy)return;
     final view=_surface?.viewing;
-    if(_exclude&&view==null&&_surface?.requiresViewing==true){if(_sessionActive){_generation++;_pause();}return;}
+    if(_exclude&&view==null&&_surface?.requiresViewing==true){VisionGoalAlerts._state('Bloqueado: sin EPG válida en ${_surface!.scope}');_reportIdentification();if(_sessionActive){_generation++;_pause();}return;}
+    VisionGoalAlerts._state('Activo · ${_surface!.scope}');
     final viewKey=_viewKey(view);
-    if(viewKey!=_viewingKey){_viewingKey=viewKey;_queue.clear();_hide?.cancel();if(_notice!=null&&mounted)setState(()=>_notice=null);}
+    if(viewKey!=_viewingKey){_viewingKey=viewKey;_discardQueue('Cambio del programa en reproducción');_hide?.cancel();if(_notice!=null&&mounted)setState(()=>_notice=null);}
     if(_notice!=null&&!_safe(_notice!)){_hide?.cancel();setState(()=>_notice=null);}
     _sessionActive=true;_busy=true;
     final generation=_generation;
@@ -179,6 +241,8 @@ class _VisionGoalAlertsState extends State<VisionGoalAlerts> with WidgetsBinding
             final games=await VisionFootballApi.goalAlertFixtures(league,day,valid);
             if(!valid())return;
             _boards[key]=games;
+            VisionGoalAlerts._diagnosticLast='${VisionGoalAlerts._stamp(DateTime.now())} · ${_leagueName(league)} · ${games.length} partidos';
+            VisionGoalAlerts._log('ESPN lectura correcta (red o caché compartida): ${_leagueName(league)} · ${_day(day)} · ${games.length} partidos · ${games.where((f)=>f.live).length} en directo');
             // An initial read establishes the day's baseline. Empty or idle
             // calendars are rechecked only every 30 minutes, or just before
             // the next scheduled kickoff; live matches use the chosen rate.
@@ -190,8 +254,13 @@ class _VisionGoalAlertsState extends State<VisionGoalAlerts> with WidgetsBinding
               final h=f.homeGoals!,a=f.awayGoals!;
               if(old!=null&&!old.finished&&baseline.contains(k)&&(f.live||f.finished)&&h>=old.home&&a>=old.away&&(h>old.home||a>old.away)){
                 // Never announce a historical game from a newly loaded board.
-                if(now.difference(f.kickoff).inMinutes>=0&&now.difference(f.kickoff).inMinutes<=180)newGoals.add(f);
+                if(now.difference(f.kickoff).inMinutes>=0&&now.difference(f.kickoff).inMinutes<=180){
+                  newGoals.add(f);VisionGoalAlerts._diagnosticGoals++;
+                  VisionGoalAlerts._log('GOL DETECTADO: ${_describe(f)} · anterior ${old.home}-${old.away}');
+                }else{VisionGoalAlerts._log('Cambio fuera de ventana de 180 min: ${_describe(f)}');}
               }
+              if(old==null&&(f.live||h>0||a>0))VisionGoalAlerts._log('Referencia inicial sin aviso: ${_describe(f)}');
+              else if(old!=null&&(h<old.home||a<old.away))VisionGoalAlerts._log('Corrección a la baja sin aviso: ${_describe(f)} · anterior ${old.home}-${old.away}');
               _seen[k]=(home:old==null||h>old.home?h:old.home,away:old==null||a>old.away?a:old.away,finished:f.finished||old?.finished==true);
             }
             final playing=games.any((f)=>f.live||!f.finished&&f.status=='NS'&&now.difference(f.kickoff).inMinutes>=-10&&now.difference(f.kickoff).inMinutes<=180);
@@ -201,7 +270,9 @@ class _VisionGoalAlertsState extends State<VisionGoalAlerts> with WidgetsBinding
               if(start.isAfter(now)&&start.isBefore(next))next=start;
             }
             _due[key]=next;
-          }on VisionFootballError{
+          }on VisionFootballError catch(e){
+            VisionGoalAlerts._diagnosticLast='${VisionGoalAlerts._stamp(DateTime.now())} · ${_leagueName(league)} · ERROR';
+            VisionGoalAlerts._log('ERROR ESPN ${_leagueName(league)}: ${e.message} · siguiente intento en 5 minutos');
             _due[key]=now.add(const Duration(minutes:5));
             // No replay of missed goals after an unsuccessful poll.
             for(final f in _boards[key]??const <VisionFootballFixture>[]){_seen.remove(_key(f));}
@@ -211,19 +282,30 @@ class _VisionGoalAlertsState extends State<VisionGoalAlerts> with WidgetsBinding
       if(!valid())return;
       // Suppression is evaluated against every selected board, not only the
       // league which returned the goal, and again before displaying it.
-      for(final f in newGoals){if(_safe(f)&&_queue.length<5)_queue.add(f);}
+      VisionGoalAlerts._diagnosticMatches=_boards.values.fold<int>(0,(n,b)=>n+b.length);
+      final due=_due.values.toList()..sort();
+      VisionGoalAlerts._diagnosticNext=due.isEmpty?'Sin consulta prevista':VisionGoalAlerts._stamp(due.first);
+      _reportIdentification();
+      for(final f in newGoals){
+        final reason=_suppression(f);
+        if(reason!=null){_drop(f,reason);}
+        else if(_queue.length>=5){_drop(f,'Cola de avisos llena');}
+        else{_queue.add(f);VisionGoalAlerts._log('En cola: ${_describe(f)}');}
+      }
       _seen.removeWhere((k,_)=>!_boards.values.any((b)=>b.any((f)=>_key(f)==k)));
       _showNext();
-    }catch(_){if(valid()){_seen.clear();_due.clear();for(final k in _boards.keys)_due[k]=DateTime.now().add(const Duration(minutes:5));}}
+    }catch(e){if(valid()){VisionGoalAlerts._log('ERROR de seguimiento: $e');_seen.clear();_due.clear();for(final k in _boards.keys)_due[k]=DateTime.now().add(const Duration(minutes:5));}}
     finally{_busy=false;}
   }
   void _showNext(){
     _syncSurface();
     if(!mounted||_notice!=null||!_active)return;
     while(_queue.isNotEmpty){
-      final f=_queue.removeAt(0);if(!_safe(f))continue;
+      final f=_queue.removeAt(0);final reason=_suppression(f);if(reason!=null){_drop(f,reason);continue;}
       setState(()=>_notice=f);
-      if(_sound)unawaited(VisionGoalAlerts.playSound(_soundType,_volume));
+      VisionGoalAlerts._diagnosticShown++;
+      VisionGoalAlerts._log('AVISO MOSTRADO: ${_describe(f)} · ${_surface?.scope}');
+      if(_sound)unawaited(VisionGoalAlerts.playSound(_soundType,_volume).then((ok){VisionGoalAlerts._log('Sonido ${ok?"reproducido":"fallido"}: ${_describe(f)}');}));
       _hide?.cancel();_hide=Timer(Duration(seconds:_duration),(){if(mounted){setState(()=>_notice=null);_showNext();}});
       return;
     }

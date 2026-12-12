@@ -1396,7 +1396,7 @@ class VideoPlayerScreenState extends State<VideoPlayerScreen>
     super.initState();
     VisionGoalSurface.register(this,context,40,() {
       if(widget.isLive||_shuttingDown||_shouldSkipForPip)return const VisionGoalContext.blocked();
-      final title=widget.metadata.title;
+      final title=widget.metadata.title??'';
       final sports=RegExp(r'\b(futbol|fútbol|football|soccer|laliga|champions|hypermotion|partido|premier league)\b',caseSensitive:false).hasMatch(title)||RegExp(r'\s(?:[-–—]|vs\.?|contra)\s',caseSensitive:false).hasMatch(title);
       return VisionGoalContext('playback',requiresViewing:sports);
     });
