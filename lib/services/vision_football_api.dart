@@ -17,8 +17,196 @@ class VisionFootballApi {
   static const interval=Duration(seconds:60);
   static const favoritesPref='vision_iptv_football_leagues';
   static const lastLeaguePref='vision_iptv_football_last_league';
-  static const leagues=<int,String>{140:'LaLiga EA Sports',2:'Champions League',39:'Premier League',78:'Bundesliga',135:'Serie A',61:'Ligue 1',40:'Championship',88:'Eredivisie',94:'Primeira Liga',71:'Brasileirão',1:'Mundial',4:'Eurocopa'};
+  static const leagues=<int,String>{140:'LaLiga EA Sports',141:'LaLiga Hypermotion',2:'Champions League',39:'Premier League',78:'Bundesliga',135:'Serie A',61:'Ligue 1',40:'Championship',88:'Eredivisie',94:'Primeira Liga',71:'Brasileirão',1:'Mundial',4:'Eurocopa'};
   static const dataCodes=<int,String>{140:'PD',2:'CL',39:'PL',78:'BL1',135:'SA',61:'FL1',40:'ELC',88:'DED',94:'PPL',71:'BSA',1:'WC',4:'EC'};
+  static const espnPref='vision_iptv_football_espn_enabled';
+  static const espnCodes=<int,String>{140:'esp.1',141:'esp.2',2:'uefa.champions',39:'eng.1',78:'ger.1',135:'ita.1',61:'fra.1',40:'eng.2',88:'ned.1',94:'por.1',71:'bra.1',1:'fifa.world',4:'uefa.euro',307:'ksa.1',3:'uefa.europa',143:'esp.copa_del_rey'};
+  static Future<bool> espnEnabled()async=>(await SharedPreferences.getInstance()).getBool(espnPref)??true;
+  static Future<void> setEspnEnabled(bool value)async{
+    await (await SharedPreferences.getInstance()).setBool(espnPref,value);
+    _espnGeneration++;_espnBoards.clear();_espnPending.clear();_espnRetryAfter=null;_espnLastError='';
+    _dataRoundCache.remove(141);_dataSeasonCache.remove(141);
+  }
+  static int _espnGeneration=0;
+  static DateTime? _espnRetryAfter;
+  static String _espnLastError='';
+  static String _espnDiagnostic='Todavía no se ha consultado ESPN.';
+  static String get espnDiagnostic=>_espnDiagnostic;
+  static final _espnBoards=<String,({DateTime at,List<({VisionFootballFixture fixture,int? week})> games})>{};
+  static final _espnPending=<String,Future<List<({VisionFootballFixture fixture,int? week})>>>{};
+  static Map _espnMap(Object? value)=>value is Map?value:const {};
+  static List<Map> _espnList(Object? value)=>value is List?value.whereType<Map>().toList():const [];
+  static String _espnText(Object? value)=>value?.toString()??'';
+  static String _espnDate(DateTime value)=>_day(value).replaceAll('-','');
+  static int? espnLeagueForCompetition(String competition){
+    final n=VisionFootballFixture.normalize(competition);
+    if(n.contains('hypermotion')||n.contains('segunda division')||n.contains('segunda de espana')||n.contains('laliga 2'))return 141;
+    if(n.contains('ea sports')||n=='laliga'||n=='la liga'||n.contains('primera division'))return 140;
+    if(n.contains('champions'))return 2;
+    if(n.contains('europa league'))return 3;
+    if(n.contains('premier league'))return 39;
+    if(n.contains('championship'))return 40;
+    if(n.contains('bundesliga'))return 78;
+    if(n.contains('serie a'))return 135;
+    if(n.contains('ligue 1'))return 61;
+    if(n.contains('eredivisie'))return 88;
+    if(n.contains('primeira liga')||n.contains('liga portugal'))return 94;
+    if(n.contains('brasileirao'))return 71;
+    if(n.contains('saudi')||n.contains('arabia'))return 307;
+    if(n.contains('copa del rey'))return 143;
+    if(n.contains('mundial'))return 1;
+    if(n.contains('eurocopa'))return 4;
+    return null;
+  }
+  static Future<Map<String,dynamic>> _espnGet(int league,String resource,Map<String,String> query,bool Function() active)async{
+    final code=espnCodes[league],generation=_espnGeneration;
+    if(code==null||!await espnEnabled())throw const VisionFootballError('Proveedor alternativo no disponible.');
+    if(!active()||generation!=_espnGeneration)throw const VisionFootballError('Consulta cancelada.');
+    if(_espnRetryAfter?.isAfter(DateTime.now())==true)throw const VisionFootballError('Proveedor alternativo temporalmente no disponible.');
+    final uri=Uri.https('site.api.espn.com','/apis/site/v2/sports/soccer/$code/$resource',query);
+    _espnDiagnostic='ESPN ${uri.path}?${uri.query}';
+    final client=http.Client();
+    try{
+      final request=http.Request('GET',uri)..followRedirects=false;
+      final streamed=await client.send(request).timeout(const Duration(seconds:15));
+      final response=await http.Response.fromStream(streamed).timeout(const Duration(seconds:15));
+      if(!active()||generation!=_espnGeneration)throw const VisionFootballError('Consulta cancelada.');
+      _espnDiagnostic+=' · HTTP ${response.statusCode}';
+      if(response.statusCode==429||response.statusCode==403){_espnRetryAfter=DateTime.now().add(const Duration(minutes:10));throw VisionFootballError('Proveedor alternativo: HTTP ${response.statusCode}.');}
+      if(response.statusCode!=200)throw VisionFootballError('Proveedor alternativo: HTTP ${response.statusCode}.');
+      final data=jsonDecode(response.body);
+      if(data is! Map<String,dynamic>)throw const VisionFootballError('Respuesta alternativa no reconocida.');
+      _espnLastError='';
+      return data;
+    }on VisionFootballError catch(e){_espnLastError=e.message;_espnDiagnostic+=' · ${e.message}';rethrow;}
+    catch(_){_espnLastError='No se pudo contactar con el proveedor alternativo.';_espnDiagnostic+=' · $_espnLastError';throw VisionFootballError(_espnLastError);}
+    finally{client.close();}
+  }
+
+  /// Parse a scoreboard event or summary header. Provider IDs never cross
+  /// namespaces. Scheduled zero scores are not results.
+  static VisionFootballFixture? parseEspnFixture(Map event,int league,{DateTime? observedAt}){
+    final competitions=_espnList(event['competitions']);
+    if(competitions.isEmpty)return null;
+    final comp=competitions.first;
+    final teams=_espnList(comp['competitors']);
+    final h=teams.where((v)=>v['homeAway']=='home').firstOrNull,a=teams.where((v)=>v['homeAway']=='away').firstOrNull;
+    final id=_number(event['id']??comp['id']),kickoff=DateTime.tryParse(_espnText(event['date']??comp['date']));
+    if(h==null||a==null||id==null||kickoff==null)return null;
+    final ht=_espnMap(h['team']),at=_espnMap(a['team']);
+    String name(Map team)=>_espnText(team['displayName']??team['name']??team['shortDisplayName']);
+    String logo(Map team)=>_espnText(team['logo']??_espnList(team['logos']).firstOrNull?['href']);
+    if(name(ht).isEmpty||name(at).isEmpty)return null;
+    final status=_espnMap(comp['status']??event['status']),type=_espnMap(status['type']);
+    final code=_espnText(type['name']),state=_espnText(type['state']),description=_espnText(type['description']).toLowerCase();
+    final phase=switch(code){
+      'STATUS_HALFTIME'=>'HT','STATUS_FIRST_HALF'=>'1H','STATUS_SECOND_HALF'=>'2H','STATUS_EXTRA_TIME'=>'ET',
+      'STATUS_FINAL'||'STATUS_FULL_TIME'=>'FT','STATUS_FINAL_PEN'||'STATUS_FINAL_PENALTIES'=>'PEN','STATUS_FINAL_AET'=>'AET',
+      'STATUS_POSTPONED'=>'PST','STATUS_CANCELED'||'STATUS_CANCELLED'=>'CANC','STATUS_SUSPENDED'=>'SUSP',
+      _=>state=='post'&&type['completed']==true?'FT':state=='in'?(description.contains('half time')?'HT':'LIVE'):'NS'
+    };
+    final clock=_espnText(status['displayClock']??type['shortDetail']);
+    final m=RegExp(r'^(\d+)(?:\+(\d+))?').firstMatch(clock);
+    int? score(Map team){final v=team['score'];return _number(v is Map?v['value']??v['displayValue']:v);}
+    final scored=!const {'NS','PST','CANC','TBD'}.contains(phase);
+    return VisionFootballFixture(id:id,home:name(ht),away:name(at),homeShort:_espnText(ht['shortDisplayName']??ht['abbreviation']),awayShort:_espnText(at['shortDisplayName']??at['abbreviation']),homeLogo:logo(ht),awayLogo:logo(at),kickoff:kickoff,
+      homeGoals:scored?score(h):null,awayGoals:scored?score(a):null,status:phase,minute:state=='in'?_number(m?.group(1)):null,extra:state=='in'?_number(m?.group(2)):null,
+      homeId:_number(ht['id']??h['id']),awayId:_number(at['id']??a['id']),league:leagues[league]??espnCodes[league]??'',leagueId:league,updatedAt:observedAt??DateTime.now(),provider:'ESPN');
+  }
+  static Future<List<({VisionFootballFixture fixture,int? week})>> _espnBoard(int league,String dates,bool Function() active,{Duration freshness=interval,int limit=100})async{
+    if(!active()||!await espnEnabled())return const [];
+    final key='$league:$dates:$limit',now=DateTime.now();
+    final cache=_espnBoards[key];
+    if(cache!=null&&now.difference(cache.at)<freshness)return cache.games;
+    final pending=_espnPending[key];if(pending!=null)return pending;
+    final generation=_espnGeneration;
+    bool valid()=>active()&&generation==_espnGeneration;
+    final task=()async{
+      final data=await _espnGet(league,'scoreboard',{'dates':dates,'limit':'$limit'},valid);
+      final rows=data['events'];if(rows is! List)throw const VisionFootballError('Calendario alternativo no reconocido.');
+      final games=<({VisionFootballFixture fixture,int? week})>[];
+      for(final row in rows.whereType<Map>()){
+        final f=parseEspnFixture(row,league);if(f==null)continue;
+        final week=_number(_espnMap(row['week'])['number']??row['matchday']);
+        games.add((fixture:f,week:week));
+      }
+      if(!valid())throw const VisionFootballError('Consulta cancelada.');
+      _espnDiagnostic+=' · ${games.length} partidos válidos';
+      _espnBoards[key]=(at:DateTime.now(),games:games);
+      if(_espnBoards.length>35){final keys=_espnBoards.keys.toList()..sort((a,b)=>_espnBoards[b]!.at.compareTo(_espnBoards[a]!.at));for(final k in keys.skip(35)){_espnBoards.remove(k);}}
+      await _rememberFinalResults(games.map((v)=>v.fixture));
+      return games;
+    }();
+    _espnPending[key]=task;
+    try{return await task;}finally{if(identical(_espnPending[key],task))_espnPending.remove(key);}
+  }
+  static Future<List<VisionFootballFixture>> espnDay(int league,DateTime day,bool Function() active)async{
+    try{return (await _espnBoard(league,_espnDate(day),active)).map((v)=>v.fixture).toList();}
+    catch(_){return const [];}
+  }
+  static Future<void> refreshEspnMissing(VisionFootballRound round,bool Function() active)async{
+    if(!active()||!await espnEnabled()||!espnCodes.containsKey(round.league)||round.games.any((f)=>f.provider=='ESPN'))return;
+    final now=DateTime.now();
+    final missing=mergeLive(round).where((f)=>!f.finished&&now.difference(f.kickoff).inMinutes>=0&&now.difference(f.kickoff).inHours<24&&(!f.hasScore||f.provider!='API-Football'));
+    final dates=<String,DateTime>{for(final f in missing)_day(f.kickoff):f.kickoff};
+    for(final day in dates.values.take(2)){if(!active())return;await espnDay(round.league,day,active);}
+  }
+  static Future<VisionFootballRound> _espnRound(int league,bool Function() active)async{
+    if(!await espnEnabled())throw const VisionFootballError('Competición no disponible. Activa ESPN en Ajustes IPTV.');
+    final cached=_dataRoundCache[league];
+    if(cached!=null&&DateTime.now().difference(cached.updatedAt)<interval)return cached;
+    final now=DateTime.now(),season=currentEuropeanSeason;
+    final start=DateTime.utc(season,7,1),end=DateTime.utc(season+1,6,30);
+    final games=<int,({VisionFootballFixture fixture,int? week})>{};
+    final range='${_espnDate(start)}-${_espnDate(end)}';
+    try{
+      final seasonGames=await _espnBoard(league,range,active,freshness:const Duration(minutes:10),limit:500);
+      for(final e in seasonGames){games[e.fixture.id]=e;}
+    }on VisionFootballError{if(!active())rethrow;}
+    // ESPN may cap a season response. Load the surrounding months when
+    // the requested interval is absent/partial, never silently invent rounds.
+    final containsCurrent=games.values.any((e)=>e.fixture.kickoff.difference(now).inDays.abs()<=7);
+    if(!containsCurrent||(league==141&&games.length<462)){
+      for(final offset in [-1,0,1]){
+        if(!active())throw const VisionFootballError('Consulta cancelada.');
+        final from=DateTime.utc(now.year,now.month+offset,1),to=DateTime.utc(now.year,now.month+offset+1,0);
+        try{
+          final month=await _espnBoard(league,'${_espnDate(from)}-${_espnDate(to)}',active,freshness:const Duration(minutes:10),limit:100);
+          for(final e in month){games[e.fixture.id]=e;}
+        }on VisionFootballError{if(!active())rethrow;}
+      }
+    }
+    // A single-day lookup is cheap and ensures current live scores are
+    // refreshed independently of the season's calendar cache.
+    for(final f in await espnDay(league,now,active)){final old=games[f.id];games[f.id]=(fixture:f,week:old?.week);}
+    if(!active())throw const VisionFootballError('Consulta cancelada.');
+    if(games.isEmpty){if(cached!=null)return cached;throw const VisionFootballError('No hay calendario disponible para esta competición.');}
+    final groups=<String,List<VisionFootballFixture>>{};
+    final official=games.values.every((g)=>g.week!=null&&g.week!>0);
+    for(final entry in games.values){
+      final local=entry.fixture.kickoff.toLocal();
+      final date=DateTime(local.year,local.month,local.day);
+      // Weekend (Fri–Mon) and midweek (Tue–Thu) blocks when there is no
+      // official matchday field; labels show dates, never guessed numbers.
+      final offset=switch(date.weekday){DateTime.friday=>0,DateTime.saturday=>1,DateTime.sunday=>2,DateTime.monday=>3,DateTime.tuesday=>0,DateTime.wednesday=>1,_=>2};
+      final anchor=date.subtract(Duration(days:offset));
+      final key=official?'Jornada ${entry.week}':'${anchor.day.toString().padLeft(2,'0')}/${anchor.month.toString().padLeft(2,'0')}/${anchor.year}';
+      groups.putIfAbsent(key,()=>[]).add(entry.fixture);
+    }
+    final rounds=groups.entries.map((e){
+      final fixtures=e.value..sort((a,b)=>a.kickoff.compareTo(b.kickoff));
+      return VisionFootballRound(league,e.key,season,List.unmodifiable(fixtures),now);
+    }).toList()..sort((a,b)=>a.games.first.kickoff.compareTo(b.games.first.kickoff));
+    int distance(VisionFootballRound r){
+      final first=r.games.first.kickoff,last=r.games.last.kickoff.add(const Duration(hours:3));
+      return now.isBefore(first)?first.difference(now).inMinutes:now.isAfter(last)?now.difference(last).inMinutes:0;
+    }
+    final ranked=List.of(rounds)..sort((a,b)=>distance(a).compareTo(distance(b)));
+    _dataSeasonCache[league]=rounds;_dataRoundCache[league]=ranked.first;
+    _espnDiagnostic+=' · Calendario: ${games.length} partidos, ${rounds.length} bloques${official?' oficiales':' por fechas'}';
+    return ranked.first;
+  }
+
   static int? dataRemaining;
   static DateTime? _dataRetryAfter;
   static int _dataGeneration=0;
@@ -47,6 +235,7 @@ class VisionFootballApi {
     final saved=p.getStringList(favoritesPref);
     if(saved==null)return leagues.keys.toList();
     final ids=saved.map(int.tryParse).whereType<int>().where(leagues.containsKey).toSet().toList();
+    if(p.getBool('vision_espn_hypermotion_migrated')!=true){if(!ids.contains(141))ids.add(141);await p.setStringList(favoritesPref,ids.map((id)=>id.toString()).toList());await p.setBool('vision_espn_hypermotion_migrated',true);}
     return ids.isEmpty?[140]:ids;
   }
   static Future<void> saveFavoriteLeagues(List<int> ids)async{final p=await SharedPreferences.getInstance();await p.setStringList(favoritesPref,ids.where(leagues.containsKey).map((id)=>id.toString()).toList());}
@@ -125,10 +314,12 @@ class VisionFootballApi {
     if(remembered.finished&&remembered.hasScore)return remembered;
     if(DateTime.now().isBefore(base.kickoff.subtract(const Duration(minutes:10))))return base;
     bool same(VisionFootballFixture f)=>f.leagueId==league&&f.kickoff.difference(base.kickoff).inMinutes.abs()<=20&&VisionFootballFixture.sameTeams(f,base);
-    final data=_dataFallback.where(same).toList();
-    final alternative=data.length==1?preferScore(base,data.single)??base:base;
+    final secondary={for(final f in _dataFallback.where(same))f.id:f};
+    final espn={for(final f in _espnBoards.values.where((b)=>DateTime.now().difference(b.at)<interval).expand((b)=>b.games.map((g)=>g.fixture)).where(same))f.id:f};
+    var alternative=secondary.length==1?preferScore(base,secondary.values.single)??base:base;
+    if(espn.length==1)alternative=preferScore(alternative,espn.values.single)??alternative;
     final primary={for(final f in _primaryHistory.values.where(same))f.id:f,for(final f in _finishedCache.values.where(same))f.id:f};
-    if(primary.length!=1)return alternative;
+    if(primary.length!=1||base.leagueId==141&&base.provider=='ESPN')return alternative;
     final cached=primary.values.single;
     final f=preferScore(cached,alternative)??alternative;
     if(f.provider!='API-Football')return f;
@@ -173,10 +364,11 @@ class VisionFootballApi {
   static Future<VisionFootballRound> currentRound(int league,bool Function() active)async{
     await loadFinalResults();
     final code=dataCodes[league];
-    if(code==null)throw const VisionFootballError('Competición no disponible en Football-Data.org.');
+    if(code==null||((await readDataKey()).isEmpty&&await espnEnabled()))return _espnRound(league,active);
     final cached=_dataRoundCache[league];
     if(cached!=null&&DateTime.now().difference(cached.updatedAt)<interval)return cached;
-    final data=await _dataGet('competitions/$code/matches',{},active);
+    Map<String,dynamic> data;
+    try{data=await _dataGet('competitions/$code/matches',{},active);}on VisionFootballError{if(active()&&await espnEnabled()&&espnCodes.containsKey(league))return _espnRound(league,active);rethrow;}
     if(!active())throw const VisionFootballError('Consulta cancelada.');
     final rows=data['matches'];
     if(rows is! List||rows.isEmpty)throw const VisionFootballError('No hay partidos de la temporada actual disponibles.');
@@ -249,7 +441,7 @@ class VisionFootballApi {
   // No per-match API-Football requests and no polling in the background.
   static Future<void> recoverFinals(VisionFootballRound round,bool Function() active)async{
     await loadFinalResults();
-    if(!active())return;
+    if(!active()||round.games.any((f)=>f.provider=='ESPN'))return;
     final now=DateTime.now();
     final pending=mergeLive(round).where((f)=>needsFinalRecovery(f,now)).toList()
       ..sort((a,b)=>b.kickoff.compareTo(a.kickoff));
@@ -335,7 +527,7 @@ class VisionFootballApi {
   }
 
   // Details are requested only by opening a match or selecting Refresh.
-  static final _detailCache=<int,VisionFootballMatchDetail>{};
+  static final _detailCache=<String,VisionFootballMatchDetail>{};
   static final _detailPlanRejections=<String,({DateTime at,String message})>{};
   static final _detailReports=<String>[];
   static String get detailDiagnostic=>_detailReports.isEmpty?'Todavía no se ha consultado ninguna ficha en esta sesión.':_detailReports.join('\n\n');
@@ -385,7 +577,7 @@ class VisionFootballApi {
         final row=entry['row'],at=DateTime.tryParse(entry['at']?.toString()??'');
         if(row is! Map||at==null)continue;
         final detail=VisionFootballMatchDetail.parse(row,at);
-        if(detail!=null&&detail.fixture.finished&&detail.hasData)_detailCache[detail.fixture.id]=detail;
+        if(detail!=null&&detail.fixture.finished&&detail.hasData)_detailCache[_finalKey(detail.fixture)]=detail;
       }
     }catch(_){}
   }
@@ -405,7 +597,9 @@ class VisionFootballApi {
   }
   static VisionFootballMatchDetail? _cachedDetail(VisionFootballFixture base){
     final matches=_detailCache.values.where((d)=>_sameResult(d.fixture,base)).toList();
-    return matches.length==1?matches.single:null;
+    if(matches.isEmpty)return null;
+    matches.sort((a,b){final ap=a.fixture.provider=='API-Football'?0:1,bp=b.fixture.provider=='API-Football'?0:1;return ap!=bp?ap.compareTo(bp):b.fetchedAt.compareTo(a.fetchedAt);});
+    return matches.first;
   }
   static Future<VisionFootballMatchDetail?> cachedMatchDetail(VisionFootballFixture base)async{
     await _loadDetails();
@@ -421,7 +615,7 @@ class VisionFootballApi {
       final age=DateTime.now().difference(cached.fetchedAt);
       final complete=cached.fixture.finished&&cached.hasData;
       if(age<interval||(!refresh&&complete)||(!refresh&&cached.fixture.finished&&age<const Duration(minutes:30))){
-        report.add('Ficha desde caché: API-Football ID ${cached.fixture.id} · ${cached.events.length} incidencias, ${cached.statistics.length} equipos con estadísticas, ${cached.lineups.length} alineaciones. Sin consulta nueva.');
+        report.add('Ficha desde caché: ${cached.fixture.provider} ID ${cached.fixture.id} · ${cached.events.length} incidencias, ${cached.statistics.length} equipos con estadísticas, ${cached.lineups.length} alineaciones. Sin consulta nueva.');
         _recordDetailReport(report);return cached;
       }
     }
@@ -433,8 +627,11 @@ class VisionFootballApi {
     final generation=_generation;
     bool valid()=>active()&&generation==_generation;
     try{
+      if((base.provider=='ESPN'||base.leagueId==141||cached?.fixture.provider=='ESPN')&&await espnEnabled()){
+        try{return await _espnDetail(base,valid,report,cached);}on VisionFootballError catch(e){report.add('ESPN: ${e.message}');if(!valid())rethrow;}
+      }
       int? id;
-      if(cached!=null){id=cached.fixture.id;report.add('ID obtenido de la ficha almacenada: $id');}
+      if(cached!=null&&cached.fixture.provider=='API-Football'){id=cached.fixture.id;report.add('ID obtenido de la ficha almacenada: $id');}
       else if(base.provider=='API-Football'&&base.id>0){id=base.id;report.add('ID obtenido del marcador API-Football: $id');}
       else{
         final candidates=<int,VisionFootballFixture>{
@@ -476,8 +673,8 @@ class VisionFootballApi {
         final detail=VisionFootballMatchDetail.parse(row,DateTime.now());
         if(detail==null||detail.fixture.id!=id||!_sameResult(detail.fixture,base))continue;
         // A temporary empty response must not erase previously available data.
-        final result=detail.withPrevious(cached);
-        _detailCache[id!]=result;
+        final result=detail.withPrevious(cached?.fixture.provider=='API-Football'?cached:null);
+        _detailCache[_finalKey(result.fixture)]=result;
         if(_detailCache.length>300){
           final keys=_detailCache.keys.toList()..sort((a,b)=>_detailCache[b]!.fetchedAt.compareTo(_detailCache[a]!.fetchedAt));
           for(final key in keys.skip(300)){_detailCache.remove(key);}
@@ -487,12 +684,97 @@ class VisionFootballApi {
           if(result.hasData)await _saveDetails();
         }else if(result.fixture.live){_primaryHistory[result.fixture.id]=result.fixture;}
         report.add('Ficha recibida: ${result.fixture.status} · ${result.fixture.scoreText} · ${result.events.length} incidencias, ${result.statistics.length} equipos con estadísticas, ${result.lineups.length} alineaciones.');
+        if(!result.hasData&&await espnEnabled()&&base.leagueId!=null&&espnCodes.containsKey(base.leagueId)&&base.provider!='ESPN'&&base.leagueId!=141){
+          try{return await _espnDetail(base,valid,report,cached);}on VisionFootballError catch(e){report.add('ESPN: ${e.message}');}
+        }
         return result;
       }
       throw const VisionFootballError('La API no ha devuelto detalles para este partido.');
-    }on VisionFootballError catch(e){report.add('Resultado de la ficha: ${e.message}');rethrow;}
-    catch(_){report.add('Error al procesar la ficha.');rethrow;}
+    }on VisionFootballError catch(e){
+      report.add('API-Football: ${e.message}');
+      if(valid()&&await espnEnabled()&&base.leagueId!=null&&espnCodes.containsKey(base.leagueId)&&base.provider!='ESPN'&&base.leagueId!=141&&cached?.fixture.provider!='ESPN'){
+        try{return await _espnDetail(base,valid,report,cached);}on VisionFootballError catch(other){report.add('ESPN: ${other.message}');}
+      }
+      report.add('Resultado de la ficha: ${e.message}');rethrow;
+    }catch(_){report.add('Error al procesar la ficha.');rethrow;}
     finally{_busy=false;_recordDetailReport(report);}
+  }
+
+  static Future<VisionFootballMatchDetail> _espnDetail(VisionFootballFixture base,bool Function() active,List<String> report,VisionFootballMatchDetail? cached)async{
+    final league=base.leagueId;
+    if(league==null||!espnCodes.containsKey(league))throw const VisionFootballError('Competición no disponible en el proveedor alternativo.');
+    VisionFootballFixture? match;
+    if(base.provider=='ESPN')match=base;
+    else if(cached?.fixture.provider=='ESPN')match=cached!.fixture;
+    else{
+      final known=<int,VisionFootballFixture>{for(final f in _finalResults.values)if(f.provider=='ESPN'&&_sameResult(f,base))f.id:f,for(final e in _espnBoards.values.expand((b)=>b.games))if(_sameResult(e.fixture,base))e.fixture.id:e.fixture};
+      if(known.length==1)match=known.values.single;
+      if(match==null){
+        final date=_espnDate(base.kickoff);
+        report.add('ESPN ${espnCodes[league]}/scoreboard?dates=$date');
+        final candidates=(await _espnBoard(league,date,active,freshness:const Duration(minutes:10))).where((e)=>_sameResult(e.fixture,base)).toList();
+        if(candidates.length!=1)throw const VisionFootballError('No se pudo asociar el partido inequívocamente en el proveedor alternativo.');
+        match=candidates.single.fixture;
+      }
+    }
+    if(!active())throw const VisionFootballError('Consulta cancelada.');
+    report.add('ESPN ${espnCodes[league]}/summary?event=${match.id}');
+    final data=await _espnGet(league,'summary',{'event':'${match.id}'},active);
+    report.add(_espnDiagnostic);
+    final header=_espnMap(data['header']);
+    final returnedId=_number(header['id']??_espnList(header['competitions']).firstOrNull?['id']);
+    if(returnedId!=match.id)throw const VisionFootballError('Identificador del partido alternativo no confirmado.');
+    final parsed=parseEspnFixture(header,league);
+    if(parsed!=null&&!_sameResult(parsed,base))throw const VisionFootballError('El partido alternativo no coincide.');
+    final f=parsed??match;
+    final detail=normalizeEspnDetail(data,f,DateTime.now()).withPrevious(cached?.fixture.provider=='ESPN'?cached:null);
+    _detailCache[_finalKey(detail.fixture)]=detail;
+    if(_detailCache.length>300){final keys=_detailCache.keys.toList()..sort((a,b)=>_detailCache[b]!.fetchedAt.compareTo(_detailCache[a]!.fetchedAt));for(final key in keys.skip(300)){_detailCache.remove(key);}}
+    if(detail.fixture.finished){await _rememberFinalResults([detail.fixture]);if(detail.hasData)await _saveDetails();}
+    report.add('ESPN: ${detail.events.length} incidencias, ${detail.statistics.length} equipos con estadísticas, ${detail.lineups.length} alineaciones.');
+    if(!detail.hasData)throw const VisionFootballError('El proveedor alternativo no ha devuelto información ampliada.');
+    return detail;
+  }
+
+  /// Adapt ESPN's documented summary fields to the existing detail model.
+  /// Only explicitly reported events/players/stats are included.
+  static VisionFootballMatchDetail normalizeEspnDetail(Map data,VisionFootballFixture f,DateTime at){
+    final events=<Map<String,dynamic>>[],stats=<Map<String,dynamic>>[],lineups=<Map<String,dynamic>>[];
+    for(final e in _espnList(data['keyEvents'])){
+      final kind=_espnText(_espnMap(e['type'])['text']),n=kind.toLowerCase(),team=_number(_espnMap(e['team'])['id']);
+      if(team==null||(team!=f.homeId&&team!=f.awayId))continue;
+      final type=n.contains('card')?'Card':n.contains('substitution')?'subst':n.contains('var')?'Var':n.contains('goal')||n.contains('penalty')||e['scoringPlay']==true?'Goal':'';
+      if(type.isEmpty)continue;
+      final clock=_espnText(_espnMap(e['clock'])['displayValue']),m=RegExp(r'^(\d+)(?:\+(\d+))?').firstMatch(clock);
+      final athletes=_espnList(e['athletesInvolved']);
+      String athlete(Map? v)=>_espnText(v?['displayName']??_espnMap(v?['athlete'])['displayName']);
+      final player=athlete(athletes.firstOrNull),other=athletes.length>1&&type=='subst'?athlete(athletes[1]):'';
+      final detail=n.contains('own goal')?'Own Goal':n.contains('yellow')?'Yellow Card':n.contains('red')?'Red Card':n.contains('penalty')&&n.contains('miss')?'Missed Penalty':n.contains('penalty')&&type=='Goal'?'Penalty':n=='goal'?'Normal Goal':kind;
+      events.add({'time':{'elapsed':_number(m?.group(1)),'extra':_number(m?.group(2))},'team':{'id':team},'type':type,'detail':detail,'player':{'name':player.isEmpty?_espnText(e['text']):player},'assist':{'name':other}});
+    }
+    events.sort((a,b)=>(_number(_espnMap(a['time'])['elapsed'])??0).compareTo(_number(_espnMap(b['time'])['elapsed'])??0));
+    const statNames={'possessionPct':'Ball Possession','totalShots':'Total Shots','shotsOnTarget':'Shots on Goal','shotsOffTarget':'Shots off Goal','cornerKicks':'Corner Kicks','foulsCommitted':'Fouls','offsides':'Offsides','yellowCards':'Yellow Cards','redCards':'Red Cards','saves':'Goalkeeper Saves','totalPasses':'Total passes','accuratePasses':'Passes accurate','passPct':'Passes %'};
+    for(final team in _espnList(_espnMap(data['boxscore'])['teams'])){
+      final id=_number(_espnMap(team['team'])['id']);if(id==null||(id!=f.homeId&&id!=f.awayId))continue;
+      final rows=<Map<String,dynamic>>[];
+      for(final v in _espnList(team['statistics'])){
+        final name=_espnText(v['name']),label=statNames[name]??_espnText(v['label']??v['displayName']??name);
+        final value=v['displayValue']??v['value'];if(label.isNotEmpty&&value!=null)rows.add({'type':label,'value':value});
+      }
+      if(rows.isNotEmpty)stats.add({'team':{'id':id},'statistics':rows});
+    }
+    for(final team in _espnList(data['rosters'])){
+      final id=_number(_espnMap(team['team'])['id']);if(id==null||(id!=f.homeId&&id!=f.awayId))continue;
+      final starters=<Map<String,dynamic>>[],subs=<Map<String,dynamic>>[];
+      for(final v in _espnList(team['roster'])){
+        final name=_espnText(_espnMap(v['athlete'])['displayName']);if(name.isEmpty||v['starter'] is! bool)continue;
+        final player={'player':{'name':name,'number':v['jersey'],'pos':_espnMap(v['position'])['abbreviation']}};
+        (v['starter']==true?starters:subs).add(player);
+      }
+      if(starters.isNotEmpty||subs.isNotEmpty)lineups.add({'team':{'id':id},'formation':team['formation'] is String?team['formation']:'','coach':{'name':_espnMap(team['coach'])['displayName']},'startXI':starters,'substitutes':subs});
+    }
+    final row=<String,dynamic>{'_provider':'ESPN','fixture':{'id':f.id,'timestamp':f.kickoff.millisecondsSinceEpoch~/1000,'status':{'short':f.status,'elapsed':f.minute,'extra':f.extra}},'teams':{'home':{'id':f.homeId,'name':f.home,'logo':f.homeLogo},'away':{'id':f.awayId,'name':f.away,'logo':f.awayLogo}},'goals':{'home':f.homeGoals,'away':f.awayGoals},'league':{'id':f.leagueId,'name':f.league},'events':events,'statistics':stats,'lineups':lineups};
+    return VisionFootballMatchDetail(fixture:f,fetchedAt:at,row:row);
   }
 
   static List<VisionFootballFixture> _dataFallback=const [];
@@ -576,10 +858,17 @@ class VisionFootballApi {
     return candidate;
   }
 
-  static Future<VisionFootballFixture?> scoreForEvent(List<VisionFootballFixture> primary,String title,DateTime start,DateTime stop,VisionFootballFixture? prior,bool Function() active)async{
+  static Future<VisionFootballFixture?> scoreForEvent(List<VisionFootballFixture> primary,String title,DateTime start,DateTime stop,VisionFootballFixture? prior,bool Function() active,{int? espnLeague})async{
     if(!active())return null;
     await loadFinalResults();
     if(!active())return null;
+    if(espnLeague==141&&await espnEnabled()){
+      final games=await espnDay(141,start,active);
+      if(!active())return null;
+      final f=VisionFootballFixture.match(games,title,start,stop,recordDiagnostic:false,allowFinished:true);
+      if(f!=null){_lastMatchReport='ESPN · ${_describeResult(f)}';return preferScore(prior,f);}
+      if(primary.isEmpty)primary=await liveFixtures(active);
+    }
     final match=VisionFootballFixture.match(primary,title,start,stop);
     final remembered=VisionFootballFixture.match(_primaryHistory.values.toList(),title,start,stop,recordDiagnostic:false,allowFinished:true);
     final cachedMatches=_finalResults.values.where((f)=>f.kickoff.isAfter(start.subtract(const Duration(hours:2)))&&f.kickoff.isBefore(stop)&&VisionFootballFixture._matchReason(f,title,start,stop,allowFinished:true)=='Coincidencia válida').toList();
@@ -617,6 +906,12 @@ class VisionFootballApi {
       if(!active())return null;
       alternative=VisionFootballFixture.match(fixtures,title,start,stop,recordDiagnostic:false,allowFinished:true);
       _lastMatchReport+='\nAlternativa: ${VisionFootballFixture._report(fixtures,title,start,stop,allowFinished:true)}';
+    }
+    if(alternative==null&&espnLeague!=null&&espnLeague!=141&&await espnEnabled()){
+      final games=await espnDay(espnLeague,start,active);
+      if(!active())return null;
+      alternative=VisionFootballFixture.match(games,title,start,stop,recordDiagnostic:false,allowFinished:true);
+      _lastMatchReport+='\nESPN: ${games.length} partidos · ${alternative==null?'Sin coincidencia':_describeResult(alternative)}';
     }
     final selected=preferScore(previous,alternative);
     _lastMatchReport+='\nFuente seleccionada: ${selected?.provider??'Ninguna'}${selected!=null&&identical(selected,previous)?' (marcador conservado)':''}';
@@ -907,7 +1202,7 @@ class VisionFootballMatchDetail{
   static VisionFootballMatchDetail? parse(Map row,DateTime at){
     final fixture=VisionFootballFixture.parse(row,allowUnplayed:true,observedAt:at);
     if(fixture==null)return null;
-    final relevant=<String,dynamic>{for(final key in ['fixture','teams','goals','league','score','events','statistics','lineups'])if(row.containsKey(key))key:row[key]};
+    final relevant=<String,dynamic>{for(final key in ['_provider','fixture','teams','goals','league','score','events','statistics','lineups'])if(row.containsKey(key))key:row[key]};
     return VisionFootballMatchDetail(fixture:fixture,fetchedAt:at,row:relevant);
   }
   VisionFootballMatchDetail withPrevious(VisionFootballMatchDetail? previous){
@@ -975,14 +1270,14 @@ class VisionFootballFixture {
     final homeRaw=h['logo']?.toString()??'',awayRaw=a['logo']?.toString()??'';
     final duplicate=homeRaw.isNotEmpty&&homeRaw==awayRaw;
     String logo(String provided,int? teamId){
-      if(teamId!=null&&teamId>0&&(duplicate||provided.isEmpty))return 'https://media.api-sports.io/football/teams/$teamId.png';
+      if(row['_provider']!='ESPN'&&teamId!=null&&teamId>0&&(duplicate||provided.isEmpty))return 'https://media.api-sports.io/football/teams/$teamId.png';
       if(duplicate)return '';
       return provided;
     }
     final competition=row['league'];
     final league=competition is Map?competition['name']?.toString()??'':'';
     if(duplicate)debugPrint('[VisionFootball] Fixture $id: API returned same crest URL for teams $homeId / $awayId; resolving by team ID');
-    return VisionFootballFixture(id:id,home:home,away:away,homeLogo:logo(homeRaw,homeId),awayLogo:logo(awayRaw,awayId),homeId:homeId,awayId:awayId,league:league,leagueId:competition is Map?VisionFootballApi._number(competition['id']):null,updatedAt:observedAt??DateTime.now(),kickoff:DateTime.fromMillisecondsSinceEpoch(stamp*1000,isUtc:true),homeGoals:hg,awayGoals:ag,status:status,minute:VisionFootballApi._number(st['elapsed']),extra:VisionFootballApi._number(st['extra']));
+    return VisionFootballFixture(id:id,home:home,away:away,homeLogo:logo(homeRaw,homeId),awayLogo:logo(awayRaw,awayId),homeId:homeId,awayId:awayId,league:league,leagueId:competition is Map?VisionFootballApi._number(competition['id']):null,updatedAt:observedAt??DateTime.now(),provider:row['_provider']=='ESPN'?'ESPN':'API-Football',kickoff:DateTime.fromMillisecondsSinceEpoch(stamp*1000,isUtc:true),homeGoals:hg,awayGoals:ag,status:status,minute:VisionFootballApi._number(st['elapsed']),extra:VisionFootballApi._number(st['extra']));
   }
   Map<String,dynamic> toFinalCache()=>{
     'id':id,'home':home,'away':away,'homeShort':homeShort,'awayShort':awayShort,
@@ -1040,7 +1335,12 @@ class VisionFootballFixture {
       'borussia dortmund':['dortmund'],
       'real betis':['betis'],
       'celta vigo':['celta de vigo','celta'],
-      'espanyol':['espanol','rcd espanyol'],
+      'espanyol':['espanol','rcd espanyol','espanyol de barcelona','rcd espanyol de barcelona'],
+      'alaves':['deportivo alaves','alaves cf'],
+      'cadiz':['cadiz cf'],
+      'zaragoza':['real zaragoza'],
+      'racing santander':['racing de santander','real racing club','racing club de santander'],
+      'real valladolid':['valladolid'],
       'deportivo la coruna':['deportivo de la coruna','deportivo'],
       'sporting gijon':['sporting de gijon','sporting'],
       'al kholood':['al kholoud','al khulood','al khuloud','alkholood','alkholoud','al kholood club'],

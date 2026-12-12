@@ -134,4 +134,26 @@ void main() {
     expect(const VisionFootballError('No se pudo contactar.').planRestricted,false);
   });
 
+  test('ESPN scoreboard distinguishes upcoming from completed scores and keeps its provider', (){
+    final row={'id':'987','date':kickoff.toIso8601String(),'competitions':[{'id':'987','status':{'type':{'name':'STATUS_SCHEDULED','state':'pre'}},'competitors':[{'homeAway':'home','score':'0','team':{'id':'1','displayName':'Cádiz'}},{'homeAway':'away','score':'0','team':{'id':'2','displayName':'Real Zaragoza'}}]}]};
+    final result=VisionFootballApi.parseEspnFixture(row,141)!;
+    expect(result.provider,'ESPN');
+    expect(result.hasScore,false);
+    expect(result.leagueId,141);
+    expect(VisionFootballApi.espnLeagueForCompetition('LaLiga Hypermotion'),141);
+  });
+
+  test('ESPN detail normalizes and restores the correct provider namespace', (){
+    final row={'id':'987','date':kickoff.toIso8601String(),'competitions':[{'id':'987','status':{'type':{'name':'STATUS_FINAL','state':'post','completed':true}},'competitors':[{'homeAway':'home','score':'2','team':{'id':'11','displayName':'Cádiz'}},{'homeAway':'away','score':'1','team':{'id':'22','displayName':'Real Zaragoza'}}]}]};
+    final fixture=VisionFootballApi.parseEspnFixture(row,141)!;
+    final detail=VisionFootballApi.normalizeEspnDetail({'keyEvents':[{'type':{'text':'Goal'},'team':{'id':'11'},'clock':{'displayValue':"42'"},'athletesInvolved':[{'displayName':'Jugador'}]}],'boxscore':{'teams':[{'team':{'id':'11'},'statistics':[{'name':'totalShots','displayValue':'8'}]}]},'rosters':[{'team':{'id':'11'},'roster':[{'athlete':{'displayName':'Jugador'},'starter':true,'jersey':'9'}]}]},fixture,time);
+    expect(detail.events.single['type'],'Goal');
+    expect(detail.statistics,hasLength(1));
+    expect(detail.lineups,hasLength(1));
+    final restored=VisionFootballMatchDetail.parse(detail.row,time)!;
+    expect(restored.fixture.provider,'ESPN');
+    expect(restored.fixture.id,987);
+    expect(restored.fixture.scoreText,'2 – 1');
+  });
+
 }

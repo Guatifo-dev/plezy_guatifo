@@ -5394,7 +5394,7 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
       if(!mounted)return;
       final enabled=prefs.getBool(VisionFootballApi.enabledPref)??false;
       final choice=await _consultationDialog<int>(builder:(_)=>_VisionReminderMenu(
-        title:'Marcadores de fútbol',subtitle:'API-Football · Football-Data.org',initialIndex:selected,
+        title:'Marcadores de fútbol',subtitle:'API-Football · Football-Data.org · ESPN',initialIndex:selected,
         rows:[
           (0,'Activar marcadores',enabled?'Sí':'No',Icons.sports_soccer),
           (1,'Clave API-Football',key.isEmpty?'Sin configurar':'Guardada · ••••••••',Icons.key),
@@ -5405,6 +5405,8 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
           (6,'Clave Football-Data.org',dataKey.isEmpty?'Sin configurar':'Guardada · ••••••••',Icons.key),
           (7,'Comprobar Football-Data.org',VisionFootballApi.dataQuota,Icons.cloud_done),
           (8,'Diagnóstico de fichas de partidos','Últimas consultas · sin consumo de API',Icons.info_outline),
+          (9,'Activar ESPN',(prefs.getBool(VisionFootballApi.espnPref)??true)?'Sí':'No',Icons.sports_soccer),
+          (10,'Diagnóstico ESPN','Última consulta · sin consumo de API',Icons.info_outline),
         ]));
       if(choice==null||!mounted)return;
       selected=choice;
@@ -5475,6 +5477,10 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
       }else if(choice==4){
         if(key.isEmpty){await _consultationDialog<int>(builder:(_)=>const _VisionReminderMenu(title:'Introduce la clave API primero',rows:[(0,'OK','',Icons.check)]));}
         else{final testing=!(prefs.getBool(VisionFootballApi.testPref)??false);await prefs.setBool(VisionFootballApi.testPref,testing);if(testing)await prefs.setBool(VisionFootballApi.enabledPref,true);visionDiscoverIptvChanged.value++;}
+      }else if(choice==9){
+        await VisionFootballApi.setEspnEnabled(!(prefs.getBool(VisionFootballApi.espnPref)??true));
+      }else if(choice==10){
+        await _consultationDialog<void>(builder:(ctx)=>AlertDialog(backgroundColor:_iptvColors.panel,title:const Text('Diagnóstico ESPN'),content:SizedBox(width:510,child:SingleChildScrollView(child:Text(VisionFootballApi.espnDiagnostic))),actions:[FilledButton(autofocus:true,onPressed:()=>Navigator.pop(ctx),child:const Text('Cerrar'))]));
       }else if(choice==2||choice==3||choice==8){
         if(!mounted)return;
         await _consultationDialog<void>(builder:(_)=>_VisionFootballDiagnostic(live:choice==3,localDetails:choice==8));

@@ -624,7 +624,8 @@ class _DiscoverScreenState extends State<DiscoverScreen>
         return;
       }
       bool queryActive()=>active()&&DateTime.now().difference(_footballActivity)<VisionFootballApi.interval&&(settings.test||_sportsSelected!.live);
-      final fixtures=await VisionFootballApi.liveFixtures(queryActive);
+      final espnLeague=VisionFootballApi.espnLeagueForCompetition(event.competition);
+      final fixtures=espnLeague==141&&!settings.test&&await VisionFootballApi.espnEnabled()?const <VisionFootballFixture>[]:await VisionFootballApi.liveFixtures(queryActive);
       if(!queryActive())return;
       VisionFootballFixture? score;
       if(settings.test){
@@ -633,7 +634,7 @@ class _DiscoverScreenState extends State<DiscoverScreen>
         if(!queryActive())return;
         score=available.isNotEmpty?(available.where((f)=>f.id==prior?.id).firstOrNull??available.first):await VisionFootballApi.recentExample(queryActive);
       }else{
-        score=await VisionFootballApi.scoreForEvent(fixtures,epgPlainText(event.channel.programme),event.channel.start!,event.channel.stop!,_footballTest?null:_footballScore,queryActive);
+        score=await VisionFootballApi.scoreForEvent(fixtures,epgPlainText(event.channel.programme),event.channel.start!,event.channel.stop!,_footballTest?null:_footballScore,queryActive,espnLeague:espnLeague);
       }
       if(!queryActive())return;
       setState((){if(score!=null||_footballScore==null||_footballTest!=settings.test)_footballScore=score;_footballTest=settings.test;_footballAge=_footballScore==null?-1:DateTime.now().difference(_footballScore!.updatedAt).inMinutes;});

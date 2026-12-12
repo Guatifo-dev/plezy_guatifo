@@ -80,10 +80,11 @@ class _VisionFootballCenterState extends State<VisionFootballCenter>{
     try{
       final dataKey=await VisionFootballApi.readDataKey();
       final leagues=await VisionFootballApi.favoriteLeagues();
+      final espn=await VisionFootballApi.espnEnabled();
       final last=await VisionFootballApi.lastLeague();
       if(!mounted)return;
       setState((){
-        _enabled=dataKey.isNotEmpty;
+        _enabled=dataKey.isNotEmpty||espn;
         _leagues=leagues;
         _leagueIndex=leagues.contains(last)?leagues.indexOf(last):0;
         _loading=false;
@@ -126,10 +127,11 @@ class _VisionFootballCenterState extends State<VisionFootballCenter>{
       }
       // Only a deliberate opening/refresh/league selection may use live quota.
       // The clock timer below never makes requests.
-      if(active()&&data.games.any((f)=>!f.finished&&DateTime.now().difference(f.kickoff).inMinutes>=-10&&DateTime.now().difference(f.kickoff).inMinutes<=180)){
+      if(active()&&league!=141&&data.games.any((f)=>!f.finished&&DateTime.now().difference(f.kickoff).inMinutes>=-10&&DateTime.now().difference(f.kickoff).inMinutes<=180)){
         final settings=await VisionFootballApi.settings();
         if(settings.enabled&&active()){await VisionFootballApi.liveFixtures(active);if(active())setState((){});}
       }
+      if(active()&&_round!=null){await VisionFootballApi.refreshEspnMissing(_round!,active);if(active())setState((){});}
     }on VisionFootballError catch(e){
       if(active())setState(()=>_message=e.message);
     }catch(_){
@@ -248,7 +250,7 @@ class _VisionFootballCenterState extends State<VisionFootballCenter>{
         })),
         const Divider(color:Colors.white24),
         if(_round!=null)Text('Jornada · Actualizado hace ${DateTime.now().difference(_round!.updatedAt).inMinutes.clamp(0,9999)} min',style:const TextStyle(color:Colors.white54,fontSize:11)),
-        const Text('Football data provided by football-data.org · API-Football',textAlign:TextAlign.center,style:TextStyle(color:Colors.white54,fontSize:10)),
+        const Text('Football data provided by football-data.org · API-Football · ESPN',textAlign:TextAlign.center,style:TextStyle(color:Colors.white54,fontSize:10)),
         const Text('↑ ↓ Seleccionar · ← → Jornada (en cabecera) / Competición · OK Jornada actual / Actualizar / Info · ATRÁS Cerrar',textAlign:TextAlign.center,style:TextStyle(color:Colors.white70,fontSize:12)),
       ])),
     )));
