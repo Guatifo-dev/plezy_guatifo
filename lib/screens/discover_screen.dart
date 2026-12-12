@@ -5,6 +5,7 @@ import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter_svg/flutter_svg.dart';
 import 'package:plezy/widgets/app_icon.dart';
 import '../widgets/server_activities_button.dart';
 import 'package:material_symbols_icons/symbols.dart';
@@ -571,11 +572,11 @@ class _DiscoverScreenState extends State<DiscoverScreen>
       VisionFootballFixture? score;
       if(settings.test){
         final prior=_footballScore;
-        score=fixtures.isNotEmpty?(fixtures.where((f)=>f.id==prior?.id).firstOrNull??fixtures.first):await VisionFootballApi.recentExample(queryActive);
+        final available=fixtures.isNotEmpty?fixtures:(await VisionFootballApi.fallbackFixtures(queryActive)).where((f)=>f.live).toList();
+        if(!queryActive())return;
+        score=available.isNotEmpty?(available.where((f)=>f.id==prior?.id).firstOrNull??available.first):await VisionFootballApi.recentExample(queryActive);
       }else{
-        score=VisionFootballFixture.match(fixtures,epgPlainText(event.channel.programme),event.channel.start!,event.channel.stop!);
-        final prior=_footballScore;
-        if(score==null&&prior!=null&&!_footballTest){score=prior.finished?prior:await VisionFootballApi.completedFixture(prior.id,queryActive);}
+        score=await VisionFootballApi.scoreForEvent(fixtures,epgPlainText(event.channel.programme),event.channel.start!,event.channel.stop!,_footballTest?null:_footballScore,queryActive);
       }
       if(!queryActive())return;
       setState((){if(score!=null||_footballScore==null||_footballTest!=settings.test)_footballScore=score;_footballTest=settings.test;_footballAge=_footballScore==null?-1:DateTime.now().difference(_footballScore!.updatedAt).inMinutes;});
@@ -616,7 +617,9 @@ class _DiscoverScreenState extends State<DiscoverScreen>
       final crestSize=math.min(80.0,math.min(width*.24,math.max(10.0,mainHeight-31)));
       Widget team(String url,String name,int? id)=>Expanded(child:Column(mainAxisAlignment:MainAxisAlignment.center,children:[
         SizedBox(width:crestSize,height:crestSize,child:url.startsWith('https://')
-          ? Image.network(url,key:ValueKey('football-crest:$id:$url'),fit:BoxFit.contain,cacheWidth:180,errorBuilder:(_,__,___)=>Icon(Icons.shield_outlined,color:Colors.white54,size:crestSize*.75))
+          ? (Uri.tryParse(url)?.path.toLowerCase().endsWith('.svg')==true
+            ? SvgPicture.network(url,key:ValueKey('football-svg:$id:$url'),fit:BoxFit.contain,placeholderBuilder:(_)=>Icon(Icons.shield_outlined,color:Colors.white54,size:crestSize*.75))
+            : Image.network(url,key:ValueKey('football-crest:$id:$url'),fit:BoxFit.contain,cacheWidth:180,errorBuilder:(_,__,___)=>Icon(Icons.shield_outlined,color:Colors.white54,size:crestSize*.75)))
           : Icon(Icons.shield_outlined,color:Colors.white54,size:crestSize*.75)),
         const SizedBox(height:3),
         Flexible(child:Text(name,maxLines:2,overflow:TextOverflow.ellipsis,textAlign:TextAlign.center,style:TextStyle(color:Colors.white,fontSize:mainHeight<60?12:15,fontWeight:FontWeight.w600,height:1.05))),

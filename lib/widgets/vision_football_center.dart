@@ -147,7 +147,7 @@ class _VisionFootballCenterState extends State<VisionFootballCenter>{
         Text(f.scoreText,style:const TextStyle(fontSize:42,fontWeight:FontWeight.bold)),
         Text(_time(f),style:TextStyle(color:f.statusColor,fontSize:18)),
         const SizedBox(height:10),
-        Text('${f.provider} · ${f.ageLabel}',style:const TextStyle(fontSize:12,color:Colors.white54)),
+        Text(f.ageLabel,style:const TextStyle(fontSize:12,color:Colors.white54)),
         if(channel!=null)...[const SizedBox(height:14),Text('TV · ${channel.sourceName.isEmpty?channel.channel.name:channel.sourceName}')],
         if(channel!=null&&!widget.allowTune)const Text('La retransmisión está disponible en IPTV. Sal de la reproducción actual para abrirla.',textAlign:TextAlign.center),
       ])),
@@ -223,7 +223,7 @@ class _VisionFootballCenterState extends State<VisionFootballCenter>{
         })),
         const Divider(color:Colors.white24),
         if(_round!=null)Text('Jornada · Actualizado hace ${DateTime.now().difference(_round!.updatedAt).inMinutes.clamp(0,9999)} min',style:const TextStyle(color:Colors.white54,fontSize:11)),
-        const Text('Football data provided by football-data.org · Directo: API-Football',textAlign:TextAlign.center,style:TextStyle(color:Colors.white54,fontSize:10)),
+        const Text('Football data provided by football-data.org · API-Football',textAlign:TextAlign.center,style:TextStyle(color:Colors.white54,fontSize:10)),
         const Text('↑ ↓ Seleccionar · ← → Jornada (en cabecera) / Competición · OK Jornada actual / Actualizar / Info · ATRÁS Cerrar',textAlign:TextAlign.center,style:TextStyle(color:Colors.white70,fontSize:12)),
       ])),
     )));
