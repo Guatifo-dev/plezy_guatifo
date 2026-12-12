@@ -520,7 +520,7 @@ class TvBrowseRailState extends State<TvBrowseRail> with TickerProviderStateMixi
   /// Move the real selection without synthesizing a remote-control event.
   /// Only used by Discover's startup presentation while the rail has focus.
   bool selectContinueWatchingCycleItem(int index) {
-    if (!_focusNode.hasFocus || widget.hubs.isEmpty || widget.hubs.first.id != 'continue_watching') return false;
+    if (!_focusNode.hasFocus || widget.hubs.isEmpty || widget.hubs.first.id != 'continue_watching' || _activeHub?.id!='continue_watching') return false;
     final hub = widget.hubs.first;
     if (index < 0 || index >= hub.items.length) return false;
     _hubIndex = 0;

@@ -127,4 +127,11 @@ void main() {
     expect(next.withPrevious(old).fixture.finished,true);
   });
 
+  test('plan restrictions are distinguishable from temporary API failures', (){
+    const denied=VisionFootballError('Datos no disponibles para tu plan.',planRestricted:true,diagnostic:'Campo de error del proveedor: plan');
+    expect(denied.planRestricted,true);
+    expect(denied.diagnostic,contains('plan'));
+    expect(const VisionFootballError('No se pudo contactar.').planRestricted,false);
+  });
+
 }

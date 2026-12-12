@@ -5404,6 +5404,7 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
           (5,'Competiciones favoritas','Centro de resultados · MENÚ prolongado',Icons.emoji_events_outlined),
           (6,'Clave Football-Data.org',dataKey.isEmpty?'Sin configurar':'Guardada · ••••••••',Icons.key),
           (7,'Comprobar Football-Data.org',VisionFootballApi.dataQuota,Icons.cloud_done),
+          (8,'Diagnóstico de fichas de partidos','Últimas consultas · sin consumo de API',Icons.info_outline),
         ]));
       if(choice==null||!mounted)return;
       selected=choice;
@@ -5474,9 +5475,9 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
       }else if(choice==4){
         if(key.isEmpty){await _consultationDialog<int>(builder:(_)=>const _VisionReminderMenu(title:'Introduce la clave API primero',rows:[(0,'OK','',Icons.check)]));}
         else{final testing=!(prefs.getBool(VisionFootballApi.testPref)??false);await prefs.setBool(VisionFootballApi.testPref,testing);if(testing)await prefs.setBool(VisionFootballApi.enabledPref,true);visionDiscoverIptvChanged.value++;}
-      }else if(choice==2||choice==3){
+      }else if(choice==2||choice==3||choice==8){
         if(!mounted)return;
-        await _consultationDialog<void>(builder:(_)=>_VisionFootballDiagnostic(live:choice==3));
+        await _consultationDialog<void>(builder:(_)=>_VisionFootballDiagnostic(live:choice==3,localDetails:choice==8));
       }
     }
   }
@@ -11042,12 +11043,12 @@ class _VisionRecordingListState extends State<_VisionRecordingList>{
 }
 
 class _VisionFootballDiagnostic extends StatefulWidget {
-  const _VisionFootballDiagnostic({required this.live});
-  final bool live;
+  const _VisionFootballDiagnostic({required this.live,this.localDetails=false});
+  final bool live,localDetails;
   @override State<_VisionFootballDiagnostic> createState()=>_VisionFootballDiagnosticState();
 }
 class _VisionFootballDiagnosticState extends State<_VisionFootballDiagnostic>{
-  late final Future<String> _result=VisionFootballApi.diagnose(live:widget.live);
+  late final Future<String> _result=widget.localDetails?Future<String>.value(VisionFootballApi.detailDiagnostic):VisionFootballApi.diagnose(live:widget.live);
   final _scroll=ScrollController();
   @override void dispose(){_scroll.dispose();super.dispose();}
   @override Widget build(BuildContext context)=>Focus(
@@ -11063,7 +11064,7 @@ class _VisionFootballDiagnosticState extends State<_VisionFootballDiagnostic>{
     },
     child:AlertDialog(
       backgroundColor:_iptvColors.panel,
-      title:Text(widget.live?'Partidos de fútbol en directo':'Comprobar conexión API'),
+      title:Text(widget.localDetails?'Diagnóstico de fichas de partidos':widget.live?'Partidos de fútbol en directo':'Comprobar conexión API'),
       content:SizedBox(width:560,child:FutureBuilder<String>(future:_result,builder:(_,snapshot){
         if(snapshot.connectionState!=ConnectionState.done)return const Row(children:[SizedBox(width:24,height:24,child:CircularProgressIndicator()),SizedBox(width:16),Text('Consultando API-Football…')]);
         return Scrollbar(controller:_scroll,thumbVisibility:true,child:SingleChildScrollView(controller:_scroll,child:Text(snapshot.data??'No se pudo completar la consulta.')));

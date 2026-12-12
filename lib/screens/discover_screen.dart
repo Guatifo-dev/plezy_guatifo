@@ -354,7 +354,7 @@ class _DiscoverScreenState extends State<DiscoverScreen>
   }
 
   void _maybeStartContinueCycle() {
-    if (!mounted || VisionFootballCenter.isOpen || _footballPresentationFrozen || _continueCycleUsedThisLaunch || _continueCycleActive ||
+    if (!mounted || VisionFootballCenter.isOpen || _footballPresentationFrozen || visionDiscoverReturnId!=null || _preparedLiveReturn!=null || _restoringLiveReturn || _liveReturnClaimedInitialFocus || _continueCycleUsedThisLaunch || _continueCycleActive ||
         !PlatformDetector.isTV() || !_isTabVisible || _onDeck.length < 2 ||
         !SettingsService.instance.read(SettingsService.continueWatchingAutoCycle)) return;
     _continueCycleUsedThisLaunch = true;
@@ -363,7 +363,7 @@ class _DiscoverScreenState extends State<DiscoverScreen>
     // The presentation disables preview even during its initial waiting period.
     unawaited(PlexTrailerPreview.stop());
     _continueCycleTimer = Timer.periodic(Duration(seconds: _continueCycleSeconds), (timer) {
-      if (!mounted || VisionFootballCenter.isOpen || _footballPresentationFrozen || !_isTabVisible || !(ModalRoute.of(context)?.isCurrent ?? false) ||
+      if (!mounted || VisionFootballCenter.isOpen || _footballPresentationFrozen || visionDiscoverReturnId!=null || _preparedLiveReturn!=null || _restoringLiveReturn || _liveReturnClaimedInitialFocus || !_isTabVisible || !(ModalRoute.of(context)?.isCurrent ?? false) ||
           _onDeck.length < 2 || !SettingsService.instance.read(SettingsService.continueWatchingAutoCycle)) {
         _stopContinueCycle();
         return;
@@ -379,6 +379,8 @@ class _DiscoverScreenState extends State<DiscoverScreen>
 
   bool _initialLoadComplete = false;
   bool _pendingTvBrowseRailFocus = false;
+  int _railClaimGeneration=0;
+  bool _liveReturnClaimedInitialFocus=false;
 
   /// The armed rail claim is the screen's first focus (its initial load),
   /// which a root route covering the session holds for the uncover instead of
@@ -563,7 +565,7 @@ class _DiscoverScreenState extends State<DiscoverScreen>
     }
   }
   void _onRailFocusLost(){
-    if(VisionFootballCenter.isOpen||_footballPresentationFrozen)return;
+    if(VisionFootballCenter.isOpen||_footballPresentationFrozen||_restoringLiveReturn||_preparedLiveReturn!=null||visionDiscoverReturnId!=null)return;
     _leaveLiveRow();
   }
 
@@ -795,8 +797,24 @@ class _DiscoverScreenState extends State<DiscoverScreen>
   bool _liveDisposed = false;
   bool _restoringLiveReturn=false;
   String? _preparedLiveReturn;
+  void _prioritizeLiveReturn(){
+    // The first entry may still have the startup presentation and focus
+    // callbacks queued. An explicit IPTV handoff supersedes both forever
+    // for this Discover instance, not only until its return token is consumed.
+    _continueCycleUsedThisLaunch=true;
+    _stopContinueCycle();
+    _spotlight.cancelPendingSelection();
+    _pendingTvBrowseRailFocus=false;
+    _railClaimGeneration++;
+  }
+  void _acceptLiveReturnFocus(){
+    _prioritizeLiveReturn();
+    _liveReturnClaimedInitialFocus=true;
+    _initialLoadComplete=true;
+  }
   Future<bool> _prepareLiveReturn(String id)async{
     if(!mounted||_liveDisposed)return false;
+    _prioritizeLiveReturn();
     // Use the existing row first: do not wait for EPG/database refresh.
     if(!_liveChannels.any((c)=>c.id==id))await _loadLiveRow();
     if(!mounted||visionDiscoverReturnId!=id)return false;
@@ -809,6 +827,7 @@ class _DiscoverScreenState extends State<DiscoverScreen>
     _pendingTvBrowseRailFocus=false;
     ++_liveFocusGeneration;
     if(!rail.prepareItemFocus(hub,_liveItems[index])){_preparedLiveReturn=null;return false;}
+    _acceptLiveReturnFocus();
     setState((){_stopFootball();_liveSelected=_liveChannels[index];_recordingSelected=null;_sportsSelected=null;_livePlaying=true;_liveTransition=false;});
     // Prepare layout without moving the native video until Discover is visible.
     await WidgetsBinding.instance.endOfFrame;
@@ -819,8 +838,10 @@ class _DiscoverScreenState extends State<DiscoverScreen>
     final id=visionDiscoverReturnId;
     if(id==null||!mounted||!_isTabVisible||_liveDisposed||_openingLive||_restoringLiveReturn)return false;
     _restoringLiveReturn=true;
+    _prioritizeLiveReturn();
     try{
       if(_preparedLiveReturn==id){
+        _acceptLiveReturnFocus();
         setState(()=>_preparedLiveReturn=null);
         _pendingTvBrowseRailFocus=false;
         _tvBrowseRailKey.currentState?.requestFocus();
@@ -843,6 +864,7 @@ class _DiscoverScreenState extends State<DiscoverScreen>
             _pendingTvBrowseRailFocus=false;
             setState((){_stopFootball();_liveSelected=_liveChannels[index];_recordingSelected=null;_sportsSelected=null;_livePlaying=true;_liveTransition=false;});
             if(!rail.prepareItemFocus(hub,_liveItems[index]))continue;
+            _acceptLiveReturnFocus();
             rail.requestFocus();
             consumeVisionDiscoverReturn(id);
             return true;
@@ -1515,12 +1537,13 @@ class _DiscoverScreenState extends State<DiscoverScreen>
 
   void _focusTvBrowseRailWhenReady({bool immediate = false, bool initial = false}) {
     if (!PlatformDetector.isTV()||VisionFootballCenter.isOpen||_footballPresentationFrozen) return;
-    if(visionDiscoverReturnId!=null||_preparedLiveReturn!=null){_pendingTvBrowseRailFocus=false;return;}
+    if(visionDiscoverReturnId!=null||_preparedLiveReturn!=null||_restoringLiveReturn||(initial&&_liveReturnClaimedInitialFocus)){_pendingTvBrowseRailFocus=false;return;}
     if (!_isTabVisible || !(ModalRoute.of(context)?.isCurrent ?? false)) {
       _pendingTvBrowseRailFocus = false;
       return;
     }
 
+    final claimGeneration=++_railClaimGeneration;
     _pendingTvBrowseRailFocus = true;
     _pendingTvBrowseRailFocusIsInitial = initial;
     _railClaimFocusOrigin = FocusManager.instance.primaryFocus;
@@ -1533,8 +1556,8 @@ class _DiscoverScreenState extends State<DiscoverScreen>
     }
 
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted) return;
-      if (VisionFootballCenter.isOpen||_footballPresentationFrozen||!_isTabVisible || !(ModalRoute.of(context)?.isCurrent ?? false)) {
+      if (!mounted||claimGeneration!=_railClaimGeneration||!_pendingTvBrowseRailFocus) return;
+      if (visionDiscoverReturnId!=null||_preparedLiveReturn!=null||_restoringLiveReturn||(initial&&_liveReturnClaimedInitialFocus)||VisionFootballCenter.isOpen||_footballPresentationFrozen||!_isTabVisible || !(ModalRoute.of(context)?.isCurrent ?? false)) {
         _pendingTvBrowseRailFocus = false;
         return;
       }
@@ -1546,8 +1569,9 @@ class _DiscoverScreenState extends State<DiscoverScreen>
   }
 
   void _claimTvBrowseRail(TvBrowseRailState rail) {
+    if(!_pendingTvBrowseRailFocus)return;
     _pendingTvBrowseRailFocus = false;
-    if(VisionFootballCenter.isOpen||_footballPresentationFrozen)return;
+    if(VisionFootballCenter.isOpen||_footballPresentationFrozen||visionDiscoverReturnId!=null||_preparedLiveReturn!=null||_restoringLiveReturn||(_pendingTvBrowseRailFocusIsInitial&&_liveReturnClaimedInitialFocus))return;
     if (_pendingTvBrowseRailFocusIsInitial) {
       rail.requestInitialFocus();
     } else {

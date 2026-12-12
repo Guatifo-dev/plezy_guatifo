@@ -336,6 +336,40 @@ class VisionFootballApi {
 
   // Details are requested only by opening a match or selecting Refresh.
   static final _detailCache=<int,VisionFootballMatchDetail>{};
+  static final _detailPlanRejections=<String,({DateTime at,String message})>{};
+  static final _detailReports=<String>[];
+  static String get detailDiagnostic=>_detailReports.isEmpty?'Todavía no se ha consultado ninguna ficha en esta sesión.':_detailReports.join('\n\n');
+  static const detailPlanRetry=Duration(hours:6);
+  static void _recordDetailReport(List<String> lines){
+    _detailReports.insert(0,lines.join('\n'));
+    if(_detailReports.length>8)_detailReports.removeLast();
+  }
+  static Future<Map<String,dynamic>> _detailRequest(Map<String,String> query,bool Function() active,List<String> report)async{
+    final endpoint=Uri(path:'/fixtures',queryParameters:query).toString();
+    final now=DateTime.now();
+    _detailPlanRejections.removeWhere((_,entry)=>now.difference(entry.at)>=detailPlanRetry);
+    final rejected=_detailPlanRejections[endpoint];
+    if(rejected!=null){
+      report.add('API-Football $endpoint · bloqueado por rechazo previo del plan (${_localTime(rejected.at)}). Sin consulta nueva.');
+      throw VisionFootballError(rejected.message,planRestricted:true,diagnostic:'Rechazo guardado: $endpoint');
+    }
+    report.add('API-Football $endpoint · cuota antes: $quota');
+    final meta=<String>[];
+    try{
+      if(remaining==null||_quotaDay==null||_day(_quotaDay!)!=_day(DateTime.now()))report.add('Comprobación de cuota previa: /status');
+      if(!await _budget(active))throw const VisionFootballError('Cuota de API-Football no disponible.');
+      final response=await _get('/fixtures',query,active:active,diagnostic:meta.add);
+      report.addAll(meta);
+      final rows=response['response'];
+      report.add('Respuesta: ${rows is List?rows.length:'?'} partidos · cuota después: $quota');
+      return response;
+    }on VisionFootballError catch(e){
+      report.addAll(meta);
+      report.add('Error: ${e.message}${e.diagnostic.isEmpty?'':' · ${e.diagnostic}'} · cuota después: $quota');
+      if(e.planRestricted)_detailPlanRejections[endpoint]=(at:DateTime.now(),message:e.message);
+      rethrow;
+    }
+  }
   static final _detailDates=<String,({DateTime at,List<VisionFootballFixture> fixtures})>{};
   static Future<void>? _detailLoad;
   static Future<void> _detailWrite=Future<void>.value();
@@ -381,35 +415,38 @@ class VisionFootballApi {
     await _loadDetails();
     await loadFinalResults();
     if(!active())throw const VisionFootballError('Consulta cancelada.');
+    final report=<String>['${_localTime(DateTime.now())} · ${base.home} - ${base.away} · ${_localTime(base.kickoff)}','Origen del marcador: ${base.provider} · ID ${base.id} · ${base.status} · ${base.scoreText}'];
     final cached=_cachedDetail(base);
     if(cached!=null){
       final age=DateTime.now().difference(cached.fetchedAt);
       final complete=cached.fixture.finished&&cached.hasData;
-      if(age<interval||(!refresh&&complete)||(!refresh&&cached.fixture.finished&&age<const Duration(minutes:30)))return cached;
+      if(age<interval||(!refresh&&complete)||(!refresh&&cached.fixture.finished&&age<const Duration(minutes:30))){
+        report.add('Ficha desde caché: API-Football ID ${cached.fixture.id} · ${cached.events.length} incidencias, ${cached.statistics.length} equipos con estadísticas, ${cached.lineups.length} alineaciones. Sin consulta nueva.');
+        _recordDetailReport(report);return cached;
+      }
     }
     final running=_pending;
     if(running!=null)await running;
     if(!active())throw const VisionFootballError('Consulta cancelada.');
-    if(_busy)throw const VisionFootballError('Hay otra consulta en curso. Pulsa Actualizar para intentarlo de nuevo.');
+    if(_busy){report.add('Otra consulta en curso. Sin consulta nueva.');_recordDetailReport(report);throw const VisionFootballError('Hay otra consulta en curso. Pulsa Actualizar para intentarlo de nuevo.');}
     _busy=true;
     final generation=_generation;
     bool valid()=>active()&&generation==_generation;
     try{
-      if(!await _budget(valid))throw const VisionFootballError('Cuota de API-Football no disponible.');
       int? id;
-      if(cached!=null){id=cached.fixture.id;}
-      else if(base.provider=='API-Football'&&base.id>0){id=base.id;}
+      if(cached!=null){id=cached.fixture.id;report.add('ID obtenido de la ficha almacenada: $id');}
+      else if(base.provider=='API-Football'&&base.id>0){id=base.id;report.add('ID obtenido del marcador API-Football: $id');}
       else{
         final candidates=<int,VisionFootballFixture>{
           for(final f in [..._primaryHistory.values,..._finishedCache.values,..._finalResults.values,..._recent])
             if(f.provider=='API-Football'&&f.id>0&&_sameResult(f,base))f.id:f
         };
-        if(candidates.length==1)id=candidates.keys.single;
+        if(candidates.length==1){id=candidates.keys.single;report.add('ID obtenido de la caché de resultados: $id');}
         if(id==null){
           final date=_day(base.kickoff);
           var day=_detailDates[date];
           if(day==null||DateTime.now().difference(day.at)>=const Duration(minutes:10)){
-            final response=await _get('/fixtures',{'date':date},active:valid);
+            final response=await _detailRequest({'date':date},valid,report);
             if(!valid())throw const VisionFootballError('Consulta cancelada.');
             final rows=response['response'];
             if(rows is! List)throw const VisionFootballError('Respuesta de partidos no reconocida.');
@@ -424,13 +461,14 @@ class VisionFootballApi {
             await _rememberFinalResults(fixtures);
           }
           final matches=day.fixtures.where((f)=>_sameResult(f,base)).toList();
+          report.add('Búsqueda por fecha $date: ${matches.length} coincidencias entre ${day.fixtures.length} partidos válidos.');
           if(matches.length!=1)throw const VisionFootballError('No se ha podido identificar este partido de forma inequívoca en API-Football.');
           id=matches.single.id;
+          report.add('ID identificado por fecha: $id');
         }
       }
       if(!valid())throw const VisionFootballError('Consulta cancelada.');
-      if(remaining==0)throw const VisionFootballError('Cuota diaria agotada.');
-      final response=await _get('/fixtures',{'id':'$id'},active:valid);
+      final response=await _detailRequest({'id':'$id'},valid,report);
       if(!valid())throw const VisionFootballError('Consulta cancelada.');
       final rows=response['response'];
       if(rows is! List)throw const VisionFootballError('Respuesta de detalles no reconocida.');
@@ -448,10 +486,13 @@ class VisionFootballApi {
           await _rememberFinalResults([result.fixture]);
           if(result.hasData)await _saveDetails();
         }else if(result.fixture.live){_primaryHistory[result.fixture.id]=result.fixture;}
+        report.add('Ficha recibida: ${result.fixture.status} · ${result.fixture.scoreText} · ${result.events.length} incidencias, ${result.statistics.length} equipos con estadísticas, ${result.lineups.length} alineaciones.');
         return result;
       }
       throw const VisionFootballError('La API no ha devuelto detalles para este partido.');
-    }finally{_busy=false;}
+    }on VisionFootballError catch(e){report.add('Resultado de la ficha: ${e.message}');rethrow;}
+    catch(_){report.add('Error al procesar la ficha.');rethrow;}
+    finally{_busy=false;_recordDetailReport(report);}
   }
 
   static List<VisionFootballFixture> _dataFallback=const [];
@@ -736,7 +777,7 @@ class VisionFootballApi {
       await temp.rename(file.path);
     }
     _generation++;
-    _dateFinalAttempts.clear();_detailDates.clear();_finalDiagnostic='Todavía no se han recuperado resultados pendientes.';
+    _dateFinalAttempts.clear();_detailDates.clear();_detailPlanRejections.clear();_detailReports.clear();_finalDiagnostic='Todavía no se han recuperado resultados pendientes.';
     _live=const [];_recent=const [];
     _lastAttempt=null;_recentAttempt=null;_quotaDay=null;_primaryRetryAfter=null;_primaryHistory.clear();
     _finishedCache.clear();_finishedAttempts.clear();_lastLiveSuccess=null;
@@ -750,7 +791,7 @@ class VisionFootballApi {
       ? 'Sin comprobar'
       : '$remaining / $limit disponibles';
 
-  static Future<Map<String,dynamic>> _get(String path, Map<String,String> query,{bool Function()? active}) async {
+  static Future<Map<String,dynamic>> _get(String path, Map<String,String> query,{bool Function()? active,void Function(String)? diagnostic}) async {
     final generation=_generation;
     final key = await readKey();
     if (key.isEmpty) throw const VisionFootballError('Introduce primero tu clave API.');
@@ -763,6 +804,7 @@ class VisionFootballApi {
       final streamed = await client.send(request).timeout(const Duration(seconds: 15));
       final response = await http.Response.fromStream(streamed).timeout(const Duration(seconds: 15));
       if(generation!=_generation)throw const VisionFootballError('Consulta cancelada.');
+      diagnostic?.call('HTTP ${response.statusCode}');
       _quotaDay=DateTime.now();
       final reported=_number(response.headers['x-ratelimit-requests-remaining']);
       remaining=reported??(path=='/status'||remaining==null?remaining:(remaining!-1).clamp(0,remaining!).toInt());
@@ -781,7 +823,12 @@ class VisionFootballApi {
           if(fields.contains('requests')){remaining=0;}else{_primaryRetryAfter=DateTime.now().add(const Duration(minutes:1));}throw const VisionFootballError('Cuota o frecuencia de consultas agotada.');
         }
         if (fields.contains('token') || fields.contains('key')) throw const VisionFootballError('Clave no válida.');
-        if (fields.contains('plan') || fields.contains('season')) throw const VisionFootballError('Datos no disponibles para tu plan.');
+        if (fields.contains('plan') || fields.contains('season')) {
+          // Only fixed, safe categories are logged; never raw provider bodies,
+          // credentials or headers, including when an error echoes a key.
+          final category=fields.contains('plan')?'plan':'season';
+          throw VisionFootballError('Datos no disponibles para tu plan.',planRestricted:true,diagnostic:'Campo de error del proveedor: $category');
+        }
         throw const VisionFootballError('La API rechazó la consulta. Revisa tu cuenta.');
       }
       return data;
@@ -878,8 +925,9 @@ class VisionFootballMatchDetail{
 }
 
 class VisionFootballError implements Exception {
-  const VisionFootballError(this.message);
-  final String message;
+  const VisionFootballError(this.message,{this.planRestricted=false,this.diagnostic=''});
+  final String message,diagnostic;
+  final bool planRestricted;
 }
 
 
