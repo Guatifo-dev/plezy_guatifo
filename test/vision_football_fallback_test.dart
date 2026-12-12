@@ -94,4 +94,37 @@ void main() {
     expect(VisionFootballApi.needsFinalRecovery(fixture(status: 'NS'), kickoff.add(const Duration(days: 8))), false);
   });
 
+  Map<String,dynamic> detailRow({String status='FT',List<dynamic> events=const [],List<dynamic> stats=const [],List<dynamic> lineups=const []})=>{
+    'fixture':{'id':123,'timestamp':kickoff.millisecondsSinceEpoch~/1000,'status':{'short':status}},
+    'teams':{'home':{'id':1,'name':'Real Madrid'},'away':{'id':2,'name':'Barcelona'}},
+    'goals':{'home':2,'away':1},'league':{'id':140,'name':'LaLiga'},
+    'events':events,'statistics':stats,'lineups':lineups,
+  };
+
+  test('one fixture response parses all detail blocks and retains its fetch time', (){
+    final row=detailRow(events:[{'type':'Goal'}],stats:[{'team':{'id':1}}],lineups:[{'team':{'id':2}}]);
+    final detail=VisionFootballMatchDetail.parse(row,time)!;
+    expect(detail.fixture.id,123);
+    expect(detail.fixture.updatedAt,time);
+    expect(detail.events.single['type'],'Goal');
+    expect(detail.statistics,hasLength(1));
+    expect(detail.lineups,hasLength(1));
+    expect(detail.hasData,true);
+  });
+
+  test('an empty refresh preserves earlier detailed information', (){
+    final old=VisionFootballMatchDetail.parse(detailRow(events:[{'type':'Goal'}],stats:[{'team':{'id':1}}]),time)!;
+    final next=VisionFootballMatchDetail.parse(detailRow(),time.add(const Duration(minutes:2)))!;
+    final result=next.withPrevious(old);
+    expect(result.events,hasLength(1));
+    expect(result.statistics,hasLength(1));
+    expect(result.fixture.finished,true);
+  });
+
+  test('a stale non-final details refresh cannot revert a confirmed final', (){
+    final old=VisionFootballMatchDetail.parse(detailRow(),time)!;
+    final next=VisionFootballMatchDetail.parse(detailRow(status:'2H'),time.add(const Duration(minutes:2)))!;
+    expect(next.withPrevious(old).fixture.finished,true);
+  });
+
 }

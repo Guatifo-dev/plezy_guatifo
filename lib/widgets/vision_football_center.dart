@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_svg/flutter_svg.dart';
 import '../services/vision_football_api.dart';
+import 'vision_football_match_detail.dart';
 import '../screens/livetv/vision_iptv_screen.dart';
 
 /// App-level results overlay. No timers initiate API traffic: refreshes are
@@ -67,7 +68,7 @@ class _VisionFootballCenterState extends State<VisionFootballCenter>{
   String _message='';
   VisionFootballRound? _round;
   Timer? _debounce,_clock;
-  bool _selectDown=false;
+  bool _selectDown=false,_detailsOpen=false;
   List<VisionFootballFixture> get _games=>_round==null?const []:VisionFootballApi.mergeLive(_round!);
   int? get _league=>_leagues.isEmpty?null:_leagues[_leagueIndex];
   @override void initState(){
@@ -167,25 +168,20 @@ class _VisionFootballCenterState extends State<VisionFootballCenter>{
     return '${pad(t.day)}/${pad(t.month)} · ${pad(t.hour)}:${pad(t.minute)}';
   }
   Future<void> _details(VisionFootballFixture f)async{
+    if(_detailsOpen||!mounted)return;
+    _detailsOpen=true;
     final channel=_broadcast(f);
-    final tune=await showDialog<bool>(context:context,builder:(ctx)=>AlertDialog(
-      title:Text('${f.home} – ${f.away}'),
-      content:SizedBox(width:460,child:Column(mainAxisSize:MainAxisSize.min,children:[
-        Text(f.league,style:const TextStyle(color:Colors.white70)),
-        const SizedBox(height:12),
-        Text(f.scoreText,style:const TextStyle(fontSize:42,fontWeight:FontWeight.bold)),
-        Text(_time(f),style:TextStyle(color:f.statusColor,fontSize:18)),
-        const SizedBox(height:10),
-        Text(f.ageLabel,style:const TextStyle(fontSize:12,color:Colors.white54)),
-        if(channel!=null)...[const SizedBox(height:14),Text('TV · ${channel.sourceName.isEmpty?channel.channel.name:channel.sourceName}')],
-        if(channel!=null&&!widget.allowTune)const Text('La retransmisión está disponible en IPTV. Sal de la reproducción actual para abrirla.',textAlign:TextAlign.center),
-      ])),
-      actions:[TextButton(autofocus:true,onPressed:()=>Navigator.pop(ctx,false),child:const Text('Cerrar')),
-        if(channel!=null&&widget.allowTune)FilledButton(onPressed:()=>Navigator.pop(ctx,true),child:const Text('Ver partido'))],
-    ));
-    if(!mounted)return;
-    if(tune==true&&channel!=null){Navigator.pop(context,channel.channel);return;}
-    _focus.requestFocus();
+    try{
+      final route=DialogRoute<bool>(context:context,barrierColor:Colors.black54,builder:(_)=>VisionFootballMatchDetailDialog(
+        fixture:f,roundLabel:_round?.round??'',broadcast:channel==null?null:'${channel.sourceName.isEmpty?channel.channel.name:channel.sourceName}',allowTune:widget.allowTune,
+      ));
+      final tune=await Navigator.of(context,rootNavigator:true).push(route);
+      await route.completed;
+      if(!mounted)return;
+      if(tune==true&&channel!=null){Navigator.pop(context,channel.channel);return;}
+      _focus.requestFocus();
+      setState((){});
+    }finally{_detailsOpen=false;}
   }
   void _activate(){
     if(_index==-2){final league=_league;if(league!=null)setState(()=>_round=VisionFootballApi.cachedRound(league)??_round);return;}
