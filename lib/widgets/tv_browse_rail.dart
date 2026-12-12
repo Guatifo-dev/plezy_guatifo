@@ -534,6 +534,36 @@ class TvBrowseRailState extends State<TvBrowseRail> with TickerProviderStateMixi
 
   bool get hasRailFocus => _focusNode.hasFocus;
 
+  /// Save the logical selection, not just the single focus node that owns
+  /// all cards. The slot is a fallback for leading/trailing controls.
+  ({String hubKey,String? itemKey,int slot})? captureOverlaySelection(){
+    final hub=_activeHub;
+    if(hub==null)return null;
+    return (hubKey:_hubKey(hub),itemKey:_itemAtSlot(hub,_itemIndex)?.globalKey,slot:_itemIndex);
+  }
+
+  bool restoreOverlaySelection(({String hubKey,String? itemKey,int slot}) saved){
+    final index=widget.hubs.indexWhere((h)=>_hubKey(h)==saved.hubKey);
+    if(index<0)return false;
+    final hub=widget.hubs[index];
+    final total=_totalItemCount(hub);
+    if(total==0)return false;
+    var slot=saved.slot.clamp(0,total-1).toInt();
+    if(saved.itemKey!=null){
+      for(var i=0;i<total;i++){
+        if(_itemAtSlot(hub,i)?.globalKey==saved.itemKey){slot=i;break;}
+      }
+    }
+    // Suppress initial-hub auto selection on any deferred refresh, even if
+    // the user opened the overlay before making a D-pad move.
+    _hasUserInteracted=true;
+    if(_hubIndex!=index||_itemIndex!=slot)_selectHubItem(hub,index,slot,animate:false);
+    else _rememberFocus(hub);
+    _focusNode.requestFocus();
+    _notifyFocusedItem();
+    return true;
+  }
+
   void requestFocus() {
     _notifyFocusedItem();
     _focusNode.requestFocus();

@@ -10,13 +10,36 @@ import '../screens/livetv/vision_iptv_screen.dart';
 class VisionFootballCenter extends StatefulWidget {
   const VisionFootballCenter({super.key,required this.allowTune});
   final bool allowTune;
-  static bool isOpen=false;
+  static final visibility=ValueNotifier<bool>(false);
+  static bool get isOpen=>visibility.value;
+  static bool closingToChannel=false;
   static Future<VisionDiscoverChannel?> open(BuildContext context,{required bool allowTune})async{
     if(isOpen)return null;
-    isOpen=true;
+    final origin=FocusManager.instance.primaryFocus;
+    final navigator=Navigator.of(context,rootNavigator:true);
+    final route=DialogRoute<VisionDiscoverChannel>(context:context,barrierColor:Colors.black54,
+      builder:(_)=>VisionFootballCenter(allowTune:allowTune));
+    closingToChannel=false;
+    visibility.value=true;
     try{
-      return await showDialog<VisionDiscoverChannel>(context:context,barrierColor:Colors.black54,builder:(_)=>VisionFootballCenter(allowTune:allowTune));
-    }finally{isOpen=false;}
+      final channel=await navigator.push(route);
+      closingToChannel=channel!=null;
+      // The pop result precedes the reverse transition and root focus
+      // exclusion being lifted. Keep the underlying selection frozen until
+      // the dialog's overlay is actually removed.
+      await route.completed;
+      return channel;
+    }finally{
+      visibility.value=false;
+      if(!closingToChannel){
+        WidgetsBinding.instance.addPostFrameCallback((_){
+          final ctx=origin?.context;
+          if(!isOpen&&origin!=null&&ctx!=null&&ctx.mounted&&origin.canRequestFocus&&
+            (ModalRoute.of(ctx)?.isCurrent??true))origin.requestFocus();
+        });
+        WidgetsBinding.instance.ensureVisualUpdate();
+      }
+    }
   }
   static Future<void> configureFavorites(BuildContext context)async{
     final initial=await VisionFootballApi.favoriteLeagues();

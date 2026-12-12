@@ -38,6 +38,9 @@ class TvSpotlightController extends ValueNotifier<MediaItem?> {
     }
   }
 
+  /// Stop a pending poster selection from firing behind a modal overlay.
+  void cancelPendingSelection()=>_debouncer.cancel();
+
   MediaItem? resolve(Iterable<MediaHub> hubs) {
     MediaItem? fallback;
     final current = value;

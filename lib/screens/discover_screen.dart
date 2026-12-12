@@ -354,7 +354,7 @@ class _DiscoverScreenState extends State<DiscoverScreen>
   }
 
   void _maybeStartContinueCycle() {
-    if (!mounted || _continueCycleUsedThisLaunch || _continueCycleActive ||
+    if (!mounted || VisionFootballCenter.isOpen || _footballPresentationFrozen || _continueCycleUsedThisLaunch || _continueCycleActive ||
         !PlatformDetector.isTV() || !_isTabVisible || _onDeck.length < 2 ||
         !SettingsService.instance.read(SettingsService.continueWatchingAutoCycle)) return;
     _continueCycleUsedThisLaunch = true;
@@ -363,7 +363,7 @@ class _DiscoverScreenState extends State<DiscoverScreen>
     // The presentation disables preview even during its initial waiting period.
     unawaited(PlexTrailerPreview.stop());
     _continueCycleTimer = Timer.periodic(Duration(seconds: _continueCycleSeconds), (timer) {
-      if (!mounted || !_isTabVisible || !(ModalRoute.of(context)?.isCurrent ?? false) ||
+      if (!mounted || VisionFootballCenter.isOpen || _footballPresentationFrozen || !_isTabVisible || !(ModalRoute.of(context)?.isCurrent ?? false) ||
           _onDeck.length < 2 || !SettingsService.instance.read(SettingsService.continueWatchingAutoCycle)) {
         _stopContinueCycle();
         return;
@@ -455,12 +455,12 @@ class _DiscoverScreenState extends State<DiscoverScreen>
   VisionDiscoverRecording? _recordingSelected;
   bool _recordingLoading=false,_recordingReload=false;
   Future<void> _loadRecordingRow({bool network=false})async{
-    if(_liveDisposed||!mounted)return;
+    if(_liveDisposed||!mounted||_footballPresentationFrozen)return;
     if(_recordingLoading){_recordingReload=true;return;}
     _recordingLoading=true;
     try{
       final records=await loadVisionDiscoverRecordings(refreshNetwork:network);
-      if(!mounted||_liveDisposed)return;
+      if(!mounted||_liveDisposed||_footballPresentationFrozen)return;
       if(records.map((r)=>r.signature).join('|')==_recordings.map((r)=>r.signature).join('|'))return;
       if(_recordingSelected!=null&&!records.any((r)=>r.id==_recordingSelected!.id))_leaveLiveRow();
       setState((){
@@ -512,6 +512,61 @@ class _DiscoverScreenState extends State<DiscoverScreen>
   List<VisionDiscoverSport> _sports=[];
   List<MediaItem> _sportsItems=[];
   VisionDiscoverSport? _sportsSelected;
+  List<MediaHub>? _footballOverlayHubs;
+  ({String hubKey,String? itemKey,int slot})? _footballOverlaySelection;
+  bool _footballRestoringFocus=false;
+  bool get _footballPresentationFrozen=>_footballOverlayHubs!=null||_footballRestoringFocus;
+  void _footballOverlayChanged(){
+    if(!mounted||_liveDisposed||!PlatformDetector.isTV())return;
+    if(VisionFootballCenter.isOpen){
+      if(!_isTabVisible||!(ModalRoute.of(context)?.isCurrent??false))return;
+      final rail=_tvBrowseRailKey.currentState;
+      _footballOverlaySelection=rail?.hasRailFocus==true?rail?.captureOverlaySelection():null;
+      final hubs=_tvBrowseHubs;
+      _spotlight.cancelPendingSelection();
+      _pendingTvBrowseRailFocus=false;
+      _continueCycleUsedThisLaunch=true;
+      _stopContinueCycle();
+      _footballTimer?.cancel();
+      _footballTimer=null;
+      // Do not clear the existing scoreboard, but invalidate any in-flight
+      // Discover request so a dialog focus change cannot remove it.
+      _footballGeneration++;
+      _footballPolling=false;
+      setState(()=>_footballOverlayHubs=hubs);
+      unawaited(PlexTrailerPreview.stop());
+      unawaited(SeriesAmbienceSession.stopForPlayback());
+    }else if(_footballOverlayHubs!=null){
+      final selection=_footballOverlaySelection;
+      _footballOverlaySelection=null;
+      final restore=_isTabVisible&&!VisionFootballCenter.closingToChannel&&selection!=null;
+      setState((){
+        _footballOverlayHubs=null;
+        _footballRestoringFocus=restore;
+      });
+      if(restore){
+        WidgetsBinding.instance.addPostFrameCallback((_){
+          if(!mounted||_liveDisposed)return;
+          if(VisionFootballCenter.isOpen){setState(()=>_footballRestoringFocus=false);return;}
+          final rail=_tvBrowseRailKey.currentState;
+          if(_isTabVisible&&(ModalRoute.of(context)?.isCurrent??false)&&rail!=null){
+            rail.restoreOverlaySelection(selection!);
+            setState(()=>_footballRestoringFocus=false);
+            // Restore the spotlight only after the saved card is restored.
+            rail.requestFocus();
+            _liveRowChanged();
+          }else{setState(()=>_footballRestoringFocus=false);}
+        });
+      }else if(_isTabVisible&&!VisionFootballCenter.closingToChannel){
+        _liveRowChanged();
+      }
+    }
+  }
+  void _onRailFocusLost(){
+    if(VisionFootballCenter.isOpen||_footballPresentationFrozen)return;
+    _leaveLiveRow();
+  }
+
   Timer? _footballTimer;
   int _footballGeneration=0;
   String? _footballEventId;
@@ -597,6 +652,7 @@ class _DiscoverScreenState extends State<DiscoverScreen>
     return plain.replaceFirst(RegExp(r'^directo(?:\s*[:–—-]\s*|\s+|$)',caseSensitive:false),'').trimLeft();
   }
   void _checkSportTitleTransitions(){
+    if(VisionFootballCenter.isOpen||_footballPresentationFrozen)return;
     if(!mounted||!_isTabVisible||_liveDisposed||_sportsLoading)return;
     if(_sports.length!=_sportsItems.length)return;
     for(var i=0;i<_sports.length;i++){
@@ -651,13 +707,13 @@ class _DiscoverScreenState extends State<DiscoverScreen>
   Timer? _sportsReminderTimer;
   bool _sportsReminderBusy=false;
   Future<void> _loadSportsRow()async{
-    if(_liveDisposed||!mounted)return;
+    if(_liveDisposed||!mounted||_footballPresentationFrozen)return;
     if(_sportsLoading){_sportsReload=true;return;}
     _sportsLoading=true;
     try{
       final days=await visionDiscoverSportsDays();
       final events=await loadVisionDiscoverSports();
-      if(!mounted||_liveDisposed)return;
+      if(!mounted||_liveDisposed||_footballPresentationFrozen)return;
       final next=[for(final e in events)MediaItem.plex(id:'sport:${e.id}',kind:MediaKind.movie,title:_sportTitle(e),thumbPath:e.channel.poster,summary:epgPlainText(e.channel.description),tagline:'${e.reminded?'🔔 ':''}${e.channel.schedule}')];
       String signature(List<MediaItem> items)=>items.map((i)=>'${i.id}|${i.title}|${i.tagline}|${i.thumbPath}').join('\n');
       if(days==_sportsDays&&signature(next)==signature(_sportsItems)){
@@ -800,13 +856,14 @@ class _DiscoverScreenState extends State<DiscoverScreen>
   }
 
   Future<void> _loadLiveRow() async {
+    if(!mounted||_liveDisposed||_footballPresentationFrozen)return;
     final generation = ++_liveLoadGeneration;
     try {
       unawaited(_loadSportsRow());
       final auto = await visionDiscoverAuto();
       final programme=await visionDiscoverProgramme();
       final channels = await loadVisionDiscoverChannels();
-      if (!mounted || _liveDisposed || generation != _liveLoadGeneration) return;
+      if (!mounted || _liveDisposed || _footballPresentationFrozen || generation != _liveLoadGeneration) return;
       if (_liveAuto != auto) setState(() { _liveAuto = auto; _livePlaying = auto; });
       final old = _liveChannels;
       if (_liveProgramme==programme && old.length == channels.length && List.generate(old.length, (i) => old[i].id == channels[i].id && old[i].name == channels[i].name && old[i].logo == channels[i].logo && old[i].programme == channels[i].programme && old[i].description == channels[i].description && old[i].schedule == channels[i].schedule && old[i].poster == channels[i].poster && old[i].subtitle == channels[i].subtitle && old[i].start == channels[i].start && old[i].stop == channels[i].stop).every((v) => v)) return;
@@ -832,7 +889,7 @@ class _DiscoverScreenState extends State<DiscoverScreen>
     });
   }
   void _focusLiveOrMedia(MediaItem item) {
-    if(_openingLive||_preparedLiveReturn!=null||_restoringLiveReturn)return;
+    if(VisionFootballCenter.isOpen||_footballPresentationFrozen||_openingLive||_preparedLiveReturn!=null||_restoringLiveReturn)return;
     final si=_sportsItems.indexWhere((i)=>i.id==item.id);
     if(si>=0){
       if(!_isTabVisible||_liveDisposed||_tvBrowseRailKey.currentState?.hasRailFocus!=true||ModalRoute.of(context)?.isCurrent!=true)return;
@@ -967,6 +1024,7 @@ class _DiscoverScreenState extends State<DiscoverScreen>
   );
 
   void _setSpotlightItem(MediaItem item) {
+    if(VisionFootballCenter.isOpen||_footballPresentationFrozen)return;
     _spotlight.select(item);
     _ensureHeroFormatMetadata(item);
     _ensureRecentShowDetails(item);
@@ -1456,7 +1514,7 @@ class _DiscoverScreenState extends State<DiscoverScreen>
   }
 
   void _focusTvBrowseRailWhenReady({bool immediate = false, bool initial = false}) {
-    if (!PlatformDetector.isTV()) return;
+    if (!PlatformDetector.isTV()||VisionFootballCenter.isOpen||_footballPresentationFrozen) return;
     if(visionDiscoverReturnId!=null||_preparedLiveReturn!=null){_pendingTvBrowseRailFocus=false;return;}
     if (!_isTabVisible || !(ModalRoute.of(context)?.isCurrent ?? false)) {
       _pendingTvBrowseRailFocus = false;
@@ -1476,7 +1534,7 @@ class _DiscoverScreenState extends State<DiscoverScreen>
 
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
-      if (!_isTabVisible || !(ModalRoute.of(context)?.isCurrent ?? false)) {
+      if (VisionFootballCenter.isOpen||_footballPresentationFrozen||!_isTabVisible || !(ModalRoute.of(context)?.isCurrent ?? false)) {
         _pendingTvBrowseRailFocus = false;
         return;
       }
@@ -1489,6 +1547,7 @@ class _DiscoverScreenState extends State<DiscoverScreen>
 
   void _claimTvBrowseRail(TvBrowseRailState rail) {
     _pendingTvBrowseRailFocus = false;
+    if(VisionFootballCenter.isOpen||_footballPresentationFrozen)return;
     if (_pendingTvBrowseRailFocusIsInitial) {
       rail.requestInitialFocus();
     } else {
@@ -1553,6 +1612,7 @@ class _DiscoverScreenState extends State<DiscoverScreen>
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     if (PlatformDetector.isTV()) {
+      VisionFootballCenter.visibility.addListener(_footballOverlayChanged);
       visionPrepareDiscoverReturn=_prepareLiveReturn;
       visionDiscoverIptvChanged.addListener(_liveRowChanged);
       visionDiscoverRecordingsChanged.addListener(_recordingRowChanged);
@@ -1692,6 +1752,7 @@ class _DiscoverScreenState extends State<DiscoverScreen>
   @override
   void dispose() {
     _liveDisposed = true;
+    VisionFootballCenter.visibility.removeListener(_footballOverlayChanged);
     if(visionPrepareDiscoverReturn==_prepareLiveReturn)visionPrepareDiscoverReturn=null;
     visionDiscoverIptvChanged.removeListener(_liveRowChanged);
     visionDiscoverRecordingsChanged.removeListener(_recordingRowChanged);
@@ -2360,7 +2421,7 @@ class _DiscoverScreenState extends State<DiscoverScreen>
       showServerName: showServerName,
       iconForHub: (hub, _) => hub.id == 'discover.iptv' ? Icons.tv : hub.id=='discover.recordings'?Icons.video_library:hub.id=='discover.sports'?Icons.sports_soccer:hubIconFor(hub),
       onFocusedItemChanged: _focusLiveOrMedia,
-      onRailFocusLost: _leaveLiveRow,
+      onRailFocusLost: _onRailFocusLost,
       onLongPressItem: (item){if(item.id.startsWith('recording:')){unawaited(_manageRecordingItem(item));}else{_openSynopsisPanel(item);}},
       onActivateItem: (hub, item) async {
         if (hub.id == 'discover.iptv') return _activateLiveItem(item);
@@ -2465,7 +2526,7 @@ class _DiscoverScreenState extends State<DiscoverScreen>
     final hideSpoilers = svc.read(SettingsService.hideSpoilers);
     final showServerNameOnHubs = svc.read(SettingsService.showServerNameOnHubs);
     final hubsSpanMultipleServers = _hubsSpanMultipleServers();
-    final browseHubs = _tvBrowseHubs;
+    final browseHubs = _footballOverlayHubs??_tvBrowseHubs;
 
     return TvSpotlightScaffold(
       hubs: browseHubs,
@@ -2475,7 +2536,7 @@ class _DiscoverScreenState extends State<DiscoverScreen>
       resolveClient: _getMediaClientForItem,
       hideSpoilers: hideSpoilers,
       seriesAmbience: true,
-      allowTrailerPreview: _isTabVisible && !_continueCycleActive && _liveSelected == null && _recordingSelected==null && _sportsSelected==null && !_liveTransition && !_openingLive,
+      allowTrailerPreview: _isTabVisible && !VisionFootballCenter.isOpen && !_footballPresentationFrozen && !_continueCycleActive && _liveSelected == null && _recordingSelected==null && _sportsSelected==null && !_liveTransition && !_openingLive,
       customSpotlight: _openingLiveChannel != null && _liveSelected == null
           ? _liveSpotlight(_openingLiveChannel!, showPreview: false)
           : _sportsSelected!=null?_liveSpotlight(_sportsSelected!.channel,showPreview:false,sport:_sportsSelected):_recordingSelected!=null?_recordingSpotlight(_recordingSelected!):_liveSelected == null ? null : _liveSpotlight(_liveSelected!),
