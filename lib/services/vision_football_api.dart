@@ -145,6 +145,11 @@ class VisionFootballApi {
     _espnPending[key]=task;
     try{return await task;}finally{if(identical(_espnPending[key],task))_espnPending.remove(key);}
   }
+  /// The opt-in goal overlay uses only the shared ESPN scoreboard cache.
+  /// Unlike espnDay, propagate errors so an unsuccessful read never resets a baseline.
+  static Future<List<VisionFootballFixture>> goalAlertFixtures(int league,DateTime day,bool Function() active)async{
+    return (await _espnBoard(league,_espnDate(day),active,freshness:const Duration(seconds:30))).map((v)=>v.fixture).toList();
+  }
   static Future<List<VisionFootballFixture>> espnDay(int league,DateTime day,bool Function() active)async{
     try{return (await _espnBoard(league,_espnDate(day),active)).map((v)=>v.fixture).toList();}
     catch(_){return const [];}

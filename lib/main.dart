@@ -18,7 +18,7 @@ import 'connection/connection.dart';
 import 'connection/connection_bootstrap.dart';
 import 'services/vision_backup_service.dart';
 import 'widgets/vision_football_center.dart';
-import 'screens/livetv/vision_iptv_screen.dart' show openVisionDiscoverChannel;
+import 'screens/livetv/vision_iptv_screen.dart' show openVisionDiscoverChannel, captureVisionIptvFootballTuner;
 import 'connection/connection_registry.dart';
 import 'navigation/profile_navigation_scope.dart';
 import 'navigation/profile_session_screen.dart';
@@ -1403,8 +1403,10 @@ class _MainAppState extends State<MainApp> with WidgetsBindingObserver {
     final ctx=rootNavigatorKey.currentState?.overlay?.context;
     final profile=profileNavigationRegistry.navigator;
     if(ctx==null||profile==null||!ctx.mounted)return null;
-    final channel=await VisionFootballCenter.open(ctx,allowTune:!profile.canPop());
-    if(channel!=null&&mounted&&profile.mounted&&!profile.canPop()){
+    final tuner=captureVisionIptvFootballTuner();
+    final channel=await VisionFootballCenter.open(ctx,allowTune:tuner!=null||!profile.canPop(),canTuneChannel:tuner?.canTune);
+    if(channel!=null&&mounted&&tuner!=null){await tuner.tune(channel);}
+    else if(channel!=null&&mounted&&profile.mounted&&!profile.canPop()){
       final target=profile.overlay?.context;
       if(target!=null&&target.mounted)await openVisionDiscoverChannel(target,channel);
     }
