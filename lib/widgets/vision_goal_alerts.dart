@@ -18,7 +18,13 @@ class VisionGoalAlerts extends StatefulWidget {
   final bool Function() eligible;
   final VisionGoalViewing? Function() viewing;
   static const enabledPref='vision_football_goal_alerts',intervalPref='vision_football_goal_interval',durationPref='vision_football_goal_duration',excludePref='vision_football_goal_exclude',soundPref='vision_football_goal_sound',leaguesPref='vision_football_goal_leagues';
+  static const soundTypePref='vision_football_goal_sound_type',volumePref='vision_football_goal_sound_volume';
   static final settingsChanged=ValueNotifier<int>(0);
+  static String soundType(SharedPreferences p)=>p.getString(soundTypePref)=='chime'?'chime':'whistle';
+  static int soundVolume(SharedPreferences p){final n=p.getInt(volumePref)??0;return n.clamp(0,2).toInt();}
+  static Future<bool> playSound(String type,int volume)async{
+    try{return await const MethodChannel('com.plezy/vision_goal_sound').invokeMethod<bool>('play',{'type':type,'volume':volume})==true;}catch(_){return false;}
+  }
   static int intervalSeconds(SharedPreferences p){final n=p.getInt(intervalPref)??120;return const [30,60,120,180,300].contains(n)?n:120;}
   static int durationSeconds(SharedPreferences p){final n=p.getInt(durationPref)??6;return const [4,6,8,10].contains(n)?n:6;}
   static List<int> selectedLeagues(SharedPreferences p)=>(p.getStringList(leaguesPref)??const ['140','141']).map(int.tryParse).whereType<int>().where(VisionFootballApi.espnCodes.containsKey).toSet().toList();
@@ -28,7 +34,8 @@ class VisionGoalAlerts extends StatefulWidget {
 class _VisionGoalAlertsState extends State<VisionGoalAlerts>{
   Timer? _timer,_hide;
   bool _enabled=false,_exclude=true,_sound=false,_busy=false,_sessionActive=false;
-  int _interval=120,_duration=6,_generation=0;
+  int _interval=120,_duration=6,_generation=0,_volume=0;
+  String _soundType='whistle';
   List<int> _leagues=const [];
   final _boards=<String,List<VisionFootballFixture>>{};
   final _due=<String,DateTime>{};
@@ -44,6 +51,7 @@ class _VisionGoalAlertsState extends State<VisionGoalAlerts>{
     if(!mounted||generation!=_generation)return;
     _enabled=(p.getBool(VisionGoalAlerts.enabledPref)??false)&&(p.getBool(VisionFootballApi.espnPref)??true);
     _exclude=p.getBool(VisionGoalAlerts.excludePref)??true;_sound=p.getBool(VisionGoalAlerts.soundPref)??false;
+    _soundType=VisionGoalAlerts.soundType(p);_volume=VisionGoalAlerts.soundVolume(p);
     _interval=VisionGoalAlerts.intervalSeconds(p);_duration=VisionGoalAlerts.durationSeconds(p);
     _leagues=VisionGoalAlerts.selectedLeagues(p);
     if(_enabled&&_leagues.isNotEmpty){_timer=Timer.periodic(const Duration(seconds:5),(_)=>unawaited(_tick()));unawaited(_tick());}
@@ -142,7 +150,7 @@ class _VisionGoalAlertsState extends State<VisionGoalAlerts>{
     while(_queue.isNotEmpty){
       final f=_queue.removeAt(0);if(!_safe(f))continue;
       setState(()=>_notice=f);
-      if(_sound)unawaited(SystemSound.play(SystemSoundType.click).catchError((Object _){}));
+      if(_sound)unawaited(VisionGoalAlerts.playSound(_soundType,_volume));
       _hide?.cancel();_hide=Timer(Duration(seconds:_duration),(){if(mounted){setState(()=>_notice=null);_showNext();}});
       return;
     }

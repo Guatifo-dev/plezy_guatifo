@@ -604,6 +604,7 @@ class PlezyActivity : FlutterActivity() {
   }
 
   private var visionFootballChannel: MethodChannel? = null
+  private var visionGoalSound: VisionGoalSound? = null
   private var visionFootballShortcut = false
   private var visionMenuDown: KeyEvent? = null
 
@@ -661,6 +662,7 @@ class PlezyActivity : FlutterActivity() {
     visionMenuDown = null
     visionFootballChannel?.setMethodCallHandler(null)
     visionFootballChannel = null
+    visionGoalSound?.close(); visionGoalSound = null
     visionIptvPip?.close();visionIptvPip=null
     // Final safety net: a retained Media3 preview must never outlive the app.
     TrailerPreviewPlayerManager.stop()
@@ -955,6 +957,7 @@ class PlezyActivity : FlutterActivity() {
 
   override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
     super.configureFlutterEngine(flutterEngine)
+    visionGoalSound?.close(); visionGoalSound = VisionGoalSound(flutterEngine.dartExecutor.binaryMessenger)
     visionFootballChannel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "com.plezy/vision_football_center")
     visionFootballChannel?.setMethodCallHandler { call, result ->
       if (call.method == "enable") {

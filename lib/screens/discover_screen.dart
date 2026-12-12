@@ -726,7 +726,9 @@ class _DiscoverScreenState extends State<DiscoverScreen>
         if(updated!=null){if(selected!.sourceSignature!=updated.sourceSignature){setState(()=>_sportsSelected=updated);}else{_sportsSelected=updated;} _startFootball(updated);}
         return;
       }
-      if(_sportsSelected!=null&&!events.any((e)=>e.id==_sportsSelected!.id))_leaveLiveRow();
+      if(_sportsSelected!=null&&!events.any((e)=>e.id==_sportsSelected!.id)){
+        if(!_returnFromSportsToLive())_leaveLiveRow();
+      }
       setState((){
         _sports=events;_sportsItems=next;_sportsDays=days;_tvBrowseHubsCache=null;
         if(_sportsSelected!=null){_sportsSelected=events.where((e)=>e.id==_sportsSelected!.id).firstOrNull;}
@@ -750,6 +752,8 @@ class _DiscoverScreenState extends State<DiscoverScreen>
     if(!event.live){await _loadSportsRow();return true;}
     _openingLive=true;
     try{
+      if(_livePlaying&&_liveSelected?.id==event.channel.id)await transferVisionDiscoverToFullscreen(event.channel.id);
+      if(!mounted)return true;
       _leaveLiveRow();
       if(mounted)setState(()=>_openingLiveChannel=event.channel);
       await WidgetsBinding.instance.endOfFrame;
@@ -887,7 +891,7 @@ class _DiscoverScreenState extends State<DiscoverScreen>
       final programme=await visionDiscoverProgramme();
       final channels = await loadVisionDiscoverChannels();
       if (!mounted || _liveDisposed || _footballPresentationFrozen || generation != _liveLoadGeneration) return;
-      if (_liveAuto != auto) setState(() { _liveAuto = auto; _livePlaying = auto; });
+      if (_liveAuto != auto) setState(() { _liveAuto = auto; if(_sportsSelected==null)_livePlaying = auto; });
       final old = _liveChannels;
       if (_liveProgramme==programme && old.length == channels.length && List.generate(old.length, (i) => old[i].id == channels[i].id && old[i].name == channels[i].name && old[i].logo == channels[i].logo && old[i].programme == channels[i].programme && old[i].description == channels[i].description && old[i].schedule == channels[i].schedule && old[i].poster == channels[i].poster && old[i].subtitle == channels[i].subtitle && old[i].start == channels[i].start && old[i].stop == channels[i].stop).every((v) => v)) return;
       if (_liveSelected != null && !channels.any((c) => c.id == _liveSelected!.id)) _leaveLiveRow();
@@ -919,7 +923,7 @@ class _DiscoverScreenState extends State<DiscoverScreen>
       final event=_sports[si];
       if(_sportsSelected?.id==event.id){_startFootball(event);return;}
       ++_liveFocusGeneration;
-      setState((){_stopFootball();_sportsSelected=event;_liveSelected=null;_recordingSelected=null;_livePlaying=false;_liveTransition=false;});
+      setState((){_stopFootball();_sportsSelected=event;_recordingSelected=null;if(_liveSelected==null||!_livePlaying){_liveSelected=null;_livePlaying=false;}_liveTransition=false;});
       _startFootball(event);
       unawaited(PlexTrailerPreview.stop());unawaited(SeriesAmbienceSession.stopForPlayback());return;
     }
@@ -929,7 +933,10 @@ class _DiscoverScreenState extends State<DiscoverScreen>
     if (index < 0) { _leaveLiveRow(); _setSpotlightItem(item); return; }
     if (_openingLive || _restoringLiveReturn || !_isTabVisible || _liveDisposed || _tvBrowseRailKey.currentState?.hasRailFocus != true || ModalRoute.of(context)?.isCurrent != true) return;
     final channel = _liveChannels[index];
-    if (_liveSelected?.id == channel.id) return;
+    if (_liveSelected?.id == channel.id) {
+      if(_sportsSelected!=null){setState((){_stopFootball();_sportsSelected=null;});}
+      return;
+    }
     unawaited(SeriesAmbienceSession.stopForPlayback());
     ++_liveFocusGeneration;
     setState(() { _stopFootball(); _liveSelected = channel; _recordingSelected=null; _sportsSelected=null; _livePlaying = _liveAuto; _liveTransition = false; });
@@ -964,7 +971,23 @@ class _DiscoverScreenState extends State<DiscoverScreen>
     if (mounted && !_liveDisposed) { if(await _restoreLiveReturn())return true; await _loadLiveRow(); if (mounted) { _tvBrowseRailKey.currentState?.requestFocus(); WidgetsBinding.instance.addPostFrameCallback((_) { if (mounted && !_liveDisposed) _tvBrowseRailKey.currentState?.requestFocus(); }); } }
     return true;
   }
+  bool _returnFromSportsToLive(){
+    final playing=_liveSelected;
+    if(!mounted||_sportsSelected==null||playing==null||!_livePlaying)return false;
+    final index=_liveChannels.indexWhere((c)=>c.id==playing.id);
+    final hub=_tvBrowseHubs.where((h)=>h.id=='discover.iptv').firstOrNull;
+    final rail=_tvBrowseRailKey.currentState;
+    if(index<0||hub==null||rail==null)return false;
+    if(!rail.prepareItemFocus(hub,_liveItems[index]))return false;
+    setState((){_stopFootball();_sportsSelected=null;});
+    rail.requestFocus();return true;
+  }
+  bool get _canReturnFromSports=>_sportsSelected!=null&&_liveSelected!=null&&_livePlaying;
+  void _discoverRailBack(){if(!_returnFromSportsToLive())_navigateToSidebar();}
   Widget _liveSpotlight(VisionDiscoverChannel channel, {bool showPreview = true,VisionDiscoverSport? sport}) {
+    // Keep the same Positioned slot, widget type and channel key across
+    // Live and Sports selections so the native preview is never disposed.
+    final previewChannel=sport!=null&&_livePlaying?_liveSelected:showPreview&&_livePlaying?channel:null;
     final artwork = channel.poster.isNotEmpty ? channel.poster : channel.logo;
     return AmbientSpotlightTint(item: MediaItem.plex(id: 'iptv-art:${channel.id}:$artwork', kind: MediaKind.episode, thumbPath: artwork, artPath: artwork), client: null, allowNetwork: true, localArtworkPathResolver: null, childBuilder: (context) => LayoutBuilder(builder: (context, constraints) {
       final width = constraints.maxWidth, height = constraints.maxHeight;
@@ -1010,7 +1033,7 @@ class _DiscoverScreenState extends State<DiscoverScreen>
             ],
           ])),
         Positioned(top: videoTop, right: videoRight, width: videoWidth, height: videoHeight,
-          child: showPreview && _livePlaying ? VisionDiscoverPreview(key: ValueKey(channel.id), channel: channel,visible:_isTabVisible&&_preparedLiveReturn==null&&!_openingLive) : VisionDiscoverPoster(channel: channel)),
+          child: previewChannel!=null ? VisionDiscoverPreview(key: ValueKey(previewChannel.id), channel: previewChannel,visible:_isTabVisible&&_preparedLiveReturn==null&&!_openingLive) : VisionDiscoverPoster(channel: channel)),
       ]);
     }));
   }
@@ -2526,6 +2549,8 @@ class _DiscoverScreenState extends State<DiscoverScreen>
       fetchPageForHub: (hub) => _catalogPageLoaders[hub.id],
       onNavigateUp: _focusTopActions,
       onNavigateToSidebar: _navigateToSidebar,
+      onBack: _discoverRailBack,
+      canHandleBack: ()=>_canReturnFromSports,
       tallPosterScale: TvBrowseRailLayout.compactTallPosterScale,
       widePosterScale: TvBrowseRailLayout.compactEpisodeThumbnailScale,
     );

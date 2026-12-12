@@ -395,6 +395,7 @@ class TvBrowseRail extends StatefulWidget {
   final bool Function(MediaHub hub, bool forward)? onEpisodeBoundary;
   final VoidCallback? onNavigateToSidebar;
   final VoidCallback? onBack;
+  final bool Function()? canHandleBack;
   final FutureOr<bool> Function(MediaHub hub, MediaItem item)? onActivateItem;
   final double tallPosterScale;
   final double widePosterScale;
@@ -443,6 +444,7 @@ class TvBrowseRail extends StatefulWidget {
     this.onEpisodeBoundary,
     this.onNavigateToSidebar,
     this.onBack,
+    this.canHandleBack,
     this.onActivateItem,
     this.tallPosterScale = 1.0,
     this.widePosterScale = 1.0,
@@ -928,7 +930,7 @@ class TvBrowseRailState extends State<TvBrowseRail> with TickerProviderStateMixi
       );
     }
 
-    if (widget.onBack != null) {
+    if (widget.onBack != null && (widget.canHandleBack?.call() ?? true)) {
       final backResult = handleBackKeyAction(event, widget.onBack!);
       if (backResult != KeyEventResult.ignored) {
         _hasUserInteracted = true;

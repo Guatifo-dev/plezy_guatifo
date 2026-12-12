@@ -5552,6 +5552,7 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
       final seconds=VisionGoalAlerts.intervalSeconds(prefs),duration=VisionGoalAlerts.durationSeconds(prefs);
       final sound=prefs.getBool(VisionGoalAlerts.soundPref)??false,exclude=prefs.getBool(VisionGoalAlerts.excludePref)??true;
       final leagues=VisionGoalAlerts.selectedLeagues(prefs);
+      final soundType=VisionGoalAlerts.soundType(prefs),volume=VisionGoalAlerts.soundVolume(prefs);
       final choice=await _consultationDialog<int>(builder:(_)=>_VisionReminderMenu(title:'Avisos de goles',subtitle:'Solo IPTV a pantalla completa · ESPN · Sin cuota de las otras API',initialIndex:selected,rows:[
         (0,'Mostrar avisos',enabled?'Sí':'No',Icons.notifications_active_outlined),
         (1,'Frecuencia de actualización',seconds<60?'$seconds s':'${seconds~/60} min',Icons.timer),
@@ -5559,11 +5560,17 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
         (3,'Excluir partido que estoy viendo',exclude?'Sí · Sin spoilers':'No',Icons.shield_outlined),
         (4,'Sonido de aviso',sound?'Sí':'No',Icons.volume_up),
         (5,'Competiciones para los avisos','${leagues.length} seleccionadas',Icons.emoji_events_outlined),
-        (6,'Volver','',Icons.arrow_back),
+        (6,'Tipo de sonido',soundType=='whistle'?'Silbato de árbitro':'Campanilla',Icons.music_note),
+        (7,'Volumen del aviso',const ['Bajo','Medio','Alto'][volume],Icons.volume_down),
+        (8,'Probar sonido','Sin consultar ESPN',Icons.play_circle_outline),
+        (9,'Volver','',Icons.arrow_back),
       ]));
-      if(choice==null||choice==6||!mounted)return;
+      if(choice==null||choice==9||!mounted)return;
       selected=choice;
       if(choice==0)await prefs.setBool(VisionGoalAlerts.enabledPref,!enabled);
+      if(choice==6)await prefs.setString(VisionGoalAlerts.soundTypePref,soundType=='whistle'?'chime':'whistle');
+      if(choice==7){final v=await _consultationDialog<int>(builder:(_)=>_VisionReminderMenu(title:'Volumen del aviso',initialIndex:volume,rows:const [(0,'Bajo','Discreto',Icons.volume_down),(1,'Medio','',Icons.volume_up),(2,'Alto','',Icons.volume_up)]));if(v!=null)await prefs.setInt(VisionGoalAlerts.volumePref,v);}
+      if(choice==8){final ok=await VisionGoalAlerts.playSound(soundType,volume);if(!ok&&mounted)await _consultationDialog<int>(builder:(_)=>const _VisionReminderMenu(title:'No se pudo reproducir el aviso',subtitle:'Comprueba la salida de audio del dispositivo.',rows:[(0,'Volver','',Icons.arrow_back)]));continue;}
       if(choice==1){
         const values=[30,60,120,180,300];
         final v=await _consultationDialog<int>(builder:(_)=>_VisionReminderMenu(title:'Frecuencia de actualización',subtitle:'Las consultas solo usan ESPN.',initialIndex:values.indexOf(seconds).clamp(0,values.length-1).toInt(),rows:[for(final n in values)(n,n<60?'$n segundos':'${n~/60} min','${3600~/n} consultas/hora por competición activa',Icons.timer)]));
