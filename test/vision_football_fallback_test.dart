@@ -75,6 +75,34 @@ void main() {
     expect(partial.title,'Juan Perez');
     expect(partial.secondary,contains('Luis Garcia'));
   });
+  test('ESPN substitutes recover outgoing name from matching commentary only', (){
+    final f=fixture(provider:'ESPN');
+    final event={'type':{'text':'Substitution'},'team':{'id':'1'},'clock':{'displayValue':"65'"},'athletesInvolved':[{'displayName':'Juan Perez'}]};
+    final commentary=[
+      {'time':{'displayValue':"65'"},'text':'Substitution, Barcelona. Juan Perez replaces Wrong Player.'},
+      {'time':{'displayValue':"65'"},'text':'Substitution, Real Madrid. Other Player replaces Another Player.'},
+      {'time':{'displayValue':"64'"},'text':'Substitution, Real Madrid. Juan Perez replaces Earlier Player.'},
+      {'time':{'displayValue':"65'"},'text':'Substitution, Real Madrid. Juan Perez replaces Luis Garcia.'},
+    ];
+    final d=VisionFootballApi.normalizeEspnDetail({'keyEvents':[event],'commentary':commentary},f,time);
+    expect(d.events.single['player']['name'],'Juan Perez');
+    expect(d.events.single['assist']['name'],'Luis Garcia');
+    expect(d.events.single['_espnSubstitutionVersion'],1);
+    expect(d.events.single['sourceText'],commentary.last['text']);
+    final ambiguous=VisionFootballApi.normalizeEspnDetail({'keyEvents':[event],'commentary':[...commentary,{'time':{'displayValue':"65'"},'text':'Substitution, Real Madrid. Juan Perez replaces Different Player.'}]},f,time);
+    expect(ambiguous.events.single['assist']['name'],'');
+    final missing=VisionFootballApi.normalizeEspnDetail({'keyEvents':[event]},f,time);
+    expect(missing.events.single['assist']['name'],'');
+  });
+  test('ESPN direct replacement narration determines direction and added time', (){
+    final f=fixture(provider:'ESPN');
+    final event={'type':{'text':'Substitution'},'team':{'id':'1'},'clock':{'displayValue':"90'+2'"},'text':'Substitution, Real Madrid. Juan Perez replaces Luis Garcia.','athletesInvolved':[{'displayName':'Luis Garcia'},{'displayName':'Juan Perez'}]};
+    final d=VisionFootballApi.normalizeEspnDetail({'keyEvents':[event]},f,time);
+    expect(d.events.single['player']['name'],'Juan Perez');
+    expect(d.events.single['assist']['name'],'Luis Garcia');
+    expect(d.events.single['time']['extra'],2);
+  });
+
   test('structured players and raw penalty narration remain visible', (){
     const original="Penalty - Scored at 38'";
     for(final translate in [true,false]){

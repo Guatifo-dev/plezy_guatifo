@@ -146,6 +146,23 @@ class _VisionFootballMatchDetailDialogState extends State<VisionFootballMatchDet
     final missed=lower=='goal'&&kind=='missed penalty';
     final icon=missed?Icons.cancel_outlined:lower=='goal'?Icons.sports_soccer:lower=='card'?Icons.square:lower=='subst'?Icons.swap_vert:lower=='var'?Icons.videocam_outlined:Icons.info_outline;
     final color=red?Colors.redAccent:yellow?Colors.amber:lower=='subst'?Colors.greenAccent:_accent;
+    if(lower=='subst'&&e['_espnEventVersion']==2&&player.isNotEmpty){
+      Widget participant(String name,bool incoming)=>Row(children:[
+        Icon(incoming?Icons.arrow_upward:Icons.arrow_downward,color:incoming?Colors.greenAccent:Colors.redAccent,size:17),
+        const SizedBox(width:5),
+        Expanded(child:Text((incoming?(_translate?'Entra: ':'In: '):(_translate?'Sale: ':'Out: '))+name,style:TextStyle(color:incoming?Colors.greenAccent:Colors.redAccent,fontSize:14,fontWeight:FontWeight.w600))),
+      ]);
+      final source=_str(e['sourceText']);
+      return Row(crossAxisAlignment:CrossAxisAlignment.start,children:[
+        Icon(Icons.swap_vert,color:Colors.greenAccent,size:18),const SizedBox(width:6),
+        Expanded(child:Column(crossAxisAlignment:CrossAxisAlignment.start,mainAxisSize:MainAxisSize.min,children:[
+          Text(_translate?'Sustitución':'Substitution',style:const TextStyle(color:Colors.white60,fontSize:11)),
+          participant(player,true),
+          if(assist.isNotEmpty)participant(assist,false),
+          if(source.isNotEmpty&&(!_translate||assist.isEmpty))Text(_translate?VisionFootballSpanish.description(source):source,style:const TextStyle(color:Colors.white60,fontSize:11)),
+        ])),
+      ]);
+    }
     final presentation=VisionFootballSpanish.eventPresentation(type:type,detail:detail,player:player,assist:assist,sourceType:_str(e['sourceType']),sourceText:_str(e['sourceText']),translate:_translate);
     final title=presentation.title,secondary=presentation.secondary;
     return Row(children:[
