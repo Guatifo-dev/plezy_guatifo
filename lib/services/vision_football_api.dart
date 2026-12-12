@@ -138,6 +138,7 @@ class VisionFootballApi {
       _espnDiagnostic+=' · ${games.length} partidos válidos';
       _espnBoards[key]=(at:DateTime.now(),games:games);
       if(_espnBoards.length>35){final keys=_espnBoards.keys.toList()..sort((a,b)=>_espnBoards[b]!.at.compareTo(_espnBoards[a]!.at));for(final k in keys.skip(35)){_espnBoards.remove(k);}}
+      if(league==141)await _learnHyperClubs(games.map((v)=>v.fixture));
       await _rememberFinalResults(games.map((v)=>v.fixture));
       return games;
     }();
@@ -287,28 +288,94 @@ class VisionFootballApi {
   }
   static bool _officialHyper(VisionFootballRound round)=>round.league==141&&round.season==VisionHypermotionCalendar.season&&VisionHypermotionCalendar.number(round.round)!=null;
   static const _hyperAliases=<List<String>>[
-    ['albacete balompie','albacete','albacete bp'],['ud almeria','almeria'],['fc andorra','andorra'],['burgos cf','burgos'],['cadiz cf','cadiz'],['cd castellon','castellon'],['rc celta fortuna','celta fortuna','celta vigo b','celta b','celta de vigo b'],['ad ceuta fc','ceuta','ad ceuta'],['cordoba cf','cordoba'],['sd eibar','eibar'],['cd eldense','eldense'],['girona fc','girona'],['granada cf','granada'],['cd leganes','leganes'],['ud las palmas','las palmas'],['rcd mallorca','mallorca','real mallorca'],['real oviedo','oviedo'],['real sociedad b','real sociedad de futbol b','real sociedad ii','sociedad b'],['ce sabadell fc','ce sabadell','sabadell'],['real sporting de gijon','sporting gijon','sporting de gijon','real sporting','sporting'],['cd tenerife','tenerife'],['real valladolid cf','real valladolid','valladolid']
+    ['albacete balompie','albacete','albacete bp'],['ud almeria','almeria'],['fc andorra','andorra'],['burgos cf','burgos'],['cadiz cf','cadiz'],['cd castellon','castellon'],['rc celta fortuna','celta fortuna','celta vigo b','celta b','celta de vigo b'],['ad ceuta fc','ceuta','ad ceuta'],['cordoba cf','cordoba'],['sd eibar','eibar'],['cd eldense','eldense'],['girona fc','girona'],['granada cf','granada'],['cd leganes','leganes'],['ud las palmas','las palmas'],['rcd mallorca','mallorca','real mallorca'],['real oviedo','oviedo'],['real sociedad b','real sociedad de futbol b','real sociedad ii','sociedad b'],['ce sabadell fc','ce sabadell','cd sabadell','cd sabadell fc','sabadell fc','sabadell'],['real sporting de gijon','sporting gijon','sporting de gijon','real sporting','sporting'],['cd tenerife','tenerife'],['real valladolid cf','real valladolid','valladolid']
   ];
-  static int? _hyperTeam(String full,String short){
+  // One bounded, persistent registry for the 22 official clubs. Never
+  // associate an ID by position in a fixture or by guessing a crest URL.
+  static final _hyperClubs=<int,({int? id,String logo})>{};
+  static Future<void>? _hyperClubLoad;
+  static Future<void> _hyperClubWrite=Future<void>.value();
+  static Future<File> _hyperClubFile()async=>File('${(await getApplicationSupportDirectory()).path}/vision_football_hyper_clubs_v1.json');
+  static String _safeHyperLogo(String url){
+    final uri=Uri.tryParse(url);
+    if(uri==null||uri.host.isEmpty||!const {'http','https'}.contains(uri.scheme)||!const {'a.espncdn.com','a1.espncdn.com','a2.espncdn.com','a3.espncdn.com','a4.espncdn.com','a5.espncdn.com','a6.espncdn.com','a7.espncdn.com','a8.espncdn.com','a9.espncdn.com','espncdn.com'}.contains(uri.host.toLowerCase()))return '';
+    return uri.replace(scheme:'https').toString();
+  }
+  static Future<void> _loadHyperClubs()=>_hyperClubLoad??=()async{
+    try{
+      final file=await _hyperClubFile();if(!await file.exists())return;
+      final data=jsonDecode(await file.readAsString());if(data is! Map||data['season']!=VisionHypermotionCalendar.season||data['clubs'] is! Map)return;
+      final clubs=data['clubs'] as Map;
+      final ids=<int>{};
+      for(final entry in clubs.entries){
+        final key=int.tryParse(entry.key.toString()),row=entry.value;
+        if(key==null||key<0||key>=_hyperAliases.length||row is! Map)continue;
+        final id=_number(row['id']),logo=_safeHyperLogo(_espnText(row['logo']));
+        if(id!=null&&(id<=0||!ids.add(id)))continue;
+        _hyperClubs[key]=(id:id,logo:logo);
+      }
+    }catch(_){}
+  }();
+  static Future<void> _saveHyperClubs()async{
+    _hyperClubWrite=_hyperClubWrite.then((_)async{
+      try{
+        final file=await _hyperClubFile(),temp=File('${file.path}.tmp');await file.parent.create(recursive:true);
+        await temp.writeAsString(jsonEncode({'season':VisionHypermotionCalendar.season,'clubs':_hyperClubs.map((k,v)=>MapEntry(k.toString(),{'id':v.id,'logo':v.logo}))}),flush:true);await temp.rename(file.path);
+      }catch(_){}
+    });
+    await _hyperClubWrite;
+  }
+  static int? _hyperTeam(String full,String short,{int? espnId}){
     final a=VisionFootballFixture.normalize(full),b=VisionFootballFixture.normalize(short);
     final hits=<int>[for(var i=0;i<_hyperAliases.length;i++)if(_hyperAliases[i].contains(a)||_hyperAliases[i].contains(b))i];
-    return hits.length==1?hits.single:null;
+    final ids=espnId==null?const <int>[]:_hyperClubs.entries.where((e)=>e.value.id==espnId).map((e)=>e.key).toList();
+    // Reject a conflict rather than silently attaching the wrong club.
+    if(hits.length>1||ids.length>1||hits.length==1&&ids.length==1&&hits.single!=ids.single)return null;
+    return hits.firstOrNull??ids.firstOrNull;
+  }
+  static int? _hyperSide(VisionFootballFixture f,bool home)=>_hyperTeam(home?f.home:f.away,home?f.homeShort:f.awayShort,espnId:f.provider=='ESPN'?(home?f.homeId:f.awayId):null);
+  static Future<void> _learnHyperClubs(Iterable<VisionFootballFixture> fixtures)async{
+    await _loadHyperClubs();
+    var changed=false;
+    for(final f in fixtures){
+      if(f.provider!='ESPN'||f.leagueId!=141||f.kickoff.isBefore(DateTime(VisionHypermotionCalendar.season,7,1))||!f.kickoff.isBefore(DateTime(VisionHypermotionCalendar.season+1,7,1)))continue;
+      for(final home in [true,false]){
+        final index=_hyperSide(f,home),id=home?f.homeId:f.awayId;
+        if(index==null||id!=null&&id<=0)continue;
+        final old=_hyperClubs[index],logo=_safeHyperLogo(home?f.homeLogo:f.awayLogo);
+        if(id!=null&&((old?.id!=null&&old!.id!=id)||_hyperClubs.entries.any((e)=>e.key!=index&&e.value.id==id)))continue;
+        final next=(id:id??old?.id,logo:logo.isNotEmpty?logo:old?.logo??'');
+        if(next.id!=old?.id||next.logo!=old?.logo){_hyperClubs[index]=next;changed=true;}
+      }
+    }
+    if(changed)await _saveHyperClubs();
+  }
+  static VisionFootballFixture _withHyperCrests(VisionFootballFixture f){
+    if(f.leagueId!=141)return f;
+    final h=_hyperSide(f,true),a=_hyperSide(f,false);
+    final home=_safeHyperLogo(f.homeLogo),away=_safeHyperLogo(f.awayLogo);
+    final hl=home.isNotEmpty?home:h==null?f.homeLogo:_hyperClubs[h]?.logo??f.homeLogo;
+    final al=away.isNotEmpty?away:a==null?f.awayLogo:_hyperClubs[a]?.logo??f.awayLogo;
+    if(hl==f.homeLogo&&al==f.awayLogo)return f;
+    return VisionFootballFixture(id:f.id,home:f.home,away:f.away,homeShort:f.homeShort,awayShort:f.awayShort,homeLogo:hl,awayLogo:al,homeId:f.homeId,awayId:f.awayId,kickoff:f.kickoff,homeGoals:f.homeGoals,awayGoals:f.awayGoals,status:f.status,minute:f.minute,extra:f.extra,league:f.league,leagueId:f.leagueId,updatedAt:f.updatedAt,sourceUpdatedAt:f.sourceUpdatedAt,provider:f.provider);
   }
   static int? hyperMatchday(VisionFootballFixture f){
     if(f.leagueId!=141)return null;
-    final h=_hyperTeam(f.home,f.homeShort),a=_hyperTeam(f.away,f.awayShort);
+    final h=_hyperSide(f,true),a=_hyperSide(f,false);
     if(h==null||a==null)return null;
     for(var i=1;i<=42;i++){if(VisionHypermotionCalendar.games(i).any((p)=>p[0]==h&&p[1]==a))return i;}
     return null;
   }
   static final _hyperKnown=<String,VisionFootballFixture>{};
   static String? _hyperPair(VisionFootballFixture f){
-    final h=_hyperTeam(f.home,f.homeShort),a=_hyperTeam(f.away,f.awayShort);
+    final h=_hyperSide(f,true),a=_hyperSide(f,false);
     return h==null||a==null?null:'$h:$a';
   }
   static Future<VisionFootballRound> _officialHyperRound(int number,bool Function() active)async{
     if(!await espnEnabled())throw const VisionFootballError('Activa ESPN en Ajustes IPTV.');
     await loadFinalResults();
+    await _loadHyperClubs();
+    await _learnHyperClubs(_finalResults.values);
     final nominal=VisionHypermotionCalendar.date(number);
     final season=VisionHypermotionCalendar.season,now=DateTime.now();
     // In the regular season all official dates are Sundays. Query the
@@ -319,7 +386,7 @@ class VisionFootballApi {
     }
     void remember(VisionFootballFixture f){
       final k=_hyperPair(f);
-      if(k==null||hyperMatchday(f)==null){_logEspnDay('No asociado: ${f.home} - ${f.away}');return;}
+      if(k==null||hyperMatchday(f)==null){_logEspnDay('No asociado: ${f.home} (${f.homeShort}, ID ${f.homeId}) - ${f.away} (${f.awayShort}, ID ${f.awayId}) · ${_day(f.kickoff)}');return;}
       final old=_hyperKnown[k];
       _hyperKnown[k]=old==null||!old.hasScore&&!f.hasScore?f:preferScore(old,f)??f;
     }
@@ -336,13 +403,15 @@ class VisionFootballApi {
     final teams=VisionHypermotionCalendar.teams,games=<VisionFootballFixture>[];
     for(final p in VisionHypermotionCalendar.games(number)){
       final known=_hyperKnown['${p[0]}:${p[1]}'];
-      if(known!=null){games.add(known);continue;}
+      if(known!=null){games.add(_withHyperCrests(known));continue;}
+      _logEspnDay('Sin datos Jornada $number: ${teams[p[0]]} - ${teams[p[1]]}');
       // An official pairing is not a confirmed kickoff. Never invent
       // scores, ESPN IDs or hours for a match not yet returned by ESPN.
-      games.add(VisionFootballFixture(id:-(number*1000+p[0]*22+p[1]+1),home:teams[p[0]],away:teams[p[1]],homeLogo:'',awayLogo:'',homeId:null,awayId:null,kickoff:nominal,status:'TBD',homeGoals:null,awayGoals:null,league:'LaLiga Hypermotion',leagueId:141,updatedAt:now,provider:'RFEF'));
+      games.add(VisionFootballFixture(id:-(number*1000+p[0]*22+p[1]+1),home:teams[p[0]],away:teams[p[1]],homeLogo:_hyperClubs[p[0]]?.logo??'',awayLogo:_hyperClubs[p[1]]?.logo??'',homeId:null,awayId:null,kickoff:nominal,status:'TBD',homeGoals:null,awayGoals:null,league:'LaLiga Hypermotion',leagueId:141,updatedAt:now,provider:'RFEF'));
     }
     games.sort((a,b){if(a.provider=='RFEF'&&b.provider!='RFEF')return 1;if(b.provider=='RFEF'&&a.provider!='RFEF')return -1;return a.kickoff.compareTo(b.kickoff);});
     final round=VisionFootballRound(141,'Jornada $number',season,List.unmodifiable(games),now);
+    _logEspnDay('Identidades de clubes ESPN verificadas: ${_hyperClubs.values.where((c)=>c.id!=null).length}/22 · Escudos: ${_hyperClubs.values.where((c)=>c.logo.isNotEmpty).length}/22');
     final all=(_dataSeasonCache[141]??const <VisionFootballRound>[]).where((r)=>r.round!=round.round||r.season!=season).toList()..add(round);
     _dataSeasonCache[141]=all;
     _logEspnDay('RFEF Jornada $number · ${games.where((f)=>f.provider!='RFEF').length}/11 asociados · ${games.where((f)=>f.provider=='RFEF').length} pendientes de datos');
@@ -366,19 +435,20 @@ class VisionFootballApi {
 
   /// Real on-disk sizes only; no network activity and no credential changes.
   static Future<({int resultBytes,int detailBytes,int calendarBytes,int results,int details,int days})> sportsStorage()async{
-    await loadFinalResults();await _loadDetails();await _loadEspnDays();
+    await loadFinalResults();await _loadDetails();await _loadEspnDays();await _loadHyperClubs();
     Future<int> bytes(Future<File> source)async{try{final f=await source;return await f.exists()?await f.length():0;}catch(_){return 0;}}
-    return (resultBytes:await bytes(_finalFile()),detailBytes:await bytes(_detailFile()),calendarBytes:await bytes(_espnDayFile()),results:_finalResults.length,details:_detailCache.values.where((d)=>d.fixture.finished&&d.hasData).length,days:_espnDayComplete.length);
+    return (resultBytes:await bytes(_finalFile()),detailBytes:await bytes(_detailFile()),calendarBytes:(await bytes(_espnDayFile()))+(await bytes(_hyperClubFile())),results:_finalResults.length,details:_detailCache.values.where((d)=>d.fixture.finished&&d.hasData).length,days:_espnDayComplete.length);
   }
   static Future<void> clearSportsStorage({required bool results})async{
     if(results){
-      await loadFinalResults();await _loadEspnDays();
+      await loadFinalResults();await _loadEspnDays();await _loadHyperClubs();
       _espnGeneration++;_espnPending.clear();_espnBoards.clear();_espnDayComplete.clear();_espnDayCounts.clear();_hyperKnown.clear();_espnCalendarDates.clear();
       _dataGeneration++;_dataRoundCache.clear();_dataSeasonCache.clear();_dataFallback=const [];_dataFallbackAttempt=null;_dataFallbackPending=null;
       _generation++;_primaryHistory.clear();_finishedCache.clear();_finishedAttempts.clear();_live=const [];_recent=const [];_lastAttempt=null;_recentAttempt=null;_lastLiveSuccess=null;
       _directFinalAttempts.clear();_dateFinalAttempts.clear();_detailDates.clear();
-      _finalResults.clear();
-      await _finalWrite;await _espnDayWrite;
+      _finalResults.clear();_hyperClubs.clear();
+      await _finalWrite;await _espnDayWrite;await _hyperClubWrite;
+      final clubs=await _hyperClubFile();if(await clubs.exists())await clubs.delete();
       final f=await _finalFile(),d=await _espnDayFile();if(await f.exists())await f.delete();if(await d.exists())await d.delete();
     }else{
       await _loadDetails();_generation++;_detailCache.clear();await _detailWrite;
@@ -488,9 +558,9 @@ class VisionFootballApi {
     }
     return selected;
   }
-  static List<VisionFootballFixture> mergeLive(VisionFootballRound round)=>[for(final f in round.games) _mergeDataMatch(f,round.league)];
+  static List<VisionFootballFixture> mergeLive(VisionFootballRound round)=>[for(final f in round.games) _withHyperCrests(_mergeDataMatch(f,round.league))];
   static VisionFootballFixture _mergeDataMatch(VisionFootballFixture base,int league){
-    if(base.provider=='RFEF'){final key=_hyperPair(base);final known=key==null?null:_hyperKnown[key];return known??base;}
+    if(base.provider=='RFEF'){final key=_hyperPair(base);final known=key==null?null:_hyperKnown[key];return _withHyperCrests(known??base);}
     final remembered=_withFinalResult(base);
     if(remembered.finished&&remembered.hasScore)return remembered;
     if(DateTime.now().isBefore(base.kickoff.subtract(const Duration(minutes:10))))return base;
@@ -1519,6 +1589,7 @@ class VisionFootballFixture {
       'espanyol':['espanol','rcd espanyol','espanyol de barcelona','rcd espanyol de barcelona'],
       'alaves':['deportivo alaves','alaves cf'],
       'cadiz':['cadiz cf'],
+      'sabadell':['ce sabadell fc','ce sabadell','cd sabadell','cd sabadell fc','sabadell fc'],
       'zaragoza':['real zaragoza'],
       'racing santander':['racing de santander','real racing club','racing club de santander'],
       'real valladolid':['valladolid'],

@@ -182,4 +182,16 @@ void main() {
     expect(VisionFootballSpanish.description(unknown),unknown);
   });
 
+  test('CD Sabadell ESPN alias matches the official home and away fixtures', (){
+    final homeIndex=VisionHypermotionCalendar.teams.indexOf('CE Sabadell FC');
+    expect(homeIndex,greaterThanOrEqualTo(0));
+    for(var n=1;n<=42;n++){
+      final pair=VisionHypermotionCalendar.games(n).singleWhere((p)=>p.contains(homeIndex));
+      final teams=VisionHypermotionCalendar.teams;
+      String name(int index)=>index==homeIndex?'CD Sabadell':teams[index];
+      final f=VisionFootballFixture(id:n,home:name(pair[0]),away:name(pair[1]),homeLogo:'',awayLogo:'',homeId:null,awayId:null,kickoff:VisionHypermotionCalendar.date(n),homeGoals:1,awayGoals:0,status:'FT',league:'LaLiga Hypermotion',leagueId:141,updatedAt:time,provider:'ESPN');
+      expect(VisionFootballApi.hyperMatchday(f),n,reason:'Sabadell matchday '+n.toString());
+    }
+  });
+
 }
