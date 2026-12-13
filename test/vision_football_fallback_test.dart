@@ -53,6 +53,36 @@ void main() {
     expect(VisionFootballSpanish.description(original),'Gol de penalti en el minuto 38');
   });
 
+  test('ESPN summary display removes only fully redundant narration', (){
+    final cases=[
+      (type:'Goal',detail:'Normal Goal',kind:'Goal',name:'Pepe Sanchez',team:'Albacete',minute:83,extra:0,text:"Pepe Sanchez (Albacete) Goal at 83'.",label:'Gol'),
+      (type:'Card',detail:'Yellow Card',kind:'Yellow Card',name:'Javi Muñoz',team:'Almería',minute:90,extra:6,text:"Javi Muñoz (Almería) Yellow Card at 90'+6'",label:'Tarjeta amarilla'),
+      (type:'Goal',detail:'Penalty',kind:'Penalty - Scored',name:'Juan Perez',team:'Cadiz',minute:38,extra:0,text:"Juan Perez (Cadiz) Penalty - Scored at 38'",label:'Gol de penalti'),
+      (type:'Var',detail:'Goal Cancelled',kind:'Goal Disallowed',name:'Juan Perez',team:'Cadiz',minute:42,extra:0,text:"Juan Perez (Cadiz) Goal Disallowed at 42'",label:'Gol anulado'),
+    ];
+    for(final c in cases){
+      for(final translate in [true,false]){
+        final display=VisionFootballSpanish.eventPresentation(type:c.type,detail:c.detail,player:c.name,assist:'',sourceType:c.kind,sourceText:c.text,translate:translate,team:c.team,elapsed:c.minute,extra:c.extra);
+        expect(display.title,c.name);
+        expect(display.secondary,translate?c.label:c.kind);
+      }
+    }
+  });
+  test('ESPN event descriptions with new information are preserved', (){
+    final reasons=[
+      "Javi Muñoz is shown the yellow card for a bad foul.",
+      "Javi Muñoz (Almería) Yellow Card at 90'+6' for dissent.",
+      "Javi Muñoz (Almería) Yellow Card at 90'+5'",
+      "Another Player (Almería) Yellow Card at 90'+6'",
+    ];
+    for(final reason in reasons){
+      final display=VisionFootballSpanish.eventPresentation(type:'Card',detail:'Yellow Card',player:'Javi Muñoz',assist:'',sourceType:'Yellow Card',sourceText:reason,translate:true,team:'Almería',elapsed:90,extra:6);
+      expect(display.secondary,contains(VisionFootballSpanish.description(reason)));
+    }
+    final goal=VisionFootballSpanish.eventPresentation(type:'Goal',detail:'Normal Goal',player:'Pepe Sanchez',assist:'Juan Perez',sourceType:'Goal',sourceText:"Pepe Sanchez (Albacete) Goal at 83'",translate:true,team:'Albacete',elapsed:83);
+    expect(goal.secondary,'Gol · Asistencia: Juan Perez');
+  });
+
   test('ESPN narration with no structured player is never discarded', (){
     const narration='Goal! Cadiz 2, Granada 0. Juan Perez scores.';
     final f=fixture(provider:'ESPN');

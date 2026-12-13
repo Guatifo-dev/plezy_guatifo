@@ -43,9 +43,29 @@ class VisionFootballSpanish {
     }
     return source;
   }
-  /// Never discard source narration merely because it has no known translation.
-  /// Structured names and original descriptions complement each other.
-  static ({String title,String secondary}) eventPresentation({required String type,required String detail,required String player,required String assist,required String sourceType,required String sourceText,required bool translate}){
+  // ESPN summary sentences can repeat the name, team, action and clock
+  // already displayed in the row. Match the entire sentence, not fragments:
+  // a reason, assist, VAR decision or other extra information must survive.
+  static bool _redundantEventNarration({required String player,required String team,required String type,required String detail,required String sourceType,required String sourceText,required bool translate,int? elapsed,int? extra}){
+    if(player.trim().isEmpty||type.toLowerCase()=='subst'||sourceText.trim().isEmpty)return false;
+    final rawLabel=detail.trim().isNotEmpty?detail:type;
+    final kind=sourceType.trim().isNotEmpty?sourceType.trim():rawLabel.trim();
+    if(kind.isEmpty)return false;
+    if(translate&&description(kind).toLowerCase()!=description(rawLabel).toLowerCase())return false;
+    final name=RegExp.escape(player.trim()),teamName=RegExp.escape(team.trim());
+    final prefix=teamName.isEmpty?name:name+r'(?:\s+\('+teamName+r'\))?';
+    final action=RegExp.escape(kind);
+    final minute=RegExp(r"\s+at\s+(\d+)(?:['′]?\s*\+\s*(\d+))?['′]?\s*[.]?$",caseSensitive:false).firstMatch(sourceText.trim());
+    var body=sourceText.trim();
+    if(minute!=null){
+      if(elapsed==null||int.tryParse(minute.group(1)!)!=elapsed||(int.tryParse(minute.group(2)??'0')??0)!=(extra??0))return false;
+      body=body.substring(0,minute.start).trim();
+    }
+    return RegExp(r'^(?:'+prefix+r'\s+)?'+action+r'[.]?$',caseSensitive:false).hasMatch(body);
+  }
+
+  /// Keep meaningful source narration, even if it cannot be translated.
+  static ({String title,String secondary}) eventPresentation({required String type,required String detail,required String player,required String assist,required String sourceType,required String sourceText,required bool translate,String team='',int? elapsed,int? extra}){
     final substitution=type.toLowerCase()=='subst';
     final rawLabel=detail.trim().isNotEmpty?detail:type;
     final label=translate?(substitution?'Sustitución':description(rawLabel)):(sourceType.trim().isNotEmpty?sourceType:rawLabel);
@@ -60,7 +80,7 @@ class VisionFootballSpanish {
       add(label);
       // The unstructured description may contain the other player in a
       // substitution, the scorer, or other information absent from athletes.
-      add(narration);
+      if(!_redundantEventNarration(player:player,team:team,type:type,detail:detail,sourceType:sourceType,sourceText:sourceText,translate:translate,elapsed:elapsed,extra:extra))add(narration);
     }else if(narration.isNotEmpty){
       add(label);
     }

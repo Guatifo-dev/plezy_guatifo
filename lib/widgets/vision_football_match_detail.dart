@@ -138,7 +138,7 @@ class _VisionFootballMatchDetailDialogState extends State<VisionFootballMatchDet
     child:Text(label,maxLines:1,overflow:TextOverflow.ellipsis,style:TextStyle(color:selected&&!focused?Colors.black:Colors.white,fontWeight:FontWeight.w600,fontSize:13)),
   ));
   Widget _empty(String label)=>Padding(padding:const EdgeInsets.all(24),child:Center(child:Text(label,textAlign:TextAlign.center,style:const TextStyle(color:Colors.white60,fontSize:15))));
-  Widget _eventContent(Map e){
+  Widget _eventContent(Map e,{required String teamName,int? elapsed,int? extra}){
     final type=_str(e['type']),detail=_str(e['detail']),player=_str(_map(e['player'])['name']),assist=_str(_map(e['assist'])['name']);
     final lower=type.toLowerCase(),kind=detail.toLowerCase();
     final red=lower=='card'&&RegExp(r'\bred card\b').hasMatch(kind)&&!RegExp(r'\byellow\b').hasMatch(kind);
@@ -163,7 +163,7 @@ class _VisionFootballMatchDetailDialogState extends State<VisionFootballMatchDet
         ])),
       ]);
     }
-    final presentation=VisionFootballSpanish.eventPresentation(type:type,detail:detail,player:player,assist:assist,sourceType:_str(e['sourceType']),sourceText:_str(e['sourceText']),translate:_translate);
+    final presentation=VisionFootballSpanish.eventPresentation(type:type,detail:detail,player:player,assist:assist,sourceType:_str(e['sourceType']),sourceText:_str(e['sourceText']),translate:_translate,team:teamName,elapsed:elapsed,extra:extra);
     final title=presentation.title,secondary=presentation.secondary;
     return Row(children:[
       Icon(icon,color:color,size:18),const SizedBox(width:6),
@@ -183,9 +183,9 @@ class _VisionFootballMatchDetailDialogState extends State<VisionFootballMatchDet
         final min=elapsed==null?'–':extra!=null&&extra>0?'$elapsed+$extra′':'$elapsed′';
         final home=team!=null&&team==d.fixture.homeId,away=team!=null&&team==d.fixture.awayId;
         return Container(padding:const EdgeInsets.symmetric(horizontal:8,vertical:8),decoration:const BoxDecoration(border:Border(bottom:BorderSide(color:Colors.white12))),child:Row(children:[
-          Expanded(child:home||!away?_eventContent(e):const SizedBox()),
+          Expanded(child:home||!away?_eventContent(e,teamName:home?d.fixture.home:'',elapsed:elapsed,extra:extra):const SizedBox()),
           SizedBox(width:64,child:Text(min,textAlign:TextAlign.center,style:const TextStyle(color:_accent,fontWeight:FontWeight.bold))),
-          Expanded(child:away?_eventContent(e):const SizedBox()),
+          Expanded(child:away?_eventContent(e,teamName:d.fixture.away,elapsed:elapsed,extra:extra):const SizedBox()),
         ]));
       }),
     ]);
