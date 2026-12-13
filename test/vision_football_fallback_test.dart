@@ -87,7 +87,7 @@ void main() {
     final d=VisionFootballApi.normalizeEspnDetail({'keyEvents':[event],'commentary':commentary},f,time);
     expect(d.events.single['player']['name'],'Juan Perez');
     expect(d.events.single['assist']['name'],'Luis Garcia');
-    expect(d.events.single['_espnSubstitutionVersion'],1);
+    expect(d.events.single['_espnSubstitutionVersion'],2);
     expect(d.events.single['sourceText'],commentary.last['text']);
     final ambiguous=VisionFootballApi.normalizeEspnDetail({'keyEvents':[event],'commentary':[...commentary,{'time':{'displayValue':"65'"},'text':'Substitution, Real Madrid. Juan Perez replaces Different Player.'}]},f,time);
     expect(ambiguous.events.single['assist']['name'],'');
@@ -101,6 +101,40 @@ void main() {
     expect(d.events.single['player']['name'],'Juan Perez');
     expect(d.events.single['assist']['name'],'Luis Garcia');
     expect(d.events.single['time']['extra'],2);
+  });
+
+  test('ESPN summary participants and explicit roster links recover real substitutions', (){
+    final f=fixture(provider:'ESPN');
+    Map<String,dynamic> p(String id,String name)=>{'athlete':{'id':id,'displayName':name}};
+    final kopotun=p('394420','Vladyslav Kopotun'),izeta=p('354205','Urko Izeta');
+    final sierra=p('259821','Gregorio Sierra'),luengo=p('245822','Oier Luengo'),saul=p('332595','Saúl del Cerro');
+    Map<String,dynamic> event(String minute,List<Map> participants)=>{'type':{'text':'Substitution'},'team':{'id':'1'},'clock':{'displayValue':minute},'participants':participants};
+    final roster={'team':{'id':'1'},'roster':[
+      {...kopotun,'subbedIn':true,'subbedInFor':izeta},
+      {...izeta,'subbedOut':true,'subbedOutFor':kopotun},
+      {...sierra,'subbedIn':true,'subbedOut':true,'subbedInFor':luengo,'subbedOutFor':saul},
+      {...luengo,'subbedOutFor':sierra},
+      {...saul,'subbedInFor':sierra},
+    ]};
+    final d=VisionFootballApi.normalizeEspnDetail({'rosters':[roster],'keyEvents':[
+      event("65'",[sierra,luengo]),
+      event("75'",[kopotun,izeta]),
+      event("76'",[saul,sierra]),
+    ]},f,time);
+    expect(d.events.map((e)=>(e['player']['name'],e['assist']['name'])).toList(),[
+      ('Gregorio Sierra','Oier Luengo'),
+      ('Vladyslav Kopotun','Urko Izeta'),
+      ('Saúl del Cerro','Gregorio Sierra'),
+    ]);
+    final reversed=VisionFootballApi.normalizeEspnDetail({'rosters':[roster],'keyEvents':[event("75'",[izeta,kopotun])]},f,time);
+    expect(reversed.events.single['player']['name'],'Vladyslav Kopotun');
+    expect(reversed.events.single['assist']['name'],'Urko Izeta');
+    final one=VisionFootballApi.normalizeEspnDetail({'rosters':[roster],'keyEvents':[event("65'",[sierra])]},f,time);
+    expect(one.events.single['assist']['name'],'Oier Luengo');
+    final noRoster=VisionFootballApi.normalizeEspnDetail({'keyEvents':[event("75'",[kopotun,izeta])]},f,time);
+    expect(noRoster.events.single['assist']['name'],'Urko Izeta');
+    final goal=VisionFootballApi.normalizeEspnDetail({'keyEvents':[{'type':{'text':'Goal'},'team':{'id':'1'},'participants':[kopotun]}]},f,time);
+    expect(goal.events.single['player']['name'],'Vladyslav Kopotun');
   });
 
   test('structured players and raw penalty narration remain visible', (){

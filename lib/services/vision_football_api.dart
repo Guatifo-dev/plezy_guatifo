@@ -874,7 +874,7 @@ class VisionFootballApi {
     final cached=_cachedDetail(base);
     if(cached!=null){
       final age=DateTime.now().difference(cached.fetchedAt);
-      final oldSubstitutions=cached.fixture.provider=='ESPN'&&cached.events.any((e)=>e['type']=='subst'&&e['_espnSubstitutionVersion']!=1&&_espnText(_espnMap(e['assist'])['name']).trim().isEmpty);
+      final oldSubstitutions=cached.fixture.provider=='ESPN'&&cached.events.any((e)=>e['type']=='subst'&&e['_espnSubstitutionVersion']!=2&&_espnText(_espnMap(e['assist'])['name']).trim().isEmpty);
       final complete=cached.fixture.finished&&cached.hasData&&!oldSubstitutions;
       if(age<interval||(!refresh&&complete)||(!refresh&&!oldSubstitutions&&cached.fixture.finished&&age<const Duration(minutes:30))){
         report.add('Ficha desde caché: ${cached.fixture.provider} ID ${cached.fixture.id} · ${cached.events.length} incidencias, ${cached.statistics.length} equipos con estadísticas, ${cached.lineups.length} alineaciones. Sin consulta nueva.');
@@ -1074,6 +1074,45 @@ class VisionFootballApi {
     return result.length==1?result.values.single:null;
   }
 
+  static String _espnParticipantName(Map? v){
+    final nested=_espnMap(v?['athlete']);
+    for(final name in [v?['displayName'],nested['displayName'],v?['fullName'],nested['fullName'],v?['name'],nested['name']]){
+      final value=_espnText(name);if(value.trim().isNotEmpty)return value;
+    }
+    return '';
+  }
+  static String _espnParticipantId(Map? v)=>_espnText(_espnMap(v?['athlete'])['id']??v?['id']);
+
+  // In ESPN summary keyEvents, participants[0] enters and participants[1]
+  // leaves. Verify the direction against the same team's roster when
+  // explicit replacement links exist. A player can enter and later leave.
+  static ({String incoming,String outgoing})? _espnRosterSubstitution(Map data,int team,List<Map> participants){
+    final ids=participants.map(_espnParticipantId).where((id)=>id.isNotEmpty).toSet();
+    if(ids.isEmpty||ids.length>2)return null;
+    final first=_espnParticipantId(participants.firstOrNull);
+    final pairs=<String,({String incoming,String outgoing})>{};
+    void add(Map incoming,Map outgoing){
+      final inId=_espnParticipantId(incoming),outId=_espnParticipantId(outgoing);
+      if(inId.isEmpty||outId.isEmpty||inId==outId)return;
+      if(ids.length==2&&(!ids.contains(inId)||!ids.contains(outId)))return;
+      // With only one participant, the summary identifies the incoming
+      // athlete. Do not select their later exit if they were subbed twice.
+      if(ids.length==1&&inId!=first)return;
+      final inName=_espnParticipantName(incoming),outName=_espnParticipantName(outgoing);
+      if(inName.trim().isEmpty||outName.trim().isEmpty)return;
+      pairs['$inId:$outId']=(incoming:inName,outgoing:outName);
+    }
+    for(final roster in _espnList(data['rosters'])){
+      if(_number(_espnMap(roster['team'])['id'])!=team)continue;
+      for(final entry in _espnList(roster['roster'])){
+        final inFor=_espnMap(entry['subbedInFor']),outFor=_espnMap(entry['subbedOutFor']);
+        if(inFor.isNotEmpty)add(entry,inFor);
+        if(outFor.isNotEmpty)add(outFor,entry);
+      }
+    }
+    return pairs.length==1?pairs.values.single:null;
+  }
+
   /// Adapt ESPN's documented summary fields to the existing detail model.
   /// Only explicitly reported events/players/stats are included.
   static VisionFootballMatchDetail normalizeEspnDetail(Map data,VisionFootballFixture f,DateTime at){
@@ -1086,21 +1125,23 @@ class VisionFootballApi {
       final type=classification.type;
       if(type.isEmpty)continue;
       final minute=_espnEventMinute(e['clock']);
-      final athletes=_espnList(e['athletesInvolved']);
-      String athlete(Map? v){
-        final nested=_espnMap(v?['athlete']);
-        for(final name in [v?['displayName'],nested['displayName'],v?['fullName'],nested['fullName'],v?['name'],nested['name']]){
-          final value=_espnText(name);if(value.trim().isNotEmpty)return value;
-        }
-        return '';
-      }
-      var player=athlete(athletes.firstOrNull),other=athletes.length>1&&type=='subst'?athlete(athletes[1]):'';
+      final participants=_espnList(e['participants']),athletes=_espnList(e['athletesInvolved']);
+      final structured=participants.isNotEmpty?participants:athletes;
+      var player=_espnParticipantName(structured.firstOrNull);
+      if(player.isEmpty)player=_espnParticipantName(athletes.firstOrNull);
+      var other=type=='subst'&&structured.length>1?_espnParticipantName(structured[1]):'';
       if(type=='subst'){
-        final pair=_espnFindSubstitution(e,data,f,team,player,minute);
-        if(pair!=null){player=pair.incoming;other=pair.outgoing;sourceText=pair.narration;}
+        final rosterPair=_espnRosterSubstitution(data,team,structured);
+        if(rosterPair!=null){
+          player=rosterPair.incoming;other=rosterPair.outgoing;
+        }else if(participants.length<2||player.isEmpty||other.isEmpty){
+          final pair=_espnFindSubstitution(e,data,f,team,player,minute);
+          if(pair!=null){player=pair.incoming;other=pair.outgoing;sourceText=pair.narration;}
+          else if(other.isEmpty&&athletes.length>1&&_espnParticipantName(athletes.firstOrNull)==player)other=_espnParticipantName(athletes[1]);
+        }
       }
       final detail=classification.detail;
-      events.add({'_espnEventVersion':2,if(type=='subst')'_espnSubstitutionVersion':1,'sourceType':kind,'sourceText':sourceText,'time':{'elapsed':minute.$1,'extra':minute.$2},'team':{'id':team},'type':type,'detail':detail,'player':{'name':player},'assist':{'name':other}});
+      events.add({'_espnEventVersion':2,if(type=='subst')'_espnSubstitutionVersion':2,'sourceType':kind,'sourceText':sourceText,'time':{'elapsed':minute.$1,'extra':minute.$2},'team':{'id':team},'type':type,'detail':detail,'player':{'name':player},'assist':{'name':other}});
     }
     events.sort((a,b)=>(_number(_espnMap(a['time'])['elapsed'])??0).compareTo(_number(_espnMap(b['time'])['elapsed'])??0));
     const statNames={'possessionPct':'Ball Possession','totalShots':'Total Shots','shotsOnTarget':'Shots on Goal','shotsOffTarget':'Shots off Goal','cornerKicks':'Corner Kicks','foulsCommitted':'Fouls','offsides':'Offsides','yellowCards':'Yellow Cards','redCards':'Red Cards','saves':'Goalkeeper Saves','totalPasses':'Total passes','accuratePasses':'Passes accurate','passPct':'Passes %'};
