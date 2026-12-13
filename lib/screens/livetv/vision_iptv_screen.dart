@@ -80,6 +80,14 @@ class _VisionPalette {
 
 final _visionPalette=ValueNotifier<_VisionPalette>(_VisionPalette.presets.first);
 _VisionPalette get _iptvColors=>_visionPalette.value;
+// Public, read-only snapshot for standalone IPTV consultation dialogs.
+typedef VisionIptvMenuColors=({Color panel,Color button,Color text,Color secondary,Color focus,Color focusedText,Color accent});
+VisionIptvMenuColors _menuColors(_VisionPalette p)=>(panel:p.panel,button:p.button,text:p.text,secondary:p.secondary,focus:p.focus,focusedText:p.focusedText,accent:p.accent);
+VisionIptvMenuColors get visionIptvMenuColors=>_menuColors(_iptvColors);
+Future<VisionIptvMenuColors> loadVisionIptvMenuColors()async{
+  try{return _menuColors(_VisionPalette.read(await SharedPreferences.getInstance()));}
+  catch(_){return visionIptvMenuColors;}
+}
 Color _iptvLegacy(Color original,Color replacement)=>_iptvColors.name=='Original'?original:replacement;
 ThemeData _iptvTheme(ThemeData base,_VisionPalette p){
   if(p.name=='Original')return base;
