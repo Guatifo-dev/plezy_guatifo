@@ -2471,6 +2471,15 @@ String _sportReminderId(VisionDiscoverChannel c)=>jsonEncode([c.id,c.start!.mill
 
 // Use the same persisted reminders as the IPTV guide; never persist a stream URL.
 Future<void> editVisionSportReminder(BuildContext context,VisionDiscoverSport event)async{
+  // Await the actual route removal, not merely the pop result, so the
+  // Discover caller can keep its existing player and selection throughout.
+  Future<int?> menuDialog(WidgetBuilder builder)async{
+    if(!context.mounted)return null;
+    final route=DialogRoute<int>(context:context,builder:builder);
+    final value=await Navigator.of(context,rootNavigator:true).push(route);
+    await route.completed;
+    return value;
+  }
   final c=event.channel,prefs=await SharedPreferences.getInstance();
   if(!context.mounted||!c.start!.isAfter(DateTime.now()))return;
   final reminders=_readIptvMap(prefs.getString(_sportsReminderPref));
@@ -2479,7 +2488,7 @@ Future<void> editVisionSportReminder(BuildContext context,VisionDiscoverSport ev
   var minutes=(existing?.value as Map?)?['minutes'] as int? ?? prefs.getInt('vision_iptv_reminder_minutes')??5;
   var automatic=(existing?.value as Map?)?['auto'] as bool? ?? prefs.getBool('vision_iptv_reminder_auto')??false;
   while(context.mounted){
-    final choice=await showDialog<int>(context:context,builder:(_)=>_VisionReminderMenu(title:epgPlainText(c.programme),subtitle:'${c.name} · ${c.schedule}',rows:[
+    final choice=await menuDialog((_)=>_VisionReminderMenu(title:epgPlainText(c.programme),subtitle:'${c.name} · ${c.schedule}',rows:[
       (1,'Antelación del aviso',minutes==0?'Al comenzar':'$minutes min',Icons.timer),
       (2,'Cambiar automáticamente al comenzar',automatic?'Sí':'No',Icons.swap_horiz),
       (3,existing==null?'Guardar recordatorio':'Guardar cambios','',Icons.notifications_active),
@@ -2488,12 +2497,12 @@ Future<void> editVisionSportReminder(BuildContext context,VisionDiscoverSport ev
     ],submenuIds:const {1}));
     if(!context.mounted||choice==null||choice==0)return;
     if(choice==1){
-      final value=await showDialog<int>(context:context,builder:(_)=>_VisionReminderMenu(title:'Antelación del aviso',rows:[
+      final value=await menuDialog((_)=>_VisionReminderMenu(title:'Antelación del aviso',rows:[
         for(final n in [0,5,10,20])(n,n==0?'Al comenzar':'$n minutos',n==minutes?'Actual':'',Icons.timer),
         (-1,'Personalizada','',Icons.edit),
       ],submenuIds:const {-1}));
       if(!context.mounted)return;
-      if(value==-1){final n=await showDialog<int>(context:context,builder:(_)=>_VisionReminderMinutes(initial:minutes));if(n!=null)minutes=n;}
+      if(value==-1){final n=await menuDialog((_)=>_VisionReminderMinutes(initial:minutes));if(n!=null)minutes=n;}
       else if(value!=null)minutes=value;
       continue;
     }
