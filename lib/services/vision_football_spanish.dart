@@ -71,10 +71,10 @@ class VisionFootballSpanish {
     final label=translate?(substitution?'Sustitución':description(rawLabel)):(sourceType.trim().isNotEmpty?sourceType:rawLabel);
     final narration=sourceText.trim().isEmpty?'':translate?description(sourceText):sourceText;
     final primary=player.trim().isNotEmpty?player:narration.isNotEmpty?narration:label;
-    final extra=<String>[];
+    final descriptions=<String>[];
     void add(String value){
-      if(value.trim().isEmpty||value.trim().toLowerCase()==primary.trim().toLowerCase()||extra.any((v)=>v.trim().toLowerCase()==value.trim().toLowerCase()))return;
-      extra.add(value);
+      if(value.trim().isEmpty||value.trim().toLowerCase()==primary.trim().toLowerCase()||descriptions.any((v)=>v.trim().toLowerCase()==value.trim().toLowerCase()))return;
+      descriptions.add(value);
     }
     if(player.trim().isNotEmpty){
       add(label);
@@ -85,7 +85,7 @@ class VisionFootballSpanish {
       add(label);
     }
     if(assist.trim().isNotEmpty)add(substitution?(translate?'Cambio: ':'Substitution: ')+assist:(translate?'Asistencia: ':'Assist: ')+assist);
-    return (title:primary,secondary:extra.join(' · '));
+    return (title:primary,secondary:descriptions.join(' · '));
   }
   static String position(String source)=>const {'G':'POR','GK':'POR','D':'DEF','DF':'DEF','CB':'DFC','LB':'LI','RB':'LD','M':'MED','MF':'MED','CM':'MC','DM':'MCD','AM':'MCO','F':'DEL','FW':'DEL','ST':'DC','CF':'DC','LW':'EI','RW':'ED'}[source.toUpperCase()]??source;
 }
