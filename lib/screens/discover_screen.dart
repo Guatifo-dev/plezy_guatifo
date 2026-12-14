@@ -19,6 +19,7 @@ import '../focus/dpad_navigator.dart';
 
 import '../media/library_query.dart';
 import '../media/media_item.dart';
+import '../media/catalog_item_ref.dart';
 import '../media/media_item_types.dart';
 import '../media/media_kind.dart';
 import '../media/media_library.dart';
