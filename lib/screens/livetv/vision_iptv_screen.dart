@@ -3050,6 +3050,7 @@ class _VisionIptvScreenState extends State<VisionIptvScreen> implements Focusabl
   String? _loadedPlaylist;
   int _guideGeneration = 0;
   bool _restoring = false;
+  bool _restoredGuideRefreshRunning = false;
   SharedPreferences? _settingsPrefs;
   Set<String> _favorites = {};
   List<String> _recent = [];
@@ -3119,7 +3120,34 @@ class _VisionIptvScreenState extends State<VisionIptvScreen> implements Focusabl
       if (_quickStart && _resumeChannel != null && _channels.isEmpty && !_guideOpen) {
         if (_openWhenLoaded) unawaited(_openUnifiedGuide());
       } else if (_loadedPlaylist != _listSignature || _channels.isEmpty) { await _ensureCatalog(); }
-      else { unawaited(_loadGuide(cacheOnly:true)); }
+      else { await _loadGuide(cacheOnly:true); }
+      unawaited(_refreshRestoredGuideIfPending());
+    }
+  }
+
+  /// A unified restore is applied before IPTV providers exist. Consume its
+  /// one-shot refresh only after the restored playlist has produced channels.
+  /// _loadGuide stages downloads/indexes in temporary files, so failed updates
+  /// leave the last known-good SQLite guide untouched.
+  Future<void> _refreshRestoredGuideIfPending() async {
+    if (!mounted || widget.settingsOnly || _restoredGuideRefreshRunning || _channels.isEmpty ||
+        !_lists.any((list) => list['active'] == 'true')) return;
+    final prefs = await SharedPreferences.getInstance();
+    if (prefs.getBool('vision_restore_epg_refresh_pending') != true) return;
+    if (!_channels.any((channel) => _epgPrincipal(channel).epgSource.isNotEmpty)) return;
+    _restoredGuideRefreshRunning = true;
+    try {
+      while (mounted && (_loading || _guideLoading || _autoRefreshing)) {
+        await Future<void>.delayed(const Duration(milliseconds:200));
+      }
+      if (!mounted || _channels.isEmpty || _loadedPlaylist != _listSignature ||
+          prefs.getBool('vision_restore_epg_refresh_pending') != true) return;
+      await _loadGuide(force:true);
+      if (mounted) await prefs.remove('vision_restore_epg_refresh_pending');
+    } catch (error) {
+      debugPrint('[VisionIPTV] restored EPG refresh failed: ${error.runtimeType}');
+    } finally {
+      _restoredGuideRefreshRunning = false;
     }
   }
 
@@ -3172,6 +3200,7 @@ class _VisionIptvScreenState extends State<VisionIptvScreen> implements Focusabl
   Future<List<_Channel>> _prepareResumeCatalog(_Channel playing, Map<String,dynamic> custom) async {
     await _ensureCatalog();
     if (!mounted) return [];
+    unawaited(_refreshRestoredGuideIfPending());
     if (!_guideLoading && _guidePaths.isEmpty) unawaited(_loadGuide(cacheOnly:true));
     final ordered = _orderedChannels(custom);
     final active = _lists.any((l) => l['id'] == playing.source && l['active'] == 'true');
@@ -3210,6 +3239,7 @@ class _VisionIptvScreenState extends State<VisionIptvScreen> implements Focusabl
     if (_restoring) { _openWhenLoaded = true; return; }
     if (_lists.isEmpty) { await _openInitialSettings(); return; }
     if (_channels.isEmpty && !(_quickStart && _resumeChannel != null)) { _openWhenLoaded = true; await _ensureCatalog(); if (!mounted || _guideOpen || !_openWhenLoaded) return; if (_channels.isEmpty) { setState(()=>_openWhenLoaded=false); _entry.requestFocus(); return; } }
+    unawaited(_refreshRestoredGuideIfPending());
     _guideOpen = true;
     _openWhenLoaded = false;
     try {
@@ -3327,6 +3357,16 @@ class _VisionIptvScreenState extends State<VisionIptvScreen> implements Focusabl
       final prefs = await SharedPreferences.getInstance();
       final currentLists = _iptvLists(prefs);
       if (jsonEncode(currentLists.where((v)=>v['active']=='true').toList()) != jsonEncode(_lists.where((v)=>v['active']=='true').toList())) return null;
+      // The restore-triggered refresh takes precedence over normal entry or
+      // periodic refresh. If another refresh already owns the guide, let its
+      // owner consume the pending marker instead of issuing a duplicate fetch.
+      if (prefs.getBool('vision_restore_epg_refresh_pending') == true) {
+        if (!_loading && !_guideLoading && _channels.any((c) => _epgPrincipal(c).epgSource.isNotEmpty)) {
+          await _loadGuide(force:true);
+          if (mounted) await prefs.remove('vision_restore_epg_refresh_pending');
+        }
+        return null;
+      }
       _manualRefreshQueue.removeWhere((id)=>!_lists.any((l)=>l['id']==id && l['active']=='true'));
       if (!quiet() || !mounted || !_guideOpen || _loading || _guideLoading) return null;
       if (_manualRefreshQueue.isNotEmpty) {

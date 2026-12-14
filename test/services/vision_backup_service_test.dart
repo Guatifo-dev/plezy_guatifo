@@ -45,6 +45,29 @@ void main() {
     expect(VisionBackupService.needsPassword({'version':2}),isTrue);
   });
 
+  test('accepts portable football API credentials without exporting the vault key', () async {
+    final backup=<String,dynamic>{
+      'format':'PlezyVision-full','version':3,
+      'legacy':{},'preferences':{},'smb':{},'native':{},
+      'footballCredentials':{
+        'apiFootball':'api-football-test-key',
+        'footballData':'football-data-test-key',
+      },
+    };
+    final root=VisionBackupService.envelope(Uint8List.fromList(utf8.encode(jsonEncode(backup))));
+    expect(await VisionBackupService.decode(root,''),backup);
+    expect(VisionBackupService.isBackupPreference('credential_vault_key_v1'),isFalse);
+  });
+
+  test('rejects malformed football credentials in a plain backup', () async {
+    final root=<String,dynamic>{
+      'format':'PlezyVision-full','version':3,
+      'legacy':{},'preferences':{},'smb':{},'native':{},
+      'footballCredentials':{'apiFootball':42},
+    };
+    await expectLater(VisionBackupService.decode(root,''),throwsFormatException);
+  });
+
   test('rejects credentials injected into a plain backup', () async {
     final root=<String,dynamic>{
       'format':'PlezyVision-full','version':3,

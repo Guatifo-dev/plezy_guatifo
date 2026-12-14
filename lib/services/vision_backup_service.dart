@@ -12,6 +12,7 @@ import 'base_shared_preferences_service.dart';
 import 'settings_service.dart';
 import 'sensitive_prefs.dart';
 import 'vision_smb.dart';
+import 'vision_football_api.dart';
 
 /// Both settings entry points use the same format, storage and restore path.
 class VisionBackupService {
@@ -27,7 +28,7 @@ class VisionBackupService {
       v is double || v is List && v.every((e) => e is String);
 
   // Back up known settings rather than the entire credential-bearing store.
-  // Never export/replace Plex identities, server registry, tokens, vault key
+  // Never export/replace Plex identities, server registry, Plex tokens, or the vault key
   // or migration flags. The IPTV/Remote preferences are intentionally included.
   static final Set<String> _generalKeys = {
     for (final pref in SettingsService.portablePrefs) pref.key,
@@ -57,6 +58,7 @@ class VisionBackupService {
       !isSensitivePrefKey(key) &&
       key != 'vision_iptv_backup_path' &&
       key != 'vision_remote_restore_enabled' &&
+      key != 'vision_restore_epg_refresh_pending' &&
       (key.startsWith('vision_') || _generalKeys.contains(key) || _libraryKey.hasMatch(key));
 
   static bool _portableKey(String key) => isBackupPreference(key);
@@ -96,6 +98,9 @@ class VisionBackupService {
     await cache.reloadCache();
     final smb = Platform.isAndroid ? _map(await _smb.invokeMethod<Map>('backupConfig')) : <String,dynamic>{};
     final native = Platform.isAndroid ? _map(await _channel.invokeMethod<Map>('nativeExport')) : <String,dynamic>{};
+    // The full backup is a user-managed portable file: football keys are
+    // intentionally included as values so a passwordless restore can re-seal
+    // them with the destination installation's CredentialVault.
     final payload = {
       'format': _format, 'version': 3,
       'createdAt': DateTime.now().toUtc().toIso8601String(),
@@ -103,6 +108,12 @@ class VisionBackupService {
       'preferences': _cacheValues(cache),
       'smb': smb,
       'native': native,
+      // API keys are exported as portable values, never with the source
+      // installation's CredentialVault key/ciphertext.
+      'footballCredentials': {
+        'apiFootball': await VisionFootballApi.readKey(),
+        'footballData': await VisionFootballApi.readDataKey(),
+      },
     };
     final bytes = Uint8List.fromList(utf8.encode(jsonEncode(payload)));
     if (bytes.length > maxBytes) throw const FormatException('La copia supera 10 MB');
@@ -162,6 +173,14 @@ class VisionBackupService {
     final smb = _map(data['smb']);
     if (smb.values.any((v) => v is! String)) throw const FormatException('SMB no válido');
     _map(data['native']);
+    final football = data['footballCredentials'];
+    if (football != null) {
+      final credentials = _map(football);
+      if (credentials.keys.any((key) => !{'apiFootball','footballData'}.contains(key)) ||
+          credentials.values.any((value) => value is! String)) {
+        throw const FormatException('Credenciales de fútbol no válidas');
+      }
+    }
   }
 
   static Future<File> _pendingFile() async => File('${(await getApplicationSupportDirectory()).path}/vision_restore_pending.json');
@@ -247,14 +266,21 @@ class VisionBackupService {
         final previousCache=_cacheValues(cache);
         final previousSmb=_map(await _smb.invokeMethod<Map>('backupConfig'));
         final previousNative=_map(await _channel.invokeMethod<Map>('nativeExport'));
+        final previousFootballKey=await VisionFootballApi.readKey();
+        final previousFootballDataKey=await VisionFootballApi.readDataKey();
         try {
           await _replaceLegacy(legacy,_prefsMap(data['legacy']));
           await _replaceCache(cache,_prefsMap(data['preferences']));
           await _smb.invokeMethod<bool>('restoreBackupConfig',_map(data['smb']));
           final native=_map(data['native']);
           await _channel.invokeMethod<bool>('nativeRestore',native);
+          final football=_map(data['footballCredentials'] ?? const <String,dynamic>{});
+          await VisionFootballApi.saveKey(football['apiFootball'] as String? ?? '');
+          await VisionFootballApi.saveDataKey(football['footballData'] as String? ?? '');
           await legacy.setBool('vision_remote_restore_enabled',native['remoteEnabled']==true);
         } catch (_) {
+          await VisionFootballApi.saveKey(previousFootballKey);
+          await VisionFootballApi.saveDataKey(previousFootballDataKey);
           await _replaceLegacy(legacy,previousLegacy);
           await _replaceCache(cache,previousCache);
           await _smb.invokeMethod<bool>('restoreBackupConfig',previousSmb);
@@ -262,6 +288,11 @@ class VisionBackupService {
           await legacy.setBool('vision_remote_restore_enabled',previousNative['remoteEnabled']==true);
           rethrow;
         }
+      }
+      if (data['version'] != 1) {
+        // Consumed by VisionIptvScreen only after the restored playlist
+        // catalogue is ready, so EPG refresh cannot race startup providers.
+        await legacy.setBool('vision_restore_epg_refresh_pending', true);
       }
       await (await _statusFile()).writeAsString('Configuración restaurada correctamente.');
     } catch (_) {
