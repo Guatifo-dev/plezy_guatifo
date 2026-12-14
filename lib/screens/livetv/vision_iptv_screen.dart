@@ -4384,6 +4384,8 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
     _lastInteraction = DateTime.now();
   }
   bool _menuSelectDown = false, _settingsSelectDown = false;
+  Timer? _quickAccessOkHold;
+  bool _quickAccessOkDown=false,_quickAccessLong=false;
   static const _bannerChoices = [2, 3, 4, 5, 7, 10, 15, 0];
   int _settingsIndex = 0;
   String? _settingsSection;
@@ -7459,24 +7461,29 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
     }
   }
 
+  String? get _quickAccessChannelId { final value=widget.custom['quickAccessChannelId']; return value is String&&value.isNotEmpty?value:null; }
+  Future<void> _setQuickAccessChannel(_Channel channel) async { final current=_quickAccessChannelId; setState((){if(current==channel.favoriteId)widget.custom.remove('quickAccessChannelId');else widget.custom['quickAccessChannelId']=channel.favoriteId;}); await _saveCustom(); }
   Future<void> _channelContext() async {
     final vertical = _verticalGuide;
     if (vertical ? _verticalRows.isEmpty : _visibleIndices.isEmpty) return;
     final c = widget.channels[vertical ? _verticalSelected : _highlightIndex];
+    final compactButtonStyle=_iptvDialogButtonStyle.copyWith(padding:const WidgetStatePropertyAll(EdgeInsets.symmetric(horizontal:8,vertical:0)),minimumSize:const WidgetStatePropertyAll(Size(0,32)),visualDensity:const VisualDensity(horizontal:0,vertical:-3));
+    final quickAccess=_quickAccessChannelId==c.favoriteId;
     final action = await _consultationDialog<String>(barrierColor: Colors.black26, builder: (ctx) => AlertDialog(
       backgroundColor: _iptvColors.panel, shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)), title: Text(_name(c), style: TextStyle(color: _iptvColors.text, fontSize: 18)),
-      content: SizedBox(width: 300, child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+      content: SizedBox(width: 320, child: SingleChildScrollView(child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: [
         if(Platform.isAndroid&&_ready&&_player!=null&&_tsBuffer==null&&!_associatedIds(_channel.favoriteId).contains(c.favoriteId))TextButton.icon(style:_iptvDialogButtonStyle,icon:Icon(Icons.picture_in_picture_alt,size:19),label:Text(_pipChannel==null?'Reproducir en PiP':'Cambiar canal PiP'),onPressed:()=>Navigator.pop(ctx,'pip')),
-        TextButton.icon(autofocus: true, style: _iptvDialogButtonStyle, icon: Icon(Icons.edit, size: 19), label: Text('Renombrar canal'), onPressed: () => Navigator.pop(ctx, 'rename')),
-        if (!(vertical ? _verticalGroupKey=='Últimos canales' : _recentOnly)) TextButton.icon(style: _iptvDialogButtonStyle, icon: Icon(Icons.swap_vert, size: 19), label: Text('Ordenar canales'), onPressed: () => Navigator.pop(ctx, 'move')),
-        TextButton.icon(style: _iptvDialogButtonStyle, icon: Icon(Icons.image, size: 19), label: Text('Origen del logotipo'), onPressed: () => Navigator.pop(ctx, 'logo')),
-        TextButton.icon(style: _iptvDialogButtonStyle, icon: Icon(Icons.calendar_today, size: 19), label: Text('Asignar EPG'), onPressed: () => Navigator.pop(ctx, 'epg')),
-        TextButton.icon(style: _iptvDialogButtonStyle, icon: Icon(Icons.star_border, size: 19), label: Text(widget.isFavorite(c) ? 'Quitar de favoritos' : 'Añadir a favoritos'), onPressed: () => Navigator.pop(ctx, 'favorite')),
-        TextButton.icon(style: _iptvDialogButtonStyle, icon: Icon(Icons.visibility_off, size: 19), label: Text('Ocultar canal'), onPressed: () => Navigator.pop(ctx, 'hide')),
-        if(_availableSources(c).length>1)TextButton.icon(style:_iptvDialogButtonStyle,icon:Icon(Icons.swap_horiz,size:19),label:Text('Seleccionar fuente'),onPressed:()=>Navigator.pop(ctx,'selectSource')),
-        TextButton.icon(style: _iptvDialogButtonStyle, icon: Icon(Icons.link, size: 19), label: Text('Gestionar fuentes alternativas'), onPressed: () => Navigator.pop(ctx, 'sources')),
-        if(_canAddToSourceGroup(c))TextButton.icon(style:_iptvDialogButtonStyle,icon:Icon(Icons.playlist_add,size:19),label:Text('Añadir a grupo de fuentes alternativas'),onPressed:()=>Navigator.pop(ctx,'addSourceGroup')),
-      ])),
+        TextButton.icon(autofocus: true, style: compactButtonStyle, icon: Icon(Icons.edit, size: 17), label: Text('Renombrar canal',style:const TextStyle(fontSize:13)), onPressed: () => Navigator.pop(ctx, 'rename')),
+        if (!(vertical ? _verticalGroupKey=='Últimos canales' : _recentOnly)) TextButton.icon(style: compactButtonStyle, icon: Icon(Icons.swap_vert, size: 17), label: Text('Ordenar canales',style:const TextStyle(fontSize:13)), onPressed: () => Navigator.pop(ctx, 'move')),
+        TextButton.icon(style: compactButtonStyle, icon: Icon(Icons.image, size: 17), label: Text('Origen del logotipo',style:const TextStyle(fontSize:13)), onPressed: () => Navigator.pop(ctx, 'logo')),
+        TextButton.icon(style: compactButtonStyle, icon: Icon(Icons.calendar_today, size: 17), label: Text('Asignar EPG',style:const TextStyle(fontSize:13)), onPressed: () => Navigator.pop(ctx, 'epg')),
+        TextButton.icon(style: compactButtonStyle, icon: Icon(Icons.star_border, size: 17), label: Text(widget.isFavorite(c) ? 'Quitar de favoritos' : 'Añadir a favoritos',style:const TextStyle(fontSize:13)), onPressed: () => Navigator.pop(ctx, 'favorite')),
+        TextButton.icon(style:compactButtonStyle,icon:Icon(quickAccess?Icons.flash_off:Icons.flash_on,size:17),label:Text(quickAccess?'Quitar acceso rápido':'Establecer como canal de acceso rápido',style:const TextStyle(fontSize:13)),onPressed:()=>Navigator.pop(ctx,'quickAccess')),
+         TextButton.icon(style: compactButtonStyle, icon: Icon(Icons.visibility_off, size: 17), label: Text('Ocultar canal',style:const TextStyle(fontSize:13)), onPressed: () => Navigator.pop(ctx, 'hide')),
+        if(_availableSources(c).length>1)TextButton.icon(style:_iptvDialogButtonStyle,icon:Icon(Icons.swap_horiz,size:19),label:Text('Seleccionar fuente',style:const TextStyle(fontSize:13)),onPressed:()=>Navigator.pop(ctx,'selectSource')),
+        TextButton.icon(style: compactButtonStyle, icon: Icon(Icons.link, size: 17), label: Text('Gestionar fuentes alternativas',style:const TextStyle(fontSize:13)), onPressed: () => Navigator.pop(ctx, 'sources')),
+        if(_canAddToSourceGroup(c))TextButton.icon(style:_iptvDialogButtonStyle,icon:Icon(Icons.playlist_add,size:19),label:Text('Añadir a grupo de fuentes alternativas',style:const TextStyle(fontSize:13)),onPressed:()=>Navigator.pop(ctx,'addSourceGroup')),
+      ]))),
     ));
     if (!mounted) return;
     if (action == 'pip') await _chooseInternalPipChannel(c);
@@ -7484,6 +7491,7 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
     if (action == 'sources') await _manageSources(c);
     if (action == 'addSourceGroup') await _addToSourceGroup(c);
     if (action == 'favorite') await _toggleGuideFavorite(c);
+    if (action == 'quickAccess') await _setQuickAccessChannel(c);
     if (action == 'hide') await _hideFromGuide(c.source,c.favoriteId,group:false);
     if (action == 'rename' || action == 'move' || action == 'logo') {
       await Future<void>.delayed(const Duration(milliseconds: 200));
@@ -9117,7 +9125,7 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
     _visionPalette.removeListener(_pipThemeChanged);
     _signalTimer?.cancel();
     if(Platform.isAndroid&&!widget.settingsOnly)_screenNative.setMethodCallHandler(null);
-    _pipNative.setMethodCallHandler(null);_pipDeadline?.cancel();_pipOkHold?.cancel();
+    _pipNative.setMethodCallHandler(null);_pipDeadline?.cancel();_pipOkHold?.cancel();_quickAccessOkHold?.cancel();
     _syncRemoteNativeLive(clear:true);
     if (!widget.settingsOnly) {
       FocusManager.instance.removeEarlyKeyEventHandler(_iptvEarlyKey);
@@ -9850,6 +9858,33 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
           if (event is KeyUpEvent && _fastScroll) setState(()=>_fastScroll=false);
           return KeyEventResult.handled;
         }
+        if (key == LogicalKeyboardKey.select || key == LogicalKeyboardKey.enter || key == LogicalKeyboardKey.numpadEnter) {
+          if(event is KeyDownEvent){
+            _quickAccessOkDown=true;_quickAccessLong=false;_quickAccessOkHold?.cancel();
+            if(_quickAccessChannelId!=null){
+              _quickAccessOkHold=Timer(const Duration(milliseconds:500),(){
+                if(!mounted||!_quickAccessOkDown||_preview||_verticalGuide||_showChannels||_settingsOpen||_menuOpen||_dialogBusy)return;
+                _quickAccessLong=true;
+                final id=_quickAccessChannelId;
+                if(id==null||id==_channel.favoriteId)return;
+                final target=widget.channels.indexWhere((channel)=>channel.favoriteId==id);
+                if(target>=0)unawaited(_switchChannel(target));
+              });
+            }
+            return KeyEventResult.handled;
+          }
+          if(event is KeyRepeatEvent)return KeyEventResult.handled;
+          if(event is KeyUpEvent){
+            _quickAccessOkHold?.cancel();
+            final pressed=_quickAccessOkDown,long=_quickAccessLong;
+            _quickAccessOkDown=false;_quickAccessLong=false;
+            if(pressed&&!long){
+              if(_showName&&!_showChannels){final target=_bannerIndex;if(target!=_channelIndex)unawaited(_switchChannel(target));}
+              else{setState((){_technicalVisible=false;if(_bannerSeconds==0&&_showName&&_bannerProgramme==null){_showName=false;}else{_showName=true;}_bannerProgramme=null;_bannerChannelId=null;});_hideLater();}
+            }
+            return KeyEventResult.handled;
+          }
+        }
         if (event is! KeyDownEvent) return KeyEventResult.ignored;
         if (_preview) {
           if (key == LogicalKeyboardKey.arrowUp || key == LogicalKeyboardKey.arrowDown) {
@@ -9872,16 +9907,6 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
             final rows = _visibleIndices;
             if (rows.isNotEmpty) { final pos = rows.indexOf(_channelIndex); unawaited(_switchChannel(rows[(pos + delta + rows.length) % rows.length])); }
           }
-          return KeyEventResult.handled;
-        }
-        if (key == LogicalKeyboardKey.select || key == LogicalKeyboardKey.enter) {
-          if (_showName && !_showChannels) {
-            final target = _bannerIndex;
-            if (target != _channelIndex) unawaited(_switchChannel(target));
-            return KeyEventResult.handled;
-          }
-          setState(() { _technicalVisible = false; if (_bannerSeconds == 0 && _showName && _bannerProgramme == null) { _showName = false; } else { _showName = true; } _bannerProgramme = null; _bannerChannelId=null; });
-          _hideLater();
           return KeyEventResult.handled;
         }
         if (key == LogicalKeyboardKey.escape && _showChannels) {
