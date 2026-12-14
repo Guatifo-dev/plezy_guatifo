@@ -7467,18 +7467,18 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
     final vertical = _verticalGuide;
     if (vertical ? _verticalRows.isEmpty : _visibleIndices.isEmpty) return;
     final c = widget.channels[vertical ? _verticalSelected : _highlightIndex];
-    final compactButtonStyle=_iptvDialogButtonStyle.copyWith(padding:const WidgetStatePropertyAll(EdgeInsets.symmetric(horizontal:8,vertical:0)),minimumSize:const WidgetStatePropertyAll(Size(0,32)),visualDensity:const VisualDensity(horizontal:0,vertical:-3));
+    final compactButtonStyle=_iptvDialogButtonStyle.copyWith(alignment:Alignment.centerLeft,backgroundColor:WidgetStateProperty.resolveWith((states)=>states.contains(WidgetState.focused)?_iptvColors.focus:_iptvColors.button),foregroundColor:WidgetStateProperty.resolveWith((states)=>states.contains(WidgetState.focused)?_iptvColors.focusedText:_iptvColors.text),padding:const WidgetStatePropertyAll(EdgeInsets.symmetric(horizontal:12,vertical:7)),minimumSize:const WidgetStatePropertyAll(Size(double.infinity,40)),visualDensity:const VisualDensity(horizontal:0,vertical:-2));
     final quickAccess=_quickAccessChannelId==c.favoriteId;
     final action = await _consultationDialog<String>(barrierColor: Colors.black26, builder: (ctx) => AlertDialog(
       backgroundColor: _iptvColors.panel, shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)), title: Text(_name(c), style: TextStyle(color: _iptvColors.text, fontSize: 18)),
-      content: SizedBox(width: 320, child: SingleChildScrollView(child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+      content: SizedBox(width: 350, child: SingleChildScrollView(child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: [
         if(Platform.isAndroid&&_ready&&_player!=null&&_tsBuffer==null&&!_associatedIds(_channel.favoriteId).contains(c.favoriteId))TextButton.icon(style:compactButtonStyle,icon:Icon(Icons.picture_in_picture_alt,size:17),label:Text(_pipChannel==null?'Reproducir en PiP':'Cambiar canal PiP',style:const TextStyle(fontSize:13)),onPressed:()=>Navigator.pop(ctx,'pip')),
         TextButton.icon(autofocus: true, style: compactButtonStyle, icon: Icon(Icons.edit, size: 17), label: Text('Renombrar canal',style:const TextStyle(fontSize:13)), onPressed: () => Navigator.pop(ctx, 'rename')),
         if (!(vertical ? _verticalGroupKey=='Últimos canales' : _recentOnly)) TextButton.icon(style: compactButtonStyle, icon: Icon(Icons.swap_vert, size: 17), label: Text('Ordenar canales',style:const TextStyle(fontSize:13)), onPressed: () => Navigator.pop(ctx, 'move')),
         TextButton.icon(style: compactButtonStyle, icon: Icon(Icons.image, size: 17), label: Text('Origen del logotipo',style:const TextStyle(fontSize:13)), onPressed: () => Navigator.pop(ctx, 'logo')),
         TextButton.icon(style: compactButtonStyle, icon: Icon(Icons.calendar_today, size: 17), label: Text('Asignar EPG',style:const TextStyle(fontSize:13)), onPressed: () => Navigator.pop(ctx, 'epg')),
         TextButton.icon(style: compactButtonStyle, icon: Icon(Icons.star_border, size: 17), label: Text(widget.isFavorite(c) ? 'Quitar de favoritos' : 'Añadir a favoritos',style:const TextStyle(fontSize:13)), onPressed: () => Navigator.pop(ctx, 'favorite')),
-        TextButton.icon(style:compactButtonStyle,icon:Icon(quickAccess?Icons.flash_off:Icons.flash_on,size:17),label:Text(quickAccess?'Quitar acceso rápido':'Establecer como canal de acceso rápido',style:const TextStyle(fontSize:13)),onPressed:()=>Navigator.pop(ctx,'quickAccess')),
+        TextButton.icon(style:compactButtonStyle,icon:Icon(quickAccess?Icons.flash_off:Icons.flash_on,size:17),label:Text(quickAccess?'Quitar acceso rápido':'Establecer como canal de acceso rápido',textAlign:TextAlign.left,style:const TextStyle(fontSize:13)),onPressed:()=>Navigator.pop(ctx,'quickAccess')),
          TextButton.icon(style: compactButtonStyle, icon: Icon(Icons.visibility_off, size: 17), label: Text('Ocultar canal',style:const TextStyle(fontSize:13)), onPressed: () => Navigator.pop(ctx, 'hide')),
         if(_availableSources(c).length>1)TextButton.icon(style:compactButtonStyle,icon:Icon(Icons.swap_horiz,size:17),label:Text('Seleccionar fuente',style:const TextStyle(fontSize:13)),onPressed:()=>Navigator.pop(ctx,'selectSource')),
         TextButton.icon(style: compactButtonStyle, icon: Icon(Icons.link, size: 17), label: Text('Gestionar fuentes alternativas',style:const TextStyle(fontSize:13)), onPressed: () => Navigator.pop(ctx, 'sources')),
@@ -9862,7 +9862,7 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
           if(event is KeyDownEvent){
             _quickAccessOkDown=true;_quickAccessLong=false;_quickAccessOkHold?.cancel();
             if(_quickAccessChannelId!=null){
-              _quickAccessOkHold=Timer(const Duration(milliseconds:500),(){
+              _quickAccessOkHold=Timer(const Duration(milliseconds:1500),(){
                 if(!mounted||!_quickAccessOkDown||_preview||_verticalGuide||_showChannels||_settingsOpen||_menuOpen||_dialogBusy)return;
                 _quickAccessLong=true;
                 final id=_quickAccessChannelId;
