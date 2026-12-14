@@ -81,7 +81,7 @@ class _VisionFootballMatchDetailDialogState extends State<VisionFootballMatchDet
     }
     if(k==LogicalKeyboardKey.arrowUp){
       if(_zone==0){setState(()=>_zone=2);}
-      else if(_zone==2){setState(()=>_zone=0);}
+      else if(_zone==2){setState(()=>_zone=1);}
       else if(!_scroll.hasClients||_scroll.position.pixels<=1){setState(()=>_zone=0);}
       else{_scrollBy(-84);}
       return KeyEventResult.handled;
@@ -265,7 +265,7 @@ class _VisionFootballMatchDetailDialogState extends State<VisionFootballMatchDet
           for(var i=0;i<labels.length;i++)Padding(padding:const EdgeInsets.only(left:6),child:_control(labels[i],_zone==2&&_buttonIndex==i,onTap:(){setState((){_zone=2;_buttonIndex=i;});_activate();})),
         ]),
         const SizedBox(height:5),
-        const Text('← → Pestañas / botones · ↓ Desplazar · ↑ desde pestañas: botones · ATRÁS Volver',textAlign:TextAlign.center,style:TextStyle(color:Colors.white54,fontSize:11)),
+        const Text('← → Pestañas / botones · ↑ ↓ Recorrer pestañas, contenido y botones · ATRÁS Volver',textAlign:TextAlign.center,style:TextStyle(color:Colors.white54,fontSize:11)),
       ])))));
   }
 }
