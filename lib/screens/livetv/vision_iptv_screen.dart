@@ -7467,11 +7467,11 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
     final vertical = _verticalGuide;
     if (vertical ? _verticalRows.isEmpty : _visibleIndices.isEmpty) return;
     final c = widget.channels[vertical ? _verticalSelected : _highlightIndex];
-    final compactButtonStyle=_iptvDialogButtonStyle.copyWith(alignment:Alignment.centerLeft,backgroundColor:WidgetStateProperty.resolveWith((states)=>states.contains(WidgetState.focused)?_iptvColors.focus:_iptvColors.button),foregroundColor:WidgetStateProperty.resolveWith((states)=>states.contains(WidgetState.focused)?_iptvColors.focusedText:_iptvColors.text),padding:const WidgetStatePropertyAll(EdgeInsets.symmetric(horizontal:12,vertical:7)),minimumSize:const WidgetStatePropertyAll(Size(double.infinity,40)),visualDensity:const VisualDensity(horizontal:0,vertical:-2));
+    final compactButtonStyle=_iptvDialogButtonStyle.copyWith(alignment:Alignment.centerLeft,backgroundColor:WidgetStateProperty.resolveWith((states)=>states.contains(WidgetState.focused)?_iptvColors.focus:_iptvColors.button),foregroundColor:WidgetStateProperty.resolveWith((states)=>states.contains(WidgetState.focused)?_iptvColors.focusedText:_iptvColors.text),padding:const WidgetStatePropertyAll(EdgeInsets.symmetric(horizontal:12,vertical:10)),minimumSize:const WidgetStatePropertyAll(Size(double.infinity,48)),visualDensity:const VisualDensity(horizontal:0,vertical:-1));
     final quickAccess=_quickAccessChannelId==c.favoriteId;
     final action = await _consultationDialog<String>(barrierColor: Colors.black26, builder: (ctx) => AlertDialog(
       backgroundColor: _iptvColors.panel, shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)), title: Text(_name(c), style: TextStyle(color: _iptvColors.text, fontSize: 18)),
-      content: SizedBox(width: 350, child: SingleChildScrollView(child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+      content: SizedBox(width: 320, child: SingleChildScrollView(child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: [
         if(Platform.isAndroid&&_ready&&_player!=null&&_tsBuffer==null&&!_associatedIds(_channel.favoriteId).contains(c.favoriteId))TextButton.icon(style:compactButtonStyle,icon:Icon(Icons.picture_in_picture_alt,size:17),label:Text(_pipChannel==null?'Reproducir en PiP':'Cambiar canal PiP',style:const TextStyle(fontSize:13)),onPressed:()=>Navigator.pop(ctx,'pip')),
         TextButton.icon(autofocus: true, style: compactButtonStyle, icon: Icon(Icons.edit, size: 17), label: Text('Renombrar canal',style:const TextStyle(fontSize:13)), onPressed: () => Navigator.pop(ctx, 'rename')),
         if (!(vertical ? _verticalGroupKey=='Últimos canales' : _recentOnly)) TextButton.icon(style: compactButtonStyle, icon: Icon(Icons.swap_vert, size: 17), label: Text('Ordenar canales',style:const TextStyle(fontSize:13)), onPressed: () => Navigator.pop(ctx, 'move')),
@@ -9868,7 +9868,18 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
                 final id=_quickAccessChannelId;
                 if(id==null||id==_channel.favoriteId)return;
                 final target=widget.channels.indexWhere((channel)=>channel.favoriteId==id);
-                if(target>=0)unawaited(_switchChannel(target));
+                if(target>=0){
+                  final channel=widget.channels[target];
+                  if(widget.isFavorite(channel)){
+                    setState(()=>_groupIndex=_groups.indexOf('Favoritos').clamp(0,_groups.length-1).toInt());
+                    _recentOnly=false;
+                    _highlightIndex=target;
+                    _programmeIndex=-1;_guideAnchor=null;_timeShift=0;
+                    _stepProgramme(0);
+                    _scrollPreview();
+                  }
+                  unawaited(_switchChannel(target));
+                }
               });
             }
             return KeyEventResult.handled;
