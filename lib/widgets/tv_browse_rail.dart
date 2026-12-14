@@ -536,6 +536,18 @@ class TvBrowseRailState extends State<TvBrowseRail> with TickerProviderStateMixi
 
   bool get hasRailFocus => _focusNode.hasFocus;
 
+  /// Use the same poster geometry as the real MediaCard. Already-mounted
+  /// neighbours have their own image loaders and need no extra poster request.
+  ({double width,double height,bool mixed})? unmountedPosterGeometry(MediaHub hub,MediaItem item){
+    final metrics=_metricsByHub[_hubKey(hub)];
+    final index=hub.items.indexWhere((v)=>v.globalKey==item.globalKey);
+    if(metrics==null||metrics.isPersonHub||index<0)return null;
+    final slot=index+_leadingCountFor(hub);
+    if(_mediaCardKeys['${_hubKey(hub)}:$slot']?.currentContext!=null)return null;
+    final full=SettingsService.instance.read(SettingsService.tvFullCardLayout);
+    return (width:metrics.cardWidth-(full?0:6),height:metrics.posterHeight,mixed:metrics.isMixedHub);
+  }
+
   /// Save the logical selection, not just the single focus node that owns
   /// all cards. The slot is a fallback for leading/trailing controls.
   ({String hubKey,String? itemKey,int slot})? captureOverlaySelection(){

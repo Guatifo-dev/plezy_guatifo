@@ -65,6 +65,7 @@ import '../widgets/plex_trailer_preview.dart';
 import '../widgets/series_ambience.dart';
 import 'livetv/vision_iptv_screen.dart';
 import '../widgets/ambient_spotlight_tint.dart';
+import '../widgets/ambient_artwork_palette.dart';
 import '../widgets/vision_goal_alerts.dart';
 import '../mixins/refreshable.dart';
 import '../mixins/tab_visibility_aware.dart';
@@ -244,6 +245,112 @@ class _DiscoverScreenState extends State<DiscoverScreen>
   bool _isAutoScrollPaused = false;
   bool _heroFocusPausedAutoScroll = false;
   final TvSpotlightController _spotlight = TvSpotlightController();
+  Timer? _artworkWarmTimer;
+  int _artworkWarmGeneration=0;
+  bool _artworkWarming=false;
+  ({MediaHub hub,MediaItem item,int generation})? _artworkWarmPending;
+
+  void _cancelArtworkWarm(){
+    _artworkWarmTimer?.cancel();
+    _artworkWarmTimer=null;
+    _artworkWarmPending=null;
+    ++_artworkWarmGeneration;
+  }
+
+  bool _artworkWarmActive(int generation)=>mounted&&!_liveDisposed&&_isTabVisible&&
+    generation==_artworkWarmGeneration&&!_openingLive&&!_footballPresentationFrozen&&!VisionFootballCenter.isOpen&&
+    _liveSelected==null&&_recordingSelected==null&&_sportsSelected==null&&
+    _tvBrowseRailKey.currentState?.hasRailFocus==true&&ModalRoute.of(context)?.isCurrent==true&&
+    (WidgetsBinding.instance.lifecycleState==null||WidgetsBinding.instance.lifecycleState==AppLifecycleState.resumed);
+
+  void _scheduleArtworkWarm(MediaHub hub,MediaItem item){
+    _cancelArtworkWarm();
+    if(hub.id.startsWith('discover.')&&(hub.id=='discover.iptv'||hub.id=='discover.sports'||hub.id=='discover.recordings'))return;
+    if(!item.isMovie&&!item.isShow&&!item.isSeason&&!item.isEpisode)return;
+    final generation=_artworkWarmGeneration;
+    if(!_artworkWarmActive(generation))return;
+    _artworkWarmTimer=Timer(const Duration(milliseconds:450),(){
+      _artworkWarmTimer=null;
+      if(!_artworkWarmActive(generation))return;
+      _artworkWarmPending=(hub:hub,item:item,generation:generation);
+      unawaited(_drainArtworkWarm());
+    });
+  }
+
+  Future<void> _drainArtworkWarm()async{
+    if(_artworkWarming)return;
+    _artworkWarming=true;
+    try{
+      while(_artworkWarmPending!=null){
+        final work=_artworkWarmPending!;
+        _artworkWarmPending=null;
+        if(!_artworkWarmActive(work.generation))continue;
+        final index=work.hub.items.indexWhere((v)=>v.globalKey==work.item.globalKey);
+        if(index<0)continue;
+        for(final delta in [1,-1,2,-2]){
+          if(!_artworkWarmActive(work.generation))break;
+          final next=index+delta;
+          if(next<0||next>=work.hub.items.length)continue;
+          try{await _warmNeighbourArtwork(work.hub,work.hub.items[next],work.generation);}catch(_){}
+        }
+      }
+    }finally{_artworkWarming=false;}
+  }
+
+  Future<void> _warmNeighbourArtwork(MediaHub hub,MediaItem original,int generation)async{
+    bool active()=>_artworkWarmActive(generation);
+    if(!active()||(!original.isMovie&&!original.isShow&&!original.isSeason&&!original.isEpisode))return;
+    final client=_getMediaClientForItem(original);
+    // No extra metadata requests: use only the already available hub records.
+    var item=_resolveRecentShowMetadata(original);
+    final size=MediaQuery.sizeOf(context);
+    final catalog=item.catalogItem;
+    if(catalog!=null){
+      final banner=catalog.bannerUrl;
+      final backdrop=banner!=null&&banner.isNotEmpty?banner:catalog.backdropFor((size.width*MediaQuery.devicePixelRatioOf(context)).ceil());
+      final logo=catalog.logoUrl;
+      item=item.copyWith(artPath:backdrop??item.artPath,backdropPaths:backdrop==null?item.backdropPaths:[backdrop],clearLogoPath:logo!=null&&logo.isNotEmpty?logo:null);
+    }
+    Future<void> warm(String? path,double width,double height,ImageType type,{MediaServerClient? imageClient})async{
+      if(!active()||path==null||path.isEmpty||width<=0||height<=0)return;
+      final ratio=MediaImageHelper.artworkPixelRatio(context,imageType:type);
+      final url=MediaImageHelper.getOptimizedImageUrl(client:imageClient,thumbPath:path,maxWidth:width,maxHeight:height,pixelRatio:ratio,imageType:type);
+      if(url.isEmpty)return;
+      final (w,h)=MediaImageHelper.getMemCacheDimensions(displayWidth:(width*ratio).round(),displayHeight:(height*ratio).round(),imageType:type);
+      final provider=MediaImageHelper.serverArtworkProvider(imageUrl:url,memWidth:w,memHeight:h);
+      // precacheImage shares the renderer's bounded provider and RAM budget.
+      // Only one speculative decode runs at a time; current focus wins.
+      final status=provider.obtainCacheStatus(configuration:createLocalImageConfiguration(context));
+      final cached=await status;
+      if(!active()||cached?.tracked==true)return;
+      await precacheImage(provider,context,onError:(_,__) {});
+      await Future<void>.delayed(const Duration(milliseconds:80));
+    }
+    final aspect=size.width/size.height;
+    final art=item.heroRotationPaths(containerAspectRatio:aspect).where((p)=>p.isNotEmpty).firstOrNull??
+      item.heroArtCandidates(containerAspectRatio:aspect).firstOrNull??item.thumbPath;
+    await warm(art,size.width,size.height,ImageType.art,imageClient:client);
+    if(!active())return;
+    final scale=TvLayoutConstants.scaleOf(context);
+    final left=(24*scale).clamp(18.0,40.0).toDouble()+MainScreenFocusScope.foregroundLeftOf(context);
+    final logoWidth=math.min(TvLayoutConstants.compactHeroLogoWidth*scale,size.width*.57-left);
+    await warm(item.clearLogoPath,logoWidth,TvLayoutConstants.compactHeroLogoHeight*scale,ImageType.heroLogo,imageClient:client);
+    if(!active())return;
+    final ambientPath=item.heroArtCandidates(containerAspectRatio:16/9).firstOrNull??item.thumbPath;
+    if(ambientPath!=null&&ambientPath.isNotEmpty&&SettingsService.instance.read(SettingsService.tvDynamicAmbientBackground)){
+      await AmbientArtworkPalette.resolve(path:ambientPath,client:client,allowNetwork:true);
+    }
+    if(!active())return;
+    final geometry=_tvBrowseRailKey.currentState?.unmountedPosterGeometry(hub,original);
+    if(geometry==null)return;
+    final mode=SettingsService.instance.read(SettingsService.episodePosterMode);
+    final type=MediaImageHelper.cardImageType(original,mode,mixedHubContext:geometry.mixed);
+    final target=MediaImageHelper.artworkTargetPx(context,geometry.width,imageType:type);
+    final cardCatalog=original.catalogItem;
+    final poster=(type==ImageType.thumb?cardCatalog?.backdropFor(target):cardCatalog?.posterFor(target))??
+      original.posterThumb(mode:mode,mixedHubContext:geometry.mixed);
+    await warm(poster,geometry.width,geometry.height,type,imageClient:cardCatalog==null?client:null);
+  }
 
   // A Plex recently-added hub may carry a partial show record, unlike the
   // library catalog. Hydrate only focused shows and cache the full metadata.
@@ -528,6 +635,7 @@ class _DiscoverScreenState extends State<DiscoverScreen>
     }
   }
   void _freezeSportsPresentation(){
+    _cancelArtworkWarm();
     if(!_isTabVisible||!(ModalRoute.of(context)?.isCurrent??false)||_footballOverlayHubs!=null)return;
     final rail=_tvBrowseRailKey.currentState;
     _footballOverlaySelection=rail?.hasRailFocus==true?rail?.captureOverlaySelection():null;
@@ -574,6 +682,7 @@ class _DiscoverScreenState extends State<DiscoverScreen>
     }
   }
   void _onRailFocusLost(){
+    _cancelArtworkWarm();
     if(VisionFootballCenter.isOpen||_footballPresentationFrozen||_restoringLiveReturn||_preparedLiveReturn!=null||visionDiscoverReturnId!=null)return;
     _leaveLiveRow();
   }
@@ -1736,6 +1845,7 @@ class _DiscoverScreenState extends State<DiscoverScreen>
     VisionGoalSurface.register(this,context,30,_goalDiscoverContext);
     WidgetsBinding.instance.addObserver(this);
     if (PlatformDetector.isTV()) {
+      unawaited(AmbientArtworkPalette.initialize());
       VisionFootballCenter.visibility.addListener(_footballOverlayChanged);
       visionPrepareDiscoverReturn=_prepareLiveReturn;
       visionDiscoverIptvChanged.addListener(_liveRowChanged);
@@ -1875,6 +1985,7 @@ class _DiscoverScreenState extends State<DiscoverScreen>
 
   @override
   void dispose() {
+    _cancelArtworkWarm();
     VisionGoalSurface.unregister(this);
     _liveDisposed = true;
     VisionFootballCenter.visibility.removeListener(_footballOverlayChanged);
@@ -1923,6 +2034,7 @@ class _DiscoverScreenState extends State<DiscoverScreen>
         unawaited(_discover.refreshContinueWatching());
       }
     } else if (state == AppLifecycleState.inactive || state == AppLifecycleState.hidden || state == AppLifecycleState.paused) {
+      _cancelArtworkWarm();
       _leaveLiveRow();
       _stopContinueCycle();
       // Stop animations to prevent scroll state corruption while backgrounded
@@ -2001,6 +2113,7 @@ class _DiscoverScreenState extends State<DiscoverScreen>
 
   @override
   void onTabHidden() {
+    _cancelArtworkWarm();
     _leaveLiveRow();
     _stopContinueCycle();
     _isTabVisible = false;
@@ -2546,6 +2659,7 @@ class _DiscoverScreenState extends State<DiscoverScreen>
       showServerName: showServerName,
       iconForHub: (hub, _) => hub.id == 'discover.iptv' ? Icons.tv : hub.id=='discover.recordings'?Icons.video_library:hub.id=='discover.sports'?Icons.sports_soccer:hubIconFor(hub),
       onFocusedItemChanged: _focusLiveOrMedia,
+      onFocusedHubItemChanged: _scheduleArtworkWarm,
       onRailFocusLost: _onRailFocusLost,
       onLongPressItem: (item){if(item.id.startsWith('recording:')){unawaited(_manageRecordingItem(item));}else{_openSynopsisPanel(item);}},
       onActivateItem: (hub, item) async {

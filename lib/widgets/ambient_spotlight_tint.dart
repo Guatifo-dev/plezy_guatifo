@@ -40,15 +40,16 @@ class _AmbientSpotlightTintState extends State<AmbientSpotlightTint> {
   void didUpdateWidget(AmbientSpotlightTint oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (widget.item?.globalKey != oldWidget.item?.globalKey ||
+        _artPath(widget.item) != _artPath(oldWidget.item) ||
         widget.client != oldWidget.client) {
       _schedule();
     }
   }
 
+  String? _artPath(MediaItem? media)=>media?.heroArtCandidates(containerAspectRatio:16/9).firstOrNull??media?.thumbPath;
   void _schedule() {
     final generation = ++_generation;
-    final media = widget.item;
-    final path = media?.heroArtCandidates(containerAspectRatio: 16 / 9).firstOrNull ?? media?.thumbPath;
+    final path = _artPath(widget.item);
     if (path == null || path.isEmpty) {
       _accent = null;
       return;
@@ -56,7 +57,8 @@ class _AmbientSpotlightTintState extends State<AmbientSpotlightTint> {
     // Discover and Detail own separate backdrop widgets, but the palette is
     // shared. Seed the new route before its first paint instead of animating
     // from the base color a second time for the same title.
-    final cached = AmbientArtworkPalette.cachedColor(path);
+    final localPath=widget.localArtworkPathResolver?.call(path);
+    final cached = AmbientArtworkPalette.cachedColor(path,client:widget.client,localPath:localPath);
     if (cached != null) {
       _accent = cached;
       return;
@@ -67,7 +69,7 @@ class _AmbientSpotlightTintState extends State<AmbientSpotlightTint> {
         path: path,
         client: widget.client,
         allowNetwork: widget.allowNetwork,
-        localPath: widget.localArtworkPathResolver?.call(path),
+        localPath: localPath,
       );
       if (!mounted || generation != _generation) return;
       setState(() => _accent = color);
