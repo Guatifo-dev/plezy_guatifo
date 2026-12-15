@@ -7813,6 +7813,7 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
         final success = mounted && _tuned && !_failed && _channelIndex == target;
         return {'ok':success,'name':widget.channels[target].name,'error':success ? '' : 'No se pudo sintonizar el canal'};
       });
+      unawaited(_nativeRemote.invokeMethod<void>('tuneReady', {'ready':true}).catchError((Object _) {}));
     }
     visionDiscoverIptvChanged.addListener(_queueRemoteCatalog);
     _visionPalette.addListener(_pipThemeChanged);
@@ -8591,7 +8592,7 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
     visionDiscoverIptvChanged.removeListener(_queueRemoteCatalog);
     _visionPalette.removeListener(_pipThemeChanged);
     _signalTimer?.cancel();
-    if(Platform.isAndroid&&!widget.settingsOnly){_screenNative.setMethodCallHandler(null);_nativeRemote.setMethodCallHandler(null);}
+    if(Platform.isAndroid&&!widget.settingsOnly){unawaited(_nativeRemote.invokeMethod<void>('tuneReady', {'ready':false}).catchError((Object _) {}));_screenNative.setMethodCallHandler(null);_nativeRemote.setMethodCallHandler(null);}
     _pipNative.setMethodCallHandler(null);_pipDeadline?.cancel();_pipOkHold?.cancel();
     _syncRemoteNativeLive(clear:true);
     if (!widget.settingsOnly) {
