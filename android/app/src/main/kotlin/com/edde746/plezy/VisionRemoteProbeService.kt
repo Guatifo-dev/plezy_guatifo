@@ -41,6 +41,31 @@ class VisionRemoteProbeService : Service() {
         fun status(context:Context):String = if(!enabled(context)) "disabled" else if(listening) "running" else "enabled"
         @Volatile private var live = Pair("",false)
         fun updateLive(url: String, split: Boolean) { live = Pair(url,split) }
+
+        // Bounded, short-lived queue shared by the native service and Flutter.
+        private val commandLock = Any()
+        private val remoteCommands = java.util.ArrayDeque<JSONObject>()
+        fun enqueueRemoteCommand(type:String, channelId:String = ""):JSONObject = synchronized(commandLock) {
+            val now = System.currentTimeMillis()
+            while (remoteCommands.isNotEmpty() && remoteCommands.peekFirst().optLong("expiresAt") < now) remoteCommands.removeFirst()
+            if (remoteCommands.size >= 16) throw IllegalStateException("Cola de órdenes llena")
+            val command = JSONObject().put("id", UUID.randomUUID().toString()).put("type", type)
+                .put("channelId", channelId).put("createdAt", now).put("expiresAt", now + 30000L)
+            remoteCommands.addLast(command)
+            JSONObject(command.toString())
+        }
+        fun nextRemoteCommand():JSONObject? = synchronized(commandLock) {
+            val now = System.currentTimeMillis()
+            while (remoteCommands.isNotEmpty() && remoteCommands.peekFirst().optLong("expiresAt") < now) remoteCommands.removeFirst()
+            remoteCommands.peekFirst()?.let { JSONObject(it.toString()) }
+        }
+        fun acknowledgeRemoteCommand(id:String):Boolean = synchronized(commandLock) {
+            val iterator = remoteCommands.iterator()
+            while (iterator.hasNext()) {
+                if (iterator.next().optString("id") == id) { iterator.remove(); return@synchronized true }
+            }
+            false
+        }
         private fun prefs(context:Context)=context.getSharedPreferences("vision_remote_native",Context.MODE_PRIVATE)
         fun enabled(context:Context)=prefs(context).getBoolean("enabled",false)
         fun enable(context:Context,secret:String,catalog:String):Boolean {
@@ -573,6 +598,25 @@ class VisionRemoteProbeService : Service() {
                                 }
                             }
                         }
+                    }
+                    else if(method=="GET"&&path=="/v1/commands/next"){
+                        body=(nextRemoteCommand() ?: JSONObject().put("empty",true)).toString();statusCode=200
+                    }
+                    else if(method=="POST"&&path=="/v1/commands"){
+                        val data=try{JSONObject(raw)}catch(_:Exception){fail(400,"Petición no válida")}
+                        val type=data.optString("type")
+                        if(type !in listOf("tune","show_score","hide_score"))fail(400,"Orden no permitida")
+                        val channelId=data.optString("channelId")
+                        if(type=="tune"&&channelId.isBlank())fail(400,"Falta el identificador del canal")
+                        if(type=="tune"&&(0 until catalog().length()).none{catalog().getJSONObject(it).optString("id")==channelId})fail(404,"Canal no encontrado")
+                        try { body=enqueueRemoteCommand(type,channelId).toString();statusCode=202 }
+                        catch(e:IllegalStateException){fail(429,e.message?:"Cola de órdenes llena")}
+                    }
+                    else if(method=="POST"&&path=="/v1/commands/ack"){
+                        val data=try{JSONObject(raw)}catch(_:Exception){fail(400,"Petición no válida")}
+                        val id=data.optString("id")
+                        if(id.isBlank())fail(400,"Falta el identificador de la orden")
+                        body=JSONObject().put("acknowledged",acknowledgeRemoteCommand(id)).toString();statusCode=200
                     }
                     else if(method=="GET"&&path=="/v1/recordings"){body=records().toString();statusCode=200}
                     else if(method=="POST"&&path in listOf("/v1/playback","/v1/playback/renew","/v1/playback/release")){
