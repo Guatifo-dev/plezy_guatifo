@@ -41,6 +41,8 @@ class VisionRemoteProbeService : Service() {
         fun status(context:Context):String = if(!enabled(context)) "disabled" else if(listening) "running" else "enabled"
         @Volatile private var live = Pair("",false)
         fun updateLive(url: String, split: Boolean) { live = Pair(url,split) }
+        @Volatile private var tuneReady = false
+        fun setTuneReady(ready: Boolean) { tuneReady = ready }
         private fun prefs(context:Context)=context.getSharedPreferences("vision_remote_native",Context.MODE_PRIVATE)
         fun enabled(context:Context)=prefs(context).getBoolean("enabled",false)
         fun enable(context:Context,secret:String,catalog:String):Boolean {
@@ -266,6 +268,7 @@ class VisionRemoteProbeService : Service() {
         return JSONObject().put("ok",true)
     }
     private fun requestTune(data:JSONObject):JSONObject {
+        if(!tuneReady)fail(409,"Abre primero la pantalla IPTV en el Fire TV")
         val id=data.optString("channel").trim()
         if(id.isEmpty())fail(400,"Falta el identificador del canal")
         val all=catalog()
