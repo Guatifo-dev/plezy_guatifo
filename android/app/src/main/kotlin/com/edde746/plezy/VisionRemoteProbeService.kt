@@ -41,6 +41,8 @@ class VisionRemoteProbeService : Service() {
         fun status(context:Context):String = if(!enabled(context)) "disabled" else if(listening) "running" else "enabled"
         @Volatile private var live = Pair("",false)
         fun updateLive(url: String, split: Boolean) { live = Pair(url,split) }
+        @Volatile private var tuneReady = false
+        fun setTuneReady(ready: Boolean) { tuneReady = ready }
         private fun prefs(context:Context)=context.getSharedPreferences("vision_remote_native",Context.MODE_PRIVATE)
         fun enabled(context:Context)=prefs(context).getBoolean("enabled",false)
         fun enable(context:Context,secret:String,catalog:String):Boolean {
@@ -265,6 +267,20 @@ class VisionRemoteProbeService : Service() {
         if(job.optLong("start")<=System.currentTimeMillis())VisionRecordingStore.start(this)
         return JSONObject().put("ok",true)
     }
+    private fun requestTune(data:JSONObject):JSONObject {
+        if(!tuneReady)fail(409,"Abre primero la pantalla IPTV en el Fire TV")
+        val id=data.optString("channel").trim()
+        if(id.isEmpty())fail(400,"Falta el identificador del canal")
+        val all=catalog()
+        val channel=(0 until all.length()).asSequence().map{all.getJSONObject(it)}
+            .firstOrNull{it.optString("id")==id}?:fail(404,"Canal no encontrado")
+        val intent=Intent("com.guatifo.plezy.REMOTE_TUNE").setPackage(packageName)
+            .putExtra("channel",id)
+        sendBroadcast(intent)
+        return JSONObject().put("ok",true).put("accepted",true)
+            .put("channel",id).put("name",channel.optString("name"))
+    }
+
     private fun changeRecording(path:String,data:JSONObject):JSONObject {
         synchronized(recordingWrites){
             if(path=="/v1/schedule")return scheduleRemote(data)
@@ -575,6 +591,10 @@ class VisionRemoteProbeService : Service() {
                         }
                     }
                     else if(method=="GET"&&path=="/v1/recordings"){body=records().toString();statusCode=200}
+                    else if(method=="POST"&&path=="/v1/tune"){
+                        val data=try{JSONObject(raw)}catch(_:Exception){fail(400,"Petición no válida")}
+                        body=requestTune(data).toString();statusCode=200
+                    }
                     else if(method=="POST"&&path in listOf("/v1/playback","/v1/playback/renew","/v1/playback/release")){
                         val data=try{JSONObject(raw)}catch(_:Exception){fail(400,"Petición no válida")}
                         body=playback(path,data).toString();statusCode=200
