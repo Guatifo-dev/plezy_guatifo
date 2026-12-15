@@ -217,8 +217,7 @@ class VisionRemoteProbeService : Service() {
     private fun records():JSONObject {
         val items=JSONArray()
         for((id,j) in VisionRecordingStore.entries(VisionRecordingStore.reconcile(this))) {
-            val item=JSONObject().put("id",id)
-            for(key in listOf("title","name","state","start","stop","bytes","storage","programmeStart","programmeStop","sourceLabel","poster","coloredTitle","description","year","subtitle")) item.put(key,j.opt(key)?:JSONObject.NULL)
+            val item=JSONObject().put("id",id)            for(key in listOf("title","name","state","start","stop","bytes","storage","programmeStart","programmeStop","sourceLabel","poster","coloredTitle","description","year","subtitle")) item.put(key,j.opt(key)?:JSONObject.NULL)
             try {
                 val favorite=JSONArray(j.getString("programmeId")).getString(0)
                 val hash=MessageDigest.getInstance("SHA-256").digest(favorite.toByteArray(Charsets.UTF_8)).joinToString(""){"%02x".format(it.toInt() and 255)}
@@ -437,7 +436,6 @@ class VisionRemoteProbeService : Service() {
         return hmac.doFinal(message.toByteArray(Charsets.UTF_8)).joinToString("") { "%02x".format(it.toInt() and 255) }
     }
 
-
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -568,11 +566,27 @@ class VisionRemoteProbeService : Service() {
                         body = if (path == "/v1/status") {
                             JSONObject().put("version", 1).put("name", "Plezy Vision").put("channels", catalog.length()).put("offlineCatalog",true).put("catalogRevision",revision).toString()
                         } else {
-                            val offset = target.substringAfter('?', "").split('&')
-                                .firstOrNull { it.startsWith("offset=") }?.substringAfter('=')?.toIntOrNull()?.coerceIn(0, catalog.length()) ?: 0
+                            // Voice clients can request only favorites, avoiding dozens of
+                            // catalogue pages when resolving a spoken channel name.
+                            val favoritesOnly = path == "/v1/channels" &&
+                                queryParam(target, "favorites").equals("true", true)
+                            val filtered = if (favoritesOnly) {
+                                (0 until catalog.length()).map { catalog.getJSONObject(it) }
+                                    .filter { it.optBoolean("favorite", false) }
+                            } else null
+                            val total = filtered?.size ?: catalog.length()
+                            val offset = queryParam(target, "offset").toIntOrNull()?.coerceIn(0, total) ?: 0
                             val items = JSONArray()
-                            for (i in offset until minOf(offset + 200, catalog.length())) items.put(if(path=="/v1/offline-catalog")offlineChannel(catalog.getJSONObject(i)) else publicChannel(catalog.getJSONObject(i)))
-                            JSONObject().put("total", catalog.length()).put("catalogRevision",revision).put("items", items).toString()
+                            if (filtered != null) {
+                                for (i in offset until minOf(offset + 200, total)) {
+                                    items.put(publicChannel(filtered[i]))
+                                }
+                            } else {
+                                for (i in offset until minOf(offset + 200, total)) {
+                                    items.put(if(path=="/v1/offline-catalog")offlineChannel(catalog.getJSONObject(i)) else publicChannel(catalog.getJSONObject(i)))
+                                }
+                            }
+                            JSONObject().put("total", total).put("catalogRevision",revision).put("items", items).toString()
                         }
                     }
                     else if (method=="GET" && (path == "/v1/guide" || path == "/v1/search")) {
