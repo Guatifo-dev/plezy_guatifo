@@ -634,6 +634,7 @@ class PlezyActivity : FlutterActivity() {
   }
 
   override fun onDestroy() {
+    VisionRemoteProbeService.setTuneReady(false)
     if (remoteTuneReceiverRegistered) {
       unregisterReceiver(remoteTuneReceiver)
       remoteTuneReceiverRegistered = false
@@ -965,6 +966,7 @@ class PlezyActivity : FlutterActivity() {
             result.success(VisionRemoteProbeService.enable(this,call.argument<String>("secret").orEmpty(),call.argument<String>("catalog").orEmpty()))
           }
           "live" -> { VisionRemoteProbeService.updateLive(call.argument<String>("url").orEmpty(), call.argument<Boolean>("split") == true); result.success(null) }
+          "tuneReady" -> { VisionRemoteProbeService.setTuneReady(call.argument<Boolean>("ready") == true); result.success(null) }
           "enabled" -> result.success(VisionRemoteProbeService.enabled(this))
           "status" -> result.success(VisionRemoteProbeService.status(this))
           "stop" -> { VisionRemoteProbeService.disable(this); result.success(true) }
