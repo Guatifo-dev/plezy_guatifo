@@ -638,7 +638,7 @@ class VisionRemoteProbeService : Service() {
             }
         }
         val bytes = body.toByteArray(Charsets.UTF_8)
-        val status = when (statusCode) { 200 -> "200 OK"; 400 -> "400 Bad Request"; 409 -> "409 Conflict"; 401 -> "401 Unauthorized"; 429 -> "429 Too Many Requests"; 500 -> "500 Internal Server Error"; else -> "404 Not Found" }
+        val status = when (statusCode) { 200 -> "200 OK"; 202 -> "202 Accepted"; 400 -> "400 Bad Request"; 409 -> "409 Conflict"; 401 -> "401 Unauthorized"; 429 -> "429 Too Many Requests"; 500 -> "500 Internal Server Error"; else -> "404 Not Found" }
         val signature = if (signed) "X-Vision-Mac: " + mac("$nonce\n$statusCode\n$body") + "\r\n" else ""
         val output = socket.getOutputStream()
         output.write(("HTTP/1.1 $status\r\nContent-Type: application/json\r\nCache-Control: no-store\r\n${signature}Connection: close\r\nContent-Length: ${bytes.size}\r\n\r\n").toByteArray(Charsets.US_ASCII))
