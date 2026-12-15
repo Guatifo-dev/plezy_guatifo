@@ -31,6 +31,7 @@ on:
       - feature/movie-detail-layout-and-opaque-backdrop-5c94dfa
       - feature/movie-sheet-match-series-9904f71
       - fix/unified-backup-football-epg
+      - test/plezyvoice-501fbaf
 
 permissions:
   contents: write
