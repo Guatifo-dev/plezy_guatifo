@@ -134,6 +134,14 @@ class PlezyActivity : FlutterActivity() {
   private var flutterTextureView: FlutterTextureView? = null
   private var flutterSurfaceReconnectPending = false
   private var activityStarted = false
+  private var remoteTuneChannel: MethodChannel? = null
+  private var remoteTuneReceiverRegistered = false
+  private val remoteTuneReceiver = object : BroadcastReceiver() {
+    override fun onReceive(context: Context, intent: Intent) {
+      val channel = intent.getStringExtra("channel") ?: return
+      remoteTuneChannel?.invokeMethod("remoteTune", mapOf("channel" to channel))
+    }
+  }
   private val externalPlayerChannel = ExternalPlayerChannel(this)
   private val userCertificateChannel = UserCertificateChannel()
   private val appIconChannel = AppIconChannel(this)
@@ -626,6 +634,12 @@ class PlezyActivity : FlutterActivity() {
   }
 
   override fun onDestroy() {
+    if (remoteTuneReceiverRegistered) {
+      unregisterReceiver(remoteTuneReceiver)
+      remoteTuneReceiverRegistered = false
+    }
+    remoteTuneChannel?.setMethodCallHandler(null)
+    remoteTuneChannel = null
     if (visionScreenRegistered) {
       unregisterReceiver(visionScreenReceiver)
       visionScreenRegistered = false
@@ -943,7 +957,8 @@ class PlezyActivity : FlutterActivity() {
     MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "com.plezy/vision_autostart").setMethodCallHandler { call, result ->
       if (call.method == "sync") result.success(VisionAutoStart.sync(this)) else result.notImplemented()
     }
-    MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "com.plezy/vision_remote_probe").setMethodCallHandler { call, result ->
+    remoteTuneChannel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "com.plezy/vision_remote_probe")
+    remoteTuneChannel?.setMethodCallHandler { call, result ->
       try {
         when (call.method) {
           "start" -> {
@@ -959,6 +974,12 @@ class PlezyActivity : FlutterActivity() {
         Log.w("VisionRemoteProbe", "Service start/stop failed", e)
         result.error("PROBE", e.message, null)
       }
+    }
+    if (!remoteTuneReceiverRegistered) {
+      val filter = IntentFilter("com.guatifo.plezy.REMOTE_TUNE")
+      if (Build.VERSION.SDK_INT >= 33) registerReceiver(remoteTuneReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
+      else registerReceiver(remoteTuneReceiver, filter)
+      remoteTuneReceiverRegistered = true
     }
     VisionSmbChannel.register(this, flutterEngine.dartExecutor.binaryMessenger)
     VisionBackupChannel.register(this, flutterEngine.dartExecutor.binaryMessenger)
