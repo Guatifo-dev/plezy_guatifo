@@ -605,7 +605,7 @@ class VisionRemoteProbeService : Service() {
                     else if(method=="POST"&&path=="/v1/commands"){
                         val data=try{JSONObject(raw)}catch(_:Exception){fail(400,"Petición no válida")}
                         val type=data.optString("type")
-                        if(type !in listOf("tune","show_score","hide_score"))fail(400,"Orden no permitida")
+                        if(type!="tune")fail(400,"Orden aún no disponible")
                         val channelId=data.optString("channelId")
                         if(type=="tune"&&channelId.isBlank())fail(400,"Falta el identificador del canal")
                         if(type=="tune"&&(0 until catalog().length()).none{catalog().getJSONObject(it).optString("id")==channelId})fail(404,"Canal no encontrado")
