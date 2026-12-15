@@ -217,7 +217,8 @@ class VisionRemoteProbeService : Service() {
     private fun records():JSONObject {
         val items=JSONArray()
         for((id,j) in VisionRecordingStore.entries(VisionRecordingStore.reconcile(this))) {
-            val item=JSONObject().put("id",id)            for(key in listOf("title","name","state","start","stop","bytes","storage","programmeStart","programmeStop","sourceLabel","poster","coloredTitle","description","year","subtitle")) item.put(key,j.opt(key)?:JSONObject.NULL)
+            val item=JSONObject().put("id",id)
+            for(key in listOf("title","name","state","start","stop","bytes","storage","programmeStart","programmeStop","sourceLabel","poster","coloredTitle","description","year","subtitle")) item.put(key,j.opt(key)?:JSONObject.NULL)
             try {
                 val favorite=JSONArray(j.getString("programmeId")).getString(0)
                 val hash=MessageDigest.getInstance("SHA-256").digest(favorite.toByteArray(Charsets.UTF_8)).joinToString(""){"%02x".format(it.toInt() and 255)}
