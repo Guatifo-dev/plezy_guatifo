@@ -4036,6 +4036,33 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
   }
   static const _nativeRemote=MethodChannel('com.plezy/vision_remote_probe');
   Timer? _remoteCatalogTimer;
+  Timer? _remoteCommandTimer;
+  bool _remoteCommandBusy=false;
+  Future<void> _pollRemoteCommand() async {
+    if(_remoteCommandBusy||!_footballTuneAvailable)return;
+    _remoteCommandBusy=true;
+    try{
+      final raw=await _nativeRemote.invokeMethod<String>('nextCommand');
+      if(raw==null||raw.isEmpty)return;
+      final command=jsonDecode(raw) as Map<String,dynamic>;
+      final id=command['id'] as String?;
+      if(id==null||id.isEmpty)return;
+      if(command['type']=='tune'){
+        final channelId=command['channelId'] as String? ?? '';
+        final index=_channelIndices[channelId];
+        if(index==null||index<0||index>=widget.channels.length)return;
+        await _switchChannel(index);
+        if(!mounted||_channelIndex!=index||_closing!=null||_failed)return;
+        if(_verticalGuide)_closeVerticalGuide();
+        if(_preview)_finishPreview(false);
+        if(mounted){setState(()=>_showChannels=false);_playerFocus.requestFocus();}
+        await _nativeRemote.invokeMethod<bool>('ackCommand',{'id':id});
+      }
+      // Scoreboard commands are deliberately left queued until their UI handler
+      // is connected; never acknowledge an action the TV has not performed.
+    }catch(e){debugPrint('[PlezyVoice] command poll failed: ${e.runtimeType}');}
+    finally{_remoteCommandBusy=false;}
+  }
   static Future<void> _remoteCatalogQueue=Future<void>.value();
   String? _remoteCatalogSignature;
   String _remoteSettingsSignature()=>jsonEncode([widget.favoriteOrder(),_logoSource,_useEpgNames,for(final k in ['names','logos','order','sourceOrder','groupOrder','nameRules','sourceAssociations','sourceIdentityAnchors','failoverEnabled','failoverSeconds','failoverNotice'])widget.custom[k]]);
@@ -8383,6 +8410,7 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
       return;
     }
     _footballTuneOwner=this;
+    _remoteCommandTimer=Timer.periodic(const Duration(milliseconds:500),(_)=>unawaited(_pollRemoteCommand()));
     VisionGoalSurface.register(this,context,40,_goalContext);
     visionDiscoverIptvChanged.addListener(_queueRemoteCatalog);
     _visionPalette.addListener(_pipThemeChanged);
@@ -9160,7 +9188,7 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
   void dispose() {
     VisionGoalSurface.unregister(this);
     if(identical(_footballTuneOwner,this))_footballTuneOwner=null;
-    _remoteCatalogTimer?.cancel();_discoverWarmTimer?.cancel();
+    _remoteCatalogTimer?.cancel();_remoteCommandTimer?.cancel();_discoverWarmTimer?.cancel();
     visionDiscoverIptvChanged.removeListener(_queueRemoteCatalog);
     _visionPalette.removeListener(_pipThemeChanged);
     _signalTimer?.cancel();
