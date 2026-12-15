@@ -4049,8 +4049,14 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
       if(id==null||id.isEmpty)return;
       if(command['type']=='tune'){
         final channelId=command['channelId'] as String? ?? '';
-        final index=_channelIndices[channelId];
-        if(index==null||index<0||index>=widget.channels.length)return;
+        // Remote catalogue IDs are SHA-256 hashes of favoriteId. The local
+        // _channelIndices map uses the original favoriteId, not this hash.
+        final index=widget.channels.indexWhere((channel)=>_remoteChannelId(channel)==channelId);
+        if(index<0){
+          debugPrint('[PlezyVoice] channel no longer exists in the IPTV catalogue');
+          await _nativeRemote.invokeMethod<bool>('ackCommand',{'id':id});
+          return;
+        }
         await _switchChannel(index);
         if(!mounted||_channelIndex!=index||_closing!=null||_failed)return;
         if(_verticalGuide)_closeVerticalGuide();
