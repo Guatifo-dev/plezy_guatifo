@@ -7798,6 +7798,22 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
       unawaited(_openSettings());
       return;
     }
+    if (Platform.isAndroid) {
+      _nativeRemote.setMethodCallHandler((call) async {
+        if (call.method != 'remoteTune') return null;
+        final args = call.arguments is Map ? call.arguments as Map : const {};
+        final id = args['channel']?.toString() ?? '';
+        if (id.isEmpty) return {'ok':false,'error':'Falta el identificador del canal'};
+        final target = widget.channels.indexWhere((channel) => _remoteChannelId(channel) == id);
+        if (target < 0) return {'ok':false,'error':'Canal no disponible en la lista IPTV actual'};
+        if (!mounted || !_tuned || _player == null) return {'ok':false,'error':'Abre primero la pantalla IPTV en el Fire TV'};
+        if (_switching || _sharedTransition) return {'ok':false,'error':'El reproductor está cambiando de canal'};
+        if (target == _channelIndex && !_failed) return {'ok':true,'already':true,'name':widget.channels[target].name};
+        await _switchChannel(target);
+        final success = mounted && _tuned && !_failed && _channelIndex == target;
+        return {'ok':success,'name':widget.channels[target].name,'error':success ? '' : 'No se pudo sintonizar el canal'};
+      });
+    }
     visionDiscoverIptvChanged.addListener(_queueRemoteCatalog);
     _visionPalette.addListener(_pipThemeChanged);
     _queueRemoteCatalog();
@@ -8575,7 +8591,7 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
     visionDiscoverIptvChanged.removeListener(_queueRemoteCatalog);
     _visionPalette.removeListener(_pipThemeChanged);
     _signalTimer?.cancel();
-    if(Platform.isAndroid&&!widget.settingsOnly)_screenNative.setMethodCallHandler(null);
+    if(Platform.isAndroid&&!widget.settingsOnly){_screenNative.setMethodCallHandler(null);_nativeRemote.setMethodCallHandler(null);}
     _pipNative.setMethodCallHandler(null);_pipDeadline?.cancel();_pipOkHold?.cancel();
     _syncRemoteNativeLive(clear:true);
     if (!widget.settingsOnly) {
