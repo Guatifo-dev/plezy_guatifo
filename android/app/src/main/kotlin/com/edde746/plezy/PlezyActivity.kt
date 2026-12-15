@@ -985,6 +985,8 @@ class PlezyActivity : FlutterActivity() {
     MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "com.plezy/vision_remote_probe").setMethodCallHandler { call, result ->
       try {
         when (call.method) {
+          "nextCommand" -> result.success(VisionRemoteProbeService.nextRemoteCommand()?.let { it.toString() })
+          "ackCommand" -> result.success(VisionRemoteProbeService.acknowledgeRemoteCommand(call.argument<String>("id").orEmpty()))
           "start" -> {
             result.success(VisionRemoteProbeService.enable(this,call.argument<String>("secret").orEmpty(),call.argument<String>("catalog").orEmpty()))
           }
