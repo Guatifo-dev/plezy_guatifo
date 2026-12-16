@@ -387,17 +387,29 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
                                           child: FocusableButton(
                                             focusNode: index == 0 ? _firstPosterFocus : null,
                                             autofocus: false,
-                                            autoScroll: true,
+                                            autoScroll: false,
                                             focusBorderRadius: 8,
                                             focusScale: 1.07,
                                             focusColor: Colors.white,
                                             useFocusGlow: true,
                                             enableFocusScale: true,
                                             onNavigateLeft: index % 7 == 0 ? _revealGroups : null,
+                                            onNavigateRight: index % 7 == 6 && index + 1 < visibleItems.length
+                                                ? () => FocusScope.of(context).nextFocus()
+                                                : null,
                                             onFocusChange: (focused) {
                                               if (focused && mounted) {
                                                 if (_focusedItem?.stableKey != item.stableKey) {
                                                   setState(() => _focusedItem = _detailsCache[item.stableKey] ?? item);
+                                                }
+                                                final targetOffset = (index ~/ 7) * gridRowHeight;
+                                                if (_catalogScrollController.hasClients &&
+                                                    (_catalogScrollController.offset - targetOffset).abs() > 2) {
+                                                  _catalogScrollController.animateTo(
+                                                    targetOffset.clamp(0.0, _catalogScrollController.position.maxScrollExtent),
+                                                    duration: const Duration(milliseconds: 220),
+                                                    curve: Curves.easeOutCubic,
+                                                  );
                                                 }
                                                 _scheduleDetails(item);
                                               }
@@ -536,13 +548,13 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
         ),
         Padding(
           padding: EdgeInsets.fromLTRB(
-            28,
-            MediaQuery.paddingOf(context).top + kToolbarHeight + 12,
+            48,
+            MediaQuery.paddingOf(context).top + kToolbarHeight + 64,
             MediaQuery.sizeOf(context).width * 0.40,
             20,
           ),
           child: Align(
-            alignment: Alignment.centerLeft,
+            alignment: Alignment.topLeft,
             child: Column(
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.start,
