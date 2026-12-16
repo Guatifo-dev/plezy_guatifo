@@ -44,6 +44,18 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
   FocusNode _posterNode(IptvVodItem item, int index) => _posterFocusNodes.putIfAbsent(
     item.stableKey, () => index == 0 ? _firstPosterFocus : FocusNode(debugLabel: 'VOD poster ${item.stableKey}'));
   final FocusNode _firstPosterFocus = FocusNode(debugLabel: 'VOD primer cartel');
+  vision_theme.VisionIptvMenuColors? _vodPalette;
+
+  @override
+  void initState() {
+    super.initState();
+    _loadVodPalette();
+  }
+
+  Future<void> _loadVodPalette() async {
+    final palette = await vision_theme.loadVisionIptvMenuColors();
+    if (mounted) setState(() => _vodPalette = palette);
+  }
 
   @override
   void dispose() {
@@ -346,9 +358,9 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
                   width: _showGroups ? 210 : 0,
                   clipBehavior: Clip.hardEdge,
                   decoration: BoxDecoration(
-                    color: Theme.of(context).colorScheme.surfaceContainerLow,
+                    color: _vodPalette?.panel ?? Theme.of(context).colorScheme.surfaceContainerLow,
                     border: _showGroups ? Border(
-                      right: BorderSide(color: Theme.of(context).dividerColor.withValues(alpha: .35)),
+                      right: BorderSide(color: (_vodPalette?.secondary ?? Theme.of(context).dividerColor).withValues(alpha: .45)),
                     ) : null,
                   ),
                   child: _showGroups
@@ -528,9 +540,9 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
       if (restoreItem != null) _scheduleDetails(restoreItem);
       if (hidePanel) {
         WidgetsBinding.instance.addPostFrameCallback((_) {
-          if (mounted) {
-            final restoreIndex = restoreItem == null ? 0 : groupItems.indexWhere((entry) => entry.stableKey == restoreItem.stableKey);
-            _posterNode(restoreItem ?? firstItem!, restoreIndex < 0 ? 0 : restoreIndex).requestFocus();
+          if (mounted && restoreItem != null) {
+            final restoreIndex = groupItems.indexWhere((entry) => entry.stableKey == restoreItem.stableKey);
+            _posterNode(restoreItem, restoreIndex < 0 ? 0 : restoreIndex).requestFocus();
           }
         });
       }
@@ -548,14 +560,16 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
         margin: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
         padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
         decoration: BoxDecoration(
-          color: selected ? Theme.of(context).colorScheme.secondaryContainer : Colors.transparent,
+          color: selected ? (_vodPalette?.focus ?? Theme.of(context).colorScheme.secondaryContainer) : (_vodPalette?.button.withValues(alpha: .22) ?? Colors.transparent),
           borderRadius: BorderRadius.circular(8),
           border: Border.all(color: selected
-            ? Theme.of(context).colorScheme.primary.withValues(alpha: .55) : Colors.transparent),
+            ? (_vodPalette?.accent ?? Theme.of(context).colorScheme.primary).withValues(alpha: .8) : Colors.transparent),
         ),
         child: Row(children: [
           Expanded(child: Text(title, maxLines: 2, overflow: TextOverflow.ellipsis,
-            style: Theme.of(context).textTheme.bodyMedium?.copyWith(fontWeight: selected ? FontWeight.w700 : FontWeight.w500))),
+            style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+              color: selected ? (_vodPalette?.focusedText ?? Theme.of(context).colorScheme.onSecondaryContainer) : (_vodPalette?.text ?? Theme.of(context).colorScheme.onSurface),
+              fontWeight: selected ? FontWeight.w700 : FontWeight.w500))),
         ]),
       ),
     );
