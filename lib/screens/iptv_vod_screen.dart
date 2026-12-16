@@ -438,7 +438,7 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
                                             enableFocusScale: true,
                                             onNavigateLeft: index % 7 == 0 ? _revealGroups : null,
                                             onNavigateRight: index % 7 == 6 && index + 1 < visibleItems.length
-                                                ? () => FocusScope.of(context).nextFocus()
+                                                ? () => _posterNode(visibleItems[index + 1], index + 1).requestFocus()
                                                 : null,
                                             onFocusChange: (focused) {
                                               if (focused && mounted) {
