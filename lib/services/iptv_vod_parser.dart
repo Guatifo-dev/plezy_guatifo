@@ -70,7 +70,7 @@ class IptvVodParser {
 
   static Map<String, String> _attributes(String line) {
     final result = <String, String>{};
-    final pattern = RegExp(r'''([\\w-]+)="([^"]*)"''');
+    final pattern = RegExp(r'''([\w-]+)="([^"]*)"''');
     for (final match in pattern.allMatches(line)) {
       result[match.group(1)!.toLowerCase()] = match.group(2)!;
     }
@@ -242,7 +242,7 @@ class IptvVodParser {
   static int? _duration(Object? value) {
     final direct = _int(value);
     if (direct != null) return direct;
-    final match = RegExp(r'^(?:(\\d+):)?(\\d{1,2}):(\\d{1,2})$')
+    final match = RegExp(r'^(?:(\d+):)?(\d{1,2}):(\d{1,2}))
         .firstMatch(_string(value));
     if (match == null) return null;
     return (int.tryParse(match.group(1) ?? '0') ?? 0) * 3600 +
@@ -251,7 +251,38 @@ class IptvVodParser {
   }
 
   static int? _year(Object? value) {
-    final match = RegExp(r'(19|20)\\d{2}').firstMatch(_string(value));
+    final match = RegExp(r'(19|20)\d{2}').firstMatch(_string(value));
+    return match == null ? null : int.tryParse(match.group(0)!);
+  }
+
+  static DateTime? _date(Object? value) {
+    final seconds = _int(value);
+    if (seconds != null && seconds > 0) {
+      return DateTime.fromMillisecondsSinceEpoch(seconds * 1000, isUtc: true);
+    }
+    return DateTime.tryParse(_string(value));
+  }
+
+  static String? _backdrop(Object? value) {
+    if (value is List && value.isNotEmpty) return _nullableString(value.first);
+    return _nullableString(value);
+  }
+
+  static List<IptvVodItem> _deduplicate(List<IptvVodItem> items) {
+    final seen = <String>{};
+    return items.where((item) => seen.add(item.id)).toList(growable: false);
+  }
+}
+)
+        .firstMatch(_string(value));
+    if (match == null) return null;
+    return (int.tryParse(match.group(1) ?? '0') ?? 0) * 3600 +
+        (int.tryParse(match.group(2) ?? '0') ?? 0) * 60 +
+        (int.tryParse(match.group(3) ?? '0') ?? 0);
+  }
+
+  static int? _year(Object? value) {
+    final match = RegExp(r'(19|20)\d{2}').firstMatch(_string(value));
     return match == null ? null : int.tryParse(match.group(0)!);
   }
 
