@@ -30,6 +30,7 @@ on:
       - feature/movie-buttons-spacing-synopsis-10-lines-24a00db
       - feature/movie-detail-layout-and-opaque-backdrop-5c94dfa
       - feature/movie-sheet-match-series-9904f71
+      - feature/iptv-vod-catalog
 
 permissions:
   contents: write
