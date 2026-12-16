@@ -91,39 +91,38 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
     });
   }
 
+  MediaItem _mediaMetadataFor(IptvVodItem item) => MediaItem.plex(
+    id: 'iptv:${item.stableKey}',
+    kind: MediaKind.movie,
+    title: _displayVodName(item.title),
+    summary: item.plot,
+    year: item.year,
+    thumbPath: item.posterUrl,
+    artPath: item.backdropUrl,
+    backdropPaths: item.backdropUrl == null ? const [] : [item.backdropUrl!],
+    durationMs: item.durationSeconds == null ? null : item.durationSeconds! * 1000,
+    rating: item.rating,
+  );
+
   Future<void> _openMovieDetails(IptvVodItem item, List<IptvVodItem> browseItems) async {
-    final metadata = MediaItem.plex(
-      id: 'iptv:${item.stableKey}',
-      kind: MediaKind.movie,
-      title: _displayVodName(item.title),
-      summary: item.plot,
-      year: item.year,
-      thumbPath: item.posterUrl,
-      artPath: item.backdropUrl,
-      backdropPaths: item.backdropUrl == null ? const [] : [item.backdropUrl!],
-      durationMs: item.durationSeconds == null ? null : item.durationSeconds! * 1000,
-      rating: item.rating,
-    );
+    final metadata = _mediaMetadataFor(_detailsCache[item.stableKey] ?? item);
+    Future<MediaItem> loadIptvMetadata(MediaItem candidate) async {
+      final sourceItem = browseItems.where((entry) => 'iptv:${entry.stableKey}' == candidate.id).firstOrNull;
+      if (sourceItem == null) return candidate;
+      final enriched = await _service.loadDetails(sourceItem);
+      _detailsCache[sourceItem.stableKey] = enriched;
+      return _mediaMetadataFor(enriched);
+    }
     final browseMetadata = browseItems
         .where((entry) => entry.kind == IptvVodKind.movie)
-        .map((entry) => MediaItem.plex(
-              id: 'iptv:${entry.stableKey}',
-              kind: MediaKind.movie,
-              title: _displayVodName(entry.title),
-              summary: entry.plot,
-              year: entry.year,
-              thumbPath: entry.posterUrl,
-              artPath: entry.backdropUrl,
-              backdropPaths: entry.backdropUrl == null ? const [] : [entry.backdropUrl!],
-              durationMs: entry.durationSeconds == null ? null : entry.durationSeconds! * 1000,
-              rating: entry.rating,
-            ))
+        .map(_mediaMetadataFor)
         .toList();
     await Navigator.of(context).push(
       mediaDetailRoute(
         metadata: metadata,
         isIptv: true,
         movieBrowseItems: browseMetadata,
+        iptvMetadataLoader: loadIptvMetadata,
       ),
     );
   }
@@ -377,7 +376,6 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
                     // The grid extent must contain poster + label + gap. The
                     // previous 42px allowance clipped the active row's labels.
                     final gridRowHeight = posterHeight + 45;
-                    final gridStride = gridRowHeight + 12;
                     final infoAreaHeight = (panelConstraints.maxHeight * 0.48).clamp(300.0, 500.0);
                     return Column(
                       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -530,7 +528,10 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
       if (restoreItem != null) _scheduleDetails(restoreItem);
       if (hidePanel) {
         WidgetsBinding.instance.addPostFrameCallback((_) {
-          if (mounted) _firstPosterFocus.requestFocus();
+          if (mounted) {
+            final restoreIndex = restoreItem == null ? 0 : groupItems.indexWhere((entry) => entry.stableKey == restoreItem.stableKey);
+            _posterNode(restoreItem ?? firstItem!, restoreIndex < 0 ? 0 : restoreIndex).requestFocus();
+          }
         });
       }
     }
