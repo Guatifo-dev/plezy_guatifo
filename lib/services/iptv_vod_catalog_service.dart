@@ -111,8 +111,14 @@ class IptvVodCatalogService {
           if(response.statusCode!=200) throw HttpException('HTTP ${response.statusCode}');
           return jsonDecode(response.body);
         }
-        List<String> names(dynamic rows) => rows is List ? rows.whereType<Map>()
-          .map((row)=>'${row['category_name']??''}'.trim()).where((v)=>v.isNotEmpty).toSet().toList()..sort((a,b)=>a.toLowerCase().compareTo(b.toLowerCase())) : <String>[];
+        List<String> names(dynamic rows) {
+          if (rows is! List) return <String>[];
+          final result = rows.whereType<Map>()
+              .map((row) => '${row['category_name'] ?? ''}'.trim())
+              .where((value) => value.isNotEmpty).toSet().toList();
+          result.sort((a, b) => a.toLowerCase().compareTo(b.toLowerCase()));
+          return result;
+        }
         final movies=names(await api('get_vod_categories'));
         final series=names(await api('get_series_categories'));
         return {'movie':movies,'series':series};
