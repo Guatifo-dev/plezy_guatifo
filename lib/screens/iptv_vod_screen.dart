@@ -29,6 +29,9 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
   String _sortMode = 'original';
   String _searchQuery = '';
   IptvVodItem? _focusedItem;
+  // IPTV-only artwork state: keep the last valid fanart mounted while the
+  // newly focused Xtream item is still loading its backdrop.
+  IptvVodItem? _lastValidBackdropItem;
   bool _showGroups = true;
   Timer? _detailsDebounce;
   final Map<String, IptvVodItem> _detailsCache = {};
@@ -59,7 +62,12 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
       if (!mounted) return;
       _detailsCache[item.stableKey] = enriched;
       if (_focusedItem?.stableKey == item.stableKey) {
-        setState(() => _focusedItem = enriched);
+        setState(() {
+          _focusedItem = enriched;
+          if (enriched.backdropUrl?.trim().isNotEmpty == true) {
+            _lastValidBackdropItem = enriched;
+          }
+        });
       }
     });
   }
@@ -295,6 +303,13 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
                 : visibleItems.firstOrNull;
             final selected = selectedBase == null ? null :
                 (_detailsCache[selectedBase.stableKey] ?? _focusedItem ?? selectedBase);
+            final backdropSelection = selected == null
+                ? null
+                : (selected.backdropUrl?.trim().isNotEmpty == true
+                    ? selected
+                    : (_lastValidBackdropItem?.backdropUrl?.trim().isNotEmpty == true
+                        ? _lastValidBackdropItem
+                        : selected));
             if (allItems.isEmpty) {
               return Center(child: Padding(
                 padding: const EdgeInsets.all(24),
@@ -314,7 +329,7 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
             return Stack(
               fit: StackFit.expand,
               children: [
-                if (selected != null) Positioned.fill(child: _vodSpotlight(selected)),
+                if (selected != null) Positioned.fill(child: _vodSpotlight(selected, backdropItem: backdropSelection!)),
                 Row(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
@@ -400,7 +415,13 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
                                             onFocusChange: (focused) {
                                               if (focused && mounted) {
                                                 if (_focusedItem?.stableKey != item.stableKey) {
-                                                  setState(() => _focusedItem = _detailsCache[item.stableKey] ?? item);
+                                                  final focused = _detailsCache[item.stableKey] ?? item;
+                                                  setState(() {
+                                                    _focusedItem = focused;
+                                                    if (focused.backdropUrl?.trim().isNotEmpty == true) {
+                                                      _lastValidBackdropItem = focused;
+                                                    }
+                                                  });
                                                 }
                                                 final targetOffset = (index ~/ 7) * gridRowHeight;
                                                 if (_catalogScrollController.hasClients &&
@@ -520,19 +541,19 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
     );
   }
 
-  Widget _vodSpotlight(IptvVodItem item) {
+  Widget _vodSpotlight(IptvVodItem item, {required IptvVodItem backdropItem}) {
     final metadata = MediaItem.plex(
-      id: 'iptv-spotlight:${item.stableKey}',
-      kind: item.kind == IptvVodKind.series ? MediaKind.show : MediaKind.movie,
-      title: _displayVodName(item.title),
-      summary: item.plot,
-      year: item.year,
-      // Do not show the poster as a temporary fanart candidate.
+      id: 'iptv-spotlight-backdrop:${backdropItem.stableKey}',
+      kind: backdropItem.kind == IptvVodKind.series ? MediaKind.show : MediaKind.movie,
+      title: _displayVodName(backdropItem.title),
+      summary: backdropItem.plot,
+      year: backdropItem.year,
+      // Keep the previous valid fanart until the next IPTV backdrop exists.
       thumbPath: null,
-      artPath: item.backdropUrl,
-      backdropPaths: item.backdropUrl == null ? const [] : [item.backdropUrl!],
-      durationMs: item.durationSeconds == null ? null : item.durationSeconds! * 1000,
-      rating: item.rating,
+      artPath: backdropItem.backdropUrl,
+      backdropPaths: backdropItem.backdropUrl == null ? const [] : [backdropItem.backdropUrl!],
+      durationMs: backdropItem.durationSeconds == null ? null : backdropItem.durationSeconds! * 1000,
+      rating: backdropItem.rating,
     );
     return Stack(
       fit: StackFit.expand,
