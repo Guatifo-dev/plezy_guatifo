@@ -4494,7 +4494,7 @@ class _MediaDetailScreenState extends State<MediaDetailScreen>
         action('Reproducir', Icons.play_arrow_rounded, primary: true),
         if (hasResume) ...[
           const SizedBox(height: 8),
-          action('Continuar viendo', Icons.resume_rounded),
+          action('Continuar viendo', Icons.play_circle_outline_rounded),
         ],
       ],
     );
