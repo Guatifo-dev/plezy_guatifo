@@ -50,6 +50,15 @@ class IptvVodItem {
   final String? containerExtension;
   final DateTime? updatedAt;
 
+  IptvVodItem copyWith({String? backdropUrl, String? plot}) => IptvVodItem(
+    id: id, sourceId: sourceId, sourceType: sourceType, kind: kind, title: title,
+    streamUrl: streamUrl, categoryId: categoryId, categoryName: categoryName,
+    posterUrl: posterUrl, backdropUrl: backdropUrl ?? this.backdropUrl,
+    plot: plot ?? this.plot, year: year, rating: rating, durationSeconds: durationSeconds,
+    seriesId: seriesId, seriesTitle: seriesTitle, seasonNumber: seasonNumber,
+    episodeNumber: episodeNumber, containerExtension: containerExtension, updatedAt: updatedAt,
+  );
+
   String get stableKey => '${sourceType.name}:$sourceId:$id';
 
   bool get isPlayable => streamUrl.trim().isNotEmpty;
