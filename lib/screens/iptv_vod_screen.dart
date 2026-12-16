@@ -71,11 +71,14 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
     switch (_sortMode) {
       case 'name':
         result.sort((a, b) => a.title.toLowerCase().compareTo(b.title.toLowerCase()));
+        break;
       case 'rating':
         result.sort((a, b) => (b.rating ?? -1).compareTo(a.rating ?? -1));
+        break;
       case 'date':
         result.sort((a, b) => (b.updatedAt ?? DateTime.fromMillisecondsSinceEpoch(0))
             .compareTo(a.updatedAt ?? DateTime.fromMillisecondsSinceEpoch(0)));
+        break;
     }
     return result;
   }
