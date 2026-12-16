@@ -263,7 +263,7 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
                     ),
                     Expanded(child: ListView(
                       children: [
-                        _vodGroupTile('Todas las ${_tab == 0 ? 'películas' : 'series'}', '__all__', visibleItems.length + ( _searchQuery.isNotEmpty ? 0 : 0)),
+                        _vodGroupTile('Todas las ${_tab == 0 ? 'películas' : 'series'}', '__all__', _searchQuery.isNotEmpty ? allItems.where((item) => item.title.toLowerCase().contains(_searchQuery.toLowerCase())).length : allItems.length),
                         for (final group in groups)
                           _vodGroupTile(group, group, allItems.where((item) =>
                             (item.categoryName?.trim().isNotEmpty == true ? item.categoryName!.trim() : 'Sin categoría') == group).length),
