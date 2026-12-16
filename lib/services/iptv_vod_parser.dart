@@ -12,7 +12,7 @@ class IptvVodParser {
   };
   static const _liveExtensions = <String>{'m3u8', 'aac', 'mp3', 'mpd'};
 
-  static List<IptvVodItem> parseM3u(String content, {required String sourceId}) {
+  static List<IptvVodItem> parseM3u(String content, {required String sourceId, Set<String>? allowedGroups}) {
     final lines = const LineSplitter().convert(content);
     final items = <IptvVodItem>[];
     String? pendingInfo;
@@ -30,6 +30,8 @@ class IptvVodParser {
       final uri = Uri.tryParse(line);
       if (uri == null || !uri.hasScheme || !_isM3uVod(info, uri)) continue;
       final attrs = _attributes(info);
+      final group = attrs['group-title'] ?? '';
+      if (allowedGroups != null && !allowedGroups.contains(group)) continue;
       final title = _displayTitle(info);
       if (title.isEmpty) continue;
       final id = attrs['tvg-id']?.trim().isNotEmpty == true
