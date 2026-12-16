@@ -16,7 +16,7 @@ class IptvVodScreen extends StatefulWidget {
 class _IptvVodScreenState extends State<IptvVodScreen> {
   final _service = IptvVodCatalogService();
   late Future<List<IptvVodItem>> _catalog = _service.load();
-  late int _tab = widget.initialTab.clamp(0, 1);
+  late int _tab = widget.initialTab.clamp(0, 1).toInt();
   String _query = '';
 
   Future<void> _refresh() async {
