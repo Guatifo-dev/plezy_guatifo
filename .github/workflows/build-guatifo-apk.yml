@@ -32,6 +32,7 @@ on:
       - feature/movie-sheet-match-series-9904f71
       - fix/unified-backup-football-epg
       - test/plezyvoice-501fbaf
+      - feature/iptv-vod-on-plezyvoice-862
 
 permissions:
   contents: write
