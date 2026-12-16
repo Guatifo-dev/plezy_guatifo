@@ -28,14 +28,14 @@ class IptvVodCatalogService {
       if (!refresh) {
         final cached = prefs.getString(cacheKey);
         try {
-          parsed = cached == null ? await _loadSource(source) :
+          parsed = cached == null ? await _loadSource(source, selected) :
             (jsonDecode(cached) as List).map((row) =>
               IptvVodItem.fromJson(Map<String, Object?>.from(row as Map))).toList();
         } catch (_) {
-          parsed = await _loadSource(source);
+          parsed = await _loadSource(source, selected);
         }
       } else {
-        parsed = await _loadSource(source);
+        parsed = await _loadSource(source, selected);
       }
       final filtered = _filter(parsed, selected);
       await prefs.setString(cacheKey, jsonEncode(filtered.map((item)=>item.toJson()).toList()));
@@ -123,7 +123,7 @@ class IptvVodCatalogService {
     } finally { client.close(); }
   }
 
-  Future<List<IptvVodItem>> _loadSource(Map<String, String> source) async {
+  Future<List<IptvVodItem>> _loadSource(Map<String, String> source, Map<String,List<String>> selected) async {
     final url = Uri.parse(source['url'] ?? '');
     final client = http.Client();
     try {
@@ -146,14 +146,19 @@ class IptvVodCatalogService {
           if(rows is List) for(final row in rows) { if(row is Map) result['${row['category_id']}']='${row['category_name']??''}'; }
           return result;
         }
+        final movieNames=names(movieCategories), seriesNames=names(seriesCategories);
+        final movieIds=movieNames.entries.where((e)=>(selected['movie']??const []).contains(e.value)).map((e)=>e.key).toSet();
+        final seriesIds=seriesNames.entries.where((e)=>(selected['series']??const []).contains(e.value)).map((e)=>e.key).toSet();
+        final filteredMovies=movies is List?movies.where((row)=>row is Map&&movieIds.contains('${row['category_id']}')).toList():<dynamic>[];
+        final filteredSeries=series is List?series.where((row)=>row is Map&&seriesIds.contains('${row['category_id']}')).toList():<dynamic>[];
         return [
-          ...IptvVodParser.parseXtreamMovies(movies is List?movies:[],sourceId:source['id']??'',baseUrl:url.toString(),username:user,password:password,categories:names(movieCategories)),
-          ...IptvVodParser.parseXtreamSeries(series is List?series:[],sourceId:source['id']??'',baseUrl:url.toString(),username:user,password:password,categories:names(seriesCategories)),
+          ...IptvVodParser.parseXtreamMovies(filteredMovies,sourceId:source['id']??'',baseUrl:url.toString(),username:user,password:password,categories:movieNames),
+          ...IptvVodParser.parseXtreamSeries(filteredSeries,sourceId:source['id']??'',baseUrl:url.toString(),username:user,password:password,categories:seriesNames),
         ];
       }
       final response=await client.get(url).timeout(const Duration(seconds:90));
       if(response.statusCode!=200) throw HttpException('HTTP ${response.statusCode}');
-      return IptvVodParser.parseM3u(response.body,sourceId:source['id']??'');
+      return IptvVodParser.parseM3u(response.body,sourceId:source['id']??'',allowedGroups:(selected['movie']??const []).toSet()..addAll(selected['series']??const []));
     } finally { client.close(); }
   }
 }
