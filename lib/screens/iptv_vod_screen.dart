@@ -347,7 +347,7 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
                 ),
                 Expanded(
                   child: LayoutBuilder(builder: (context, panelConstraints) {
-                    final posterWidth = ((panelConstraints.maxWidth - 40 - 6 * 12) / 7).clamp(72.0, 118.0);
+                    final posterWidth = ((panelConstraints.maxWidth - 40 - 6 * 12) / 7).clamp(72.0, 180.0);
                     final gridRowHeight = posterWidth * 1.5 + 42;
                     final infoAreaHeight = panelConstraints.maxHeight * 0.55;
                     return Column(
