@@ -121,7 +121,7 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
     Future<MediaItem> loadIptvMetadata(MediaItem candidate) async {
       final sourceItem = browseItems.where((entry) => 'iptv:${entry.stableKey}' == candidate.id).firstOrNull;
       if (sourceItem == null) return candidate;
-      final enriched = await _service.loadDetails(sourceItem);
+      final enriched = _detailsCache[sourceItem.stableKey] ?? await _service.loadDetails(sourceItem);
       _detailsCache[sourceItem.stableKey] = enriched;
       return _mediaMetadataFor(enriched);
     }
