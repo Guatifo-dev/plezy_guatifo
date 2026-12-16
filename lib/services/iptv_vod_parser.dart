@@ -180,7 +180,14 @@ class IptvVodParser {
         kind: kind, title: title, streamUrl: streamUrl,
         categoryId: categoryId.isEmpty ? null : categoryId,
         categoryName: categories[categoryId],
-        posterUrl: _nullableString(value['cover'] ?? info['movie_image']),
+        posterUrl: _firstNonEmptyString([
+          value['stream_icon'],
+          value['cover'],
+          value['cover_big'],
+          info['movie_image'],
+          info['cover_big'],
+          info['cover'],
+        ]),
         backdropUrl: _backdrop(info['backdrop_path']),
         plot: _nullableString(info['plot'] ?? value['plot']),
         year: _year(value['year'] ?? info['releasedate'] ?? title),
@@ -247,6 +254,13 @@ class IptvVodParser {
   static String? _nullableString(Object? value) {
     final text = _string(value);
     return text.isEmpty ? null : text;
+  }
+  static String? _firstNonEmptyString(Iterable<Object?> values) {
+    for (final value in values) {
+      final text = _nullableString(value);
+      if (text != null) return text;
+    }
+    return null;
   }
   static int? _int(Object? value) {
     if (value is num) return value.toInt();
