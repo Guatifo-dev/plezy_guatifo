@@ -406,8 +406,8 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
                     // Reserve a stable hero area, then size the posters so the
                     // viewport always contains one complete row plus exactly
                     // one third of the next row's poster image.
-                    final infoAreaHeight = (panelConstraints.maxHeight * 0.34).clamp(150.0, 260.0).toDouble();
-                    const headingHeight = 36.0;
+                    final infoAreaHeight = (panelConstraints.maxHeight * 0.37).clamp(165.0, 280.0).toDouble();
+                    const headingHeight = 30.0;
                     final availableGridHeight = panelConstraints.maxHeight - infoAreaHeight - headingHeight;
                     final widthByHeight = ((availableGridHeight - 57.0) / 2).clamp(72.0, 180.0).toDouble();
                     final widthByWidth = ((panelConstraints.maxWidth - 40 - 6 * 12) / 7).clamp(72.0, 180.0).toDouble();
@@ -415,7 +415,7 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
                     final posterHeight = posterWidth * 1.5;
                     final gridRowHeight = posterHeight + 45;
                     final gridRowStride = gridRowHeight + 12;
-                    const focusClearance = 16.0;
+                    const focusClearance = 12.0;
                     final gridViewportHeight = gridRowHeight + 12 + posterHeight / 3 + focusClearance;
                     _gridRowStride = gridRowStride;
 
@@ -469,7 +469,7 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
                                           autofocus: false,
                                           autoScroll: false,
                                           focusBorderRadius: 8,
-                                          focusScale: 1.07,
+                                          focusScale: 1.04,
                                           focusColor: Colors.white,
                                           useFocusGlow: true,
                                           enableFocusScale: true,
@@ -644,9 +644,9 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
         ),
         Positioned(
           left: 48,
-          top: 36,
+          top: 24,
           right: textRightInset,
-          height: ((constraints.maxHeight * 0.34).clamp(150.0, 260.0).toDouble() - 36)
+          height: ((constraints.maxHeight * 0.37).clamp(165.0, 280.0).toDouble() - 24)
               .clamp(0.0, constraints.maxHeight).toDouble(),
           child: ClipRect(
             child: Align(
