@@ -23,6 +23,8 @@ class IptvVodScreen extends StatefulWidget {
 class _IptvVodScreenState extends State<IptvVodScreen> {
   final _service = IptvVodCatalogService();
   final ScrollController _catalogScrollController = ScrollController();
+  double _gridRowStride = 1;
+  int _visibleGridRow = 0;
   late Future<List<IptvVodItem>> _catalog = _service.load();
   late int _tab = widget.initialTab.clamp(0, 1).toInt();
   String _selectedGroup = '__all__';
@@ -100,6 +102,24 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
     setState(() => _showGroups = true);
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) _groupNode(_selectedGroup).requestFocus();
+    });
+  }
+
+  // Keep the VOD viewport locked to row boundaries. Only a row change moves
+  // the grid; horizontal focus movement never changes the scroll position.
+  void _scrollGridToRow(int itemIndex) {
+    final row = itemIndex ~/ 7;
+    if (row == _visibleGridRow) return;
+    _visibleGridRow = row;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || !_catalogScrollController.hasClients) return;
+      final position = _catalogScrollController.position;
+      final target = (row * _gridRowStride)
+          .clamp(position.minScrollExtent, position.maxScrollExtent)
+          .toDouble();
+      if ((position.pixels - target).abs() > 0.5) {
+        _catalogScrollController.jumpTo(target);
+      }
     });
   }
 
@@ -383,134 +403,147 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
                 ),
                 Expanded(
                   child: LayoutBuilder(builder: (context, panelConstraints) {
-                    final posterWidth = ((panelConstraints.maxWidth - 40 - 6 * 12) / 7).clamp(72.0, 180.0);
+                    // Reserve a stable hero area, then size the posters so the
+                    // viewport always contains one complete row plus exactly
+                    // one third of the next row's poster image.
+                    final infoAreaHeight = (panelConstraints.maxHeight * 0.40).clamp(170.0, 320.0);
+                    const headingHeight = 36.0;
+                    final availableGridHeight = panelConstraints.maxHeight - infoAreaHeight - headingHeight;
+                    final widthByHeight = ((availableGridHeight - 57.0) / 2).clamp(72.0, 180.0);
+                    final widthByWidth = ((panelConstraints.maxWidth - 40 - 6 * 12) / 7).clamp(72.0, 180.0);
+                    final posterWidth = widthByWidth < widthByHeight ? widthByWidth : widthByHeight;
                     final posterHeight = posterWidth * 1.5;
-                    // The grid extent must contain poster + label + gap. The
-                    // previous 42px allowance clipped the active row's labels.
                     final gridRowHeight = posterHeight + 45;
-                    final infoAreaHeight = (panelConstraints.maxHeight * 0.48).clamp(300.0, 500.0);
+                    final gridRowStride = gridRowHeight + 12;
+                    final gridViewportHeight = gridRowHeight + 12 + posterHeight / 3;
+                    _gridRowStride = gridRowStride;
+
                     return Column(
                       crossAxisAlignment: CrossAxisAlignment.stretch,
                       children: [
                         SizedBox(height: infoAreaHeight),
-                        Padding(
-                          padding: const EdgeInsets.fromLTRB(20, 0, 20, 6),
-                          child: Row(children: [
-                            Expanded(child: Text(
-                              _displayVodName(_selectedGroup == '__all__' ? 'Todas las ${_tab == 0 ? 'películas' : 'series'}' : _selectedGroup),
-                              maxLines: 1, overflow: TextOverflow.ellipsis,
-                              style: Theme.of(context).textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w700),
-                            )),
-                            const SizedBox(width: 12),
-                            Text('${visibleItems.length} elementos', style: Theme.of(context).textTheme.bodySmall),
-                          ]),
+                        SizedBox(
+                          height: headingHeight,
+                          child: Padding(
+                            padding: const EdgeInsets.fromLTRB(20, 0, 20, 4),
+                            child: Row(children: [
+                              Expanded(child: Text(
+                                _displayVodName(_selectedGroup == '__all__' ? 'Todas las ${_tab == 0 ? 'películas' : 'series'}' : _selectedGroup),
+                                maxLines: 1, overflow: TextOverflow.ellipsis,
+                                style: Theme.of(context).textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w700),
+                              )),
+                              const SizedBox(width: 12),
+                              Text('${visibleItems.length} elementos', style: Theme.of(context).textTheme.bodySmall),
+                            ]),
+                          ),
                         ),
-                        Expanded(
+                        SizedBox(
+                          height: gridViewportHeight,
                           child: visibleItems.isEmpty
                             ? Center(child: Text(_searchQuery.isNotEmpty
                                 ? 'No hay resultados para esta búsqueda.' : 'Este grupo no contiene títulos.'))
                             : GridView.builder(
-                                  controller: _catalogScrollController,
-                                  padding: const EdgeInsets.fromLTRB(20, 4, 20, 18),
-                                  gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
-                                    crossAxisCount: 7,
-                                    crossAxisSpacing: 12,
-                                    mainAxisSpacing: 12,
-                                    mainAxisExtent: gridRowHeight,
-                                  ),
-                                  itemCount: visibleItems.length,
-                                  itemBuilder: (context, index) {
-                                    final item = visibleItems[index];
-                                    return Column(
-                                      crossAxisAlignment: CrossAxisAlignment.start,
-                                      children: [
-                                        SizedBox(
-                                          width: posterWidth,
-                                          height: posterWidth * 1.5,
-                                          child: FocusableButton(
-                                            focusNode: _posterNode(item, index),
-                                            autofocus: false,
-                                            autoScroll: false,
-                                            focusBorderRadius: 8,
-                                            focusScale: 1.07,
-                                            focusColor: Colors.white,
-                                            useFocusGlow: true,
-                                            enableFocusScale: true,
-                                            onNavigateLeft: index % 7 == 0 ? _revealGroups : null,
-                                            onNavigateRight: index % 7 == 6 && index + 1 < visibleItems.length
-                                                ? () => _posterNode(visibleItems[index + 1], index + 1).requestFocus()
-                                                : null,
-                                            onFocusChange: (focused) {
-                                              if (focused && mounted) {
-                                                if (_focusedItem?.stableKey != item.stableKey) {
-                                                  final focused = _detailsCache[item.stableKey] ?? item;
-                                                  setState(() {
-                                                    _focusedItem = focused;
-                                                    if (focused.backdropUrl?.trim().isNotEmpty == true) {
-                                                      _lastValidBackdropItem = focused;
-                                                    }
-                                                  });
-                                                }
-                                                _lastFocusedItemByGroup[_selectedGroup] = item;
-                                                if (_catalogScrollController.hasClients) {
-                                                  Scrollable.ensureVisible(
-                                                    context,
-                                                    alignment: 0,
-                                                    duration: const Duration(milliseconds: 220),
-                                                    curve: Curves.easeOutCubic,
-                                                  );
-                                                }
-                                                _scheduleDetails(item);
+                                controller: _catalogScrollController,
+                                primary: false,
+                                physics: const ClampingScrollPhysics(),
+                                cacheExtent: gridRowStride * 2,
+                                padding: EdgeInsets.fromLTRB(20, 0, 20, gridViewportHeight),
+                                gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+                                  crossAxisCount: 7,
+                                  crossAxisSpacing: 12,
+                                  mainAxisSpacing: 12,
+                                  mainAxisExtent: gridRowHeight,
+                                ),
+                                itemCount: visibleItems.length,
+                                itemBuilder: (context, index) {
+                                  final item = visibleItems[index];
+                                  return Column(
+                                    crossAxisAlignment: CrossAxisAlignment.start,
+                                    children: [
+                                      SizedBox(
+                                        width: posterWidth,
+                                        height: posterHeight,
+                                        child: FocusableButton(
+                                          focusNode: _posterNode(item, index),
+                                          autofocus: false,
+                                          autoScroll: false,
+                                          focusBorderRadius: 8,
+                                          focusScale: 1.07,
+                                          focusColor: Colors.white,
+                                          useFocusGlow: true,
+                                          enableFocusScale: true,
+                                          onNavigateLeft: index % 7 == 0 ? _revealGroups : null,
+                                          onNavigateRight: index % 7 == 6 && index + 1 < visibleItems.length
+                                              ? () => _posterNode(visibleItems[index + 1], index + 1).requestFocus()
+                                              : null,
+                                          onNavigateUp: index >= 7
+                                              ? () => _posterNode(visibleItems[index - 7], index - 7).requestFocus()
+                                              : null,
+                                          onNavigateDown: index + 7 < visibleItems.length
+                                              ? () => _posterNode(visibleItems[index + 7], index + 7).requestFocus()
+                                              : null,
+                                          onFocusChange: (focused) {
+                                            if (focused && mounted) {
+                                              if (_focusedItem?.stableKey != item.stableKey) {
+                                                final focusedItem = _detailsCache[item.stableKey] ?? item;
+                                                setState(() {
+                                                  _focusedItem = focusedItem;
+                                                  if (focusedItem.backdropUrl?.trim().isNotEmpty == true) {
+                                                    _lastValidBackdropItem = focusedItem;
+                                                  }
+                                                });
                                               }
-                                            },
-                                            onPressed: () {
-                                              if (item.kind == IptvVodKind.movie) {
-                                                _openMovieDetails(_detailsCache[item.stableKey] ?? item, visibleItems);
-                                              }
-                                            },
-                                            child: SizedBox.expand(
-                                              child: ClipRRect(
-                                                borderRadius: BorderRadius.circular(7),
-                                                child: item.posterUrl == null
-                                                  ? Container(
+                                              _lastFocusedItemByGroup[_selectedGroup] = item;
+                                              _scrollGridToRow(index);
+                                              _scheduleDetails(item);
+                                            }
+                                          },
+                                          onPressed: () {
+                                            if (item.kind == IptvVodKind.movie) {
+                                              _openMovieDetails(_detailsCache[item.stableKey] ?? item, visibleItems);
+                                            }
+                                          },
+                                          child: SizedBox.expand(
+                                            child: ClipRRect(
+                                              borderRadius: BorderRadius.circular(7),
+                                              child: item.posterUrl == null
+                                                ? Container(
+                                                    color: Theme.of(context).colorScheme.surfaceContainerHighest,
+                                                    child: const Center(child: Icon(Icons.movie, size: 34)),
+                                                  )
+                                                : Image.network(
+                                                    item.posterUrl!,
+                                                    fit: BoxFit.cover,
+                                                    width: double.infinity,
+                                                    height: double.infinity,
+                                                    errorBuilder: (_, __, ___) => Container(
                                                       color: Theme.of(context).colorScheme.surfaceContainerHighest,
-                                                      child: const Center(child: Icon(Icons.movie, size: 34)),
-                                                    )
-                                                  : Image.network(
-                                                      item.posterUrl!,
-                                                      fit: BoxFit.cover,
-                                                      width: double.infinity,
-                                                      height: double.infinity,
-                                                      errorBuilder: (_, __, ___) => Container(
-                                                        color: Theme.of(context).colorScheme.surfaceContainerHighest,
-                                                        child: const Center(child: Icon(Icons.broken_image)),
-                                                      ),
+                                                      child: const Center(child: Icon(Icons.broken_image)),
                                                     ),
-                                              ),
+                                                  ),
                                             ),
                                           ),
                                         ),
-                                        const SizedBox(height: 5),
-                                        SizedBox(
-                                          width: posterWidth,
-                                          height: 40,
-                                          child: Text(
-                                            _displayVodName(item.title),
-                                            maxLines: 2,
-                                            overflow: TextOverflow.ellipsis,
-                                            style: Theme.of(context).textTheme.bodySmall?.copyWith(fontSize: 11.5),
-                                          ),
+                                      ),
+                                      const SizedBox(height: 5),
+                                      SizedBox(
+                                        width: posterWidth,
+                                        height: 40,
+                                        child: Text(
+                                          _displayVodName(item.title),
+                                          maxLines: 2,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: Theme.of(context).textTheme.bodySmall?.copyWith(fontSize: 11.5),
                                         ),
-                                      ],
-                                    );
-                                  },
-                                ),
+                                      ),
+                                    ],
+                                  );
+                                },
                               ),
+                        ),
                       ],
                     );
                   }),
-                ),
-                  ],
                 ),
               ],
             );
@@ -530,6 +563,7 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
           : groupItems.where((entry) => entry.stableKey == remembered.stableKey).firstOrNull ?? firstItem;
       setState(() {
         _selectedGroup = key;
+        _visibleGridRow = 0;
         _focusedItem = restoreItem == null ? null : (_detailsCache[restoreItem.stableKey] ?? restoreItem);
         if (hidePanel) _showGroups = false;
       });
@@ -608,7 +642,7 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
         Padding(
           padding: EdgeInsets.fromLTRB(
             48,
-            MediaQuery.paddingOf(context).top + 72,
+            100,
             textRightInset,
             20,
           ),
