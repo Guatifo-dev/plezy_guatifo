@@ -17,7 +17,6 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
   late Future<List<IptvVodItem>> _catalog = _service.load();
   int _tab = 0;
   String _query = '';
-  bool _configured = false;
 
   Future<void> _refresh() async {
     final next = _service.load(refresh: true);
