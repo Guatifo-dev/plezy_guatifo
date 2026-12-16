@@ -7,7 +7,8 @@ import '../models/iptv_vod_item.dart';
 import '../services/iptv_vod_catalog_service.dart';
 
 class IptvVodScreen extends StatefulWidget {
-  const IptvVodScreen({super.key});
+  final int initialTab;
+  const IptvVodScreen({super.key, this.initialTab = 0});
   @override
   State<IptvVodScreen> createState() => _IptvVodScreenState();
 }
@@ -15,7 +16,7 @@ class IptvVodScreen extends StatefulWidget {
 class _IptvVodScreenState extends State<IptvVodScreen> {
   final _service = IptvVodCatalogService();
   late Future<List<IptvVodItem>> _catalog = _service.load();
-  int _tab = 0;
+  late int _tab = widget.initialTab.clamp(0, 1);
   String _query = '';
 
   Future<void> _refresh() async {
@@ -86,9 +87,10 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
                       CheckboxListTile(
                         dense:true,contentPadding:EdgeInsets.zero,
                         title:Text(group),
-                        value:draft[entry.key]![kind==0?'movie':'series'].contains(group),
+                        value:(draft[entry.key]![kind==0?'movie':'series'] ?? const <String>[]).contains(group),
                         onChanged:(v)=>update((){
-                          final list=draft[entry.key]![kind==0?'movie':'series'];
+                          final list=draft[entry.key]![kind==0?'movie':'series'] ?? <String>[];
+                          draft[entry.key]![kind==0?'movie':'series'] = list;
                           if(v==true&&!list.contains(group))list.add(group);
                           if(v!=true)list.remove(group);
                         })),
