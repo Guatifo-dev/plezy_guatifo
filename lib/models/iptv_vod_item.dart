@@ -50,11 +50,11 @@ class IptvVodItem {
   final String? containerExtension;
   final DateTime? updatedAt;
 
-  IptvVodItem copyWith({String? backdropUrl, String? plot}) => IptvVodItem(
+  IptvVodItem copyWith({String? backdropUrl, String? plot, int? year, double? rating, int? durationSeconds}) => IptvVodItem(
     id: id, sourceId: sourceId, sourceType: sourceType, kind: kind, title: title,
     streamUrl: streamUrl, categoryId: categoryId, categoryName: categoryName,
     posterUrl: posterUrl, backdropUrl: backdropUrl ?? this.backdropUrl,
-    plot: plot ?? this.plot, year: year, rating: rating, durationSeconds: durationSeconds,
+    plot: plot ?? this.plot, year: year ?? this.year, rating: rating ?? this.rating, durationSeconds: durationSeconds ?? this.durationSeconds,
     seriesId: seriesId, seriesTitle: seriesTitle, seasonNumber: seasonNumber,
     episodeNumber: episodeNumber, containerExtension: containerExtension, updatedAt: updatedAt,
   );
