@@ -78,7 +78,7 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
     });
   }
 
-  Future<void> _openMovieDetails(IptvVodItem item) async {
+  Future<void> _openMovieDetails(IptvVodItem item, List<IptvVodItem> browseItems) async {
     final metadata = MediaItem.plex(
       id: 'iptv:${item.stableKey}',
       kind: MediaKind.movie,
@@ -91,8 +91,27 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
       durationMs: item.durationSeconds == null ? null : item.durationSeconds! * 1000,
       rating: item.rating,
     );
+    final browseMetadata = browseItems
+        .where((entry) => entry.kind == IptvVodKind.movie)
+        .map((entry) => MediaItem.plex(
+              id: 'iptv:${entry.stableKey}',
+              kind: MediaKind.movie,
+              title: _displayVodName(entry.title),
+              summary: entry.plot,
+              year: entry.year,
+              thumbPath: entry.posterUrl,
+              artPath: entry.backdropUrl,
+              backdropPaths: entry.backdropUrl == null ? const [] : [entry.backdropUrl!],
+              durationMs: entry.durationSeconds == null ? null : entry.durationSeconds! * 1000,
+              rating: entry.rating,
+            ))
+        .toList();
     await Navigator.of(context).push(
-      mediaDetailRoute(metadata: metadata, isIptv: true),
+      mediaDetailRoute(
+        metadata: metadata,
+        isIptv: true,
+        movieBrowseItems: browseMetadata,
+      ),
     );
   }
 
@@ -385,7 +404,7 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
                                             },
                                             onPressed: () {
                                               if (item.kind == IptvVodKind.movie) {
-                                                _openMovieDetails(_detailsCache[item.stableKey] ?? item);
+                                                _openMovieDetails(_detailsCache[item.stableKey] ?? item, visibleItems);
                                               }
                                             },
                                             child: SizedBox.expand(
