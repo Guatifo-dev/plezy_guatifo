@@ -166,7 +166,7 @@ class IptvVodParser {
         posterUrl: _nullableString(value['cover'] ?? info['movie_image']),
         backdropUrl: _backdrop(info['backdrop_path']),
         plot: _nullableString(info['plot'] ?? value['plot']),
-        year: _int(value['year'] ?? info['releasedate']),
+        year: _year(value['year'] ?? info['releasedate']),
         rating: _double(value['rating'] ?? info['rating']),
         durationSeconds: _duration(info['duration_secs'] ?? info['duration']),
         containerExtension: ext.isEmpty ? null : ext,
@@ -254,8 +254,6 @@ class IptvVodParser {
     final match = RegExp(r'(19|20)\\d{2}').firstMatch(_string(value));
     return match == null ? null : int.tryParse(match.group(0)!);
   }
-
-  static int? _dateYear(Object? value) => _year(value);
 
   static DateTime? _date(Object? value) {
     final seconds = _int(value);
