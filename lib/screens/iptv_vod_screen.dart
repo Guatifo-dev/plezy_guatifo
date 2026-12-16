@@ -28,13 +28,15 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
   Timer? _detailsDebounce;
   final Map<String, IptvVodItem> _detailsCache = {};
   final Set<String> _detailsRequested = {};
-  final FocusNode _groupFocus = FocusNode(debugLabel: 'VOD grupos');
+  final Map<String, FocusNode> _groupFocusNodes = {};
+  FocusNode _groupNode(String key) => _groupFocusNodes.putIfAbsent(
+    key, () => FocusNode(debugLabel: 'VOD grupo $key'));
   final FocusNode _firstPosterFocus = FocusNode(debugLabel: 'VOD primer cartel');
 
   @override
   void dispose() {
     _detailsDebounce?.cancel();
-    _groupFocus.dispose();
+    for (final node in _groupFocusNodes.values) { node.dispose(); }
     _firstPosterFocus.dispose();
     super.dispose();
   }
@@ -66,7 +68,7 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
   void _revealGroups() {
     setState(() => _showGroups = true);
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted) _groupFocus.requestFocus();
+      if (mounted) _groupNode(_selectedGroup).requestFocus();
     });
   }
 
@@ -307,7 +309,7 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
                           ? Center(child: Text(_searchQuery.isNotEmpty
                               ? 'No hay resultados para esta búsqueda.' : 'Este grupo no contiene títulos.'))
                           : LayoutBuilder(builder: (context, constraints) {
-                              final columns = ((constraints.maxWidth + 18) / 166).floor().clamp(1, 12);
+                              final columns = (((constraints.maxWidth - 40) + 18) / 166).floor().clamp(1, 12);
                               return GridView.builder(
                                 clipBehavior: Clip.none,
                                 padding: const EdgeInsets.fromLTRB(20, 12, 20, 24),
@@ -381,7 +383,7 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
       }
     }
     return FocusableButton(
-      focusNode: selected ? _groupFocus : null,
+      focusNode: _groupNode(key),
       autofocus: selected,
       focusBorderRadius: 8,
       onFocusChange: (focused) {
