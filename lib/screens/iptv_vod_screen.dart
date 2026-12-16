@@ -326,6 +326,7 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
                                 return FocusableButton(
                                   focusNode: index == 0 ? _firstPosterFocus : null,
                                   autofocus: false,
+                                  autoScroll: true,
                                   focusBorderRadius: 8,
                                   focusScale: 1.075,
                                   focusColor: Colors.white,
