@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
@@ -24,14 +25,49 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
   String _searchQuery = '';
   IptvVodItem? _focusedItem;
   bool _showGroups = true;
+  Timer? _detailsDebounce;
+  final Map<String, IptvVodItem> _detailsCache = {};
+  final Set<String> _detailsRequested = {};
   final FocusNode _groupFocus = FocusNode(debugLabel: 'VOD grupos');
   final FocusNode _firstPosterFocus = FocusNode(debugLabel: 'VOD primer cartel');
 
   @override
   void dispose() {
+    _detailsDebounce?.cancel();
     _groupFocus.dispose();
     _firstPosterFocus.dispose();
     super.dispose();
+  }
+
+  void _scheduleDetails(IptvVodItem item) {
+    if (item.sourceType != IptvVodSourceType.xtream ||
+        _detailsCache.containsKey(item.stableKey) ||
+        _detailsRequested.contains(item.stableKey)) return;
+    _detailsDebounce?.cancel();
+    _detailsDebounce = Timer(const Duration(milliseconds: 320), () async {
+      if (!mounted || _focusedItem?.stableKey != item.stableKey) return;
+      _detailsRequested.add(item.stableKey);
+      final enriched = await _service.loadDetails(item);
+      if (!mounted) return;
+      _detailsCache[item.stableKey] = enriched;
+      if (_focusedItem?.stableKey == item.stableKey) {
+        setState(() => _focusedItem = enriched);
+      }
+    });
+  }
+
+  void _enterCatalog() {
+    setState(() => _showGroups = false);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _firstPosterFocus.requestFocus();
+    });
+  }
+
+  void _revealGroups() {
+    setState(() => _showGroups = true);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _groupFocus.requestFocus();
+    });
   }
 
   Future<void> _openSearch() async {
@@ -173,20 +209,6 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
         ],
       ),
       body: Column(children: [
-        Padding(
-          padding: const EdgeInsets.fromLTRB(18, 8, 18, 6),
-          child: Row(children: [
-            _MainTabButton(label: 'Películas', selected: _tab == 0, icon: Icons.movie,
-              onPressed: () => setState(() {
-                _tab = 0; _selectedGroup = '__all__'; _searchQuery = ''; _focusedItem = null; _showGroups = true;
-              })),
-            const SizedBox(width: 10),
-            _MainTabButton(label: 'Series', selected: _tab == 1, icon: Icons.tv,
-              onPressed: () => setState(() {
-                _tab = 1; _selectedGroup = '__all__'; _searchQuery = ''; _focusedItem = null; _showGroups = true;
-              })),
-          ]),
-        ),
         Expanded(child: FutureBuilder<List<IptvVodItem>>(
           future: _catalog,
           builder: (context, snapshot) {
@@ -214,9 +236,11 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
               final matchesSearch = _searchQuery.isEmpty || item.title.toLowerCase().contains(_searchQuery.toLowerCase());
               return matchesGroup && matchesSearch;
             }).toList());
-            final selected = _focusedItem != null && visibleItems.any((item) => item.stableKey == _focusedItem!.stableKey)
+            final selectedBase = _focusedItem != null && visibleItems.any((item) => item.stableKey == _focusedItem!.stableKey)
                 ? visibleItems.firstWhere((item) => item.stableKey == _focusedItem!.stableKey)
                 : visibleItems.firstOrNull;
+            final selected = selectedBase == null ? null :
+                (_detailsCache[selectedBase.stableKey] ?? _focusedItem ?? selectedBase);
             if (allItems.isEmpty) {
               return Center(child: Padding(
                 padding: const EdgeInsets.all(24),
@@ -236,51 +260,32 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
             return Row(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                // The selected content type owns a full-height category rail
-                // on the left. Movie groups and series groups remain isolated.
-                SizedBox(
-                  width: 280,
-                  child: DecoratedBox(
-                    decoration: BoxDecoration(
-                      color: Theme.of(context).colorScheme.surfaceContainerLow,
-                      border: Border(
-                        right: BorderSide(color: Theme.of(context).dividerColor.withValues(alpha: .35)),
-                      ),
-                    ),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
-                      children: [
-                        Padding(
-                          padding: const EdgeInsets.fromLTRB(16, 14, 12, 10),
-                          child: Text(
-                            _tab == 0 ? 'Grupos de películas' : 'Grupos de series',
-                            style: Theme.of(context).textTheme.titleMedium,
-                          ),
-                        ),
-                        Expanded(
-                          child: ListView(
-                            padding: const EdgeInsets.only(bottom: 12),
-                            children: [
-                              _vodGroupTile(
-                                'Todas las ${_tab == 0 ? 'películas' : 'series'}',
-                                '__all__',
-                                allItems.length,
-                              ),
-                              for (final group in groups)
-                                _vodGroupTile(
-                                  group,
-                                  group,
-                                  allItems.where((item) =>
-                                    (item.categoryName?.trim().isNotEmpty == true
-                                      ? item.categoryName!.trim()
-                                      : 'Sin categoría') == group).length,
-                                ),
-                            ],
-                          ),
-                        ),
-                      ],
-                    ),
+                AnimatedContainer(
+                  duration: const Duration(milliseconds: 180),
+                  curve: Curves.easeOut,
+                  width: _showGroups ? 280 : 0,
+                  clipBehavior: Clip.hardEdge,
+                  decoration: BoxDecoration(
+                    color: Theme.of(context).colorScheme.surfaceContainerLow,
+                    border: _showGroups ? Border(
+                      right: BorderSide(color: Theme.of(context).dividerColor.withValues(alpha: .35)),
+                    ) : null,
                   ),
+                  child: _showGroups
+                    ? ListView(
+                        padding: const EdgeInsets.only(top: 8, bottom: 12),
+                        children: [
+                          _vodGroupTile('Todas las ${_tab == 0 ? 'películas' : 'series'}', '__all__',
+                            allItems.length, firstItem: allItems.firstOrNull),
+                          for (final group in groups)
+                            _vodGroupTile(group, group,
+                              allItems.where((item) => (item.categoryName?.trim().isNotEmpty == true
+                                ? item.categoryName!.trim() : 'Sin categoría') == group).length,
+                              firstItem: allItems.where((item) => (item.categoryName?.trim().isNotEmpty == true
+                                ? item.categoryName!.trim() : 'Sin categoría') == group).firstOrNull),
+                        ],
+                      )
+                    : const SizedBox.shrink(),
                 ),
                 Expanded(
                   child: Column(
@@ -290,91 +295,64 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
                         Padding(
                           padding: const EdgeInsets.fromLTRB(20, 4, 20, 4),
                           child: Row(children: [
-                            Expanded(child: Text(
-                              'Búsqueda: “$_searchQuery” · ${visibleItems.length} resultados',
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                            )),
-                            IconButton(
-                              onPressed: () => setState(() => _searchQuery = ''),
-                              icon: const Icon(Icons.close),
-                              tooltip: 'Limpiar búsqueda',
-                            ),
+                            Expanded(child: Text('Búsqueda: “$_searchQuery” · ${visibleItems.length} resultados',
+                              maxLines: 1, overflow: TextOverflow.ellipsis)),
+                            IconButton(onPressed: () => setState(() => _searchQuery = ''),
+                              icon: const Icon(Icons.close), tooltip: 'Limpiar búsqueda'),
                           ]),
                         ),
-                      // The spotlight is driven by poster focus, not by OK/select.
                       if (selected != null) _vodSpotlight(selected),
                       Expanded(
                         child: visibleItems.isEmpty
-                          ? Center(child: Text(
-                              _searchQuery.isNotEmpty
-                                ? 'No hay resultados para esta búsqueda.'
-                                : 'Este grupo no contiene títulos.',
-                            ))
-                          : GridView.builder(
-                              clipBehavior: Clip.none,
-                              padding: const EdgeInsets.fromLTRB(20, 12, 20, 24),
-                              gridDelegate: const SliverGridDelegateWithMaxCrossAxisExtent(
-                                maxCrossAxisExtent: 148,
-                                childAspectRatio: 0.61,
-                                crossAxisSpacing: 18,
-                                mainAxisSpacing: 18,
-                              ),
-                              itemCount: visibleItems.length,
-                              itemBuilder: (context, index) {
-                                final item = visibleItems[index];
-                                return FocusableButton(
-                                  focusNode: index == 0 ? _firstPosterFocus : null,
-                                  autofocus: false,
-                                  autoScroll: true,
-                                  focusBorderRadius: 8,
-                                  focusScale: 1.075,
-                                  focusColor: Colors.white,
-                                  useFocusGlow: true,
-                                  enableFocusScale: true,
-                                  onFocusChange: (focused) {
-                                    if (focused && mounted &&
-                                        _focusedItem?.stableKey != item.stableKey) {
-                                      setState(() => _focusedItem = item);
-                                    }
-                                  },
-                                  // OK is intentionally not wired to details yet.
-                                  onPressed: () {},
-                                  child: Column(
-                                    crossAxisAlignment: CrossAxisAlignment.start,
-                                    children: [
-                                      Expanded(
-                                        child: ClipRRect(
-                                          borderRadius: BorderRadius.circular(7),
-                                          child: item.posterUrl == null
-                                            ? Container(
-                                                width: double.infinity,
+                          ? Center(child: Text(_searchQuery.isNotEmpty
+                              ? 'No hay resultados para esta búsqueda.' : 'Este grupo no contiene títulos.'))
+                          : LayoutBuilder(builder: (context, constraints) {
+                              final columns = ((constraints.maxWidth + 18) / 166).floor().clamp(1, 12);
+                              return GridView.builder(
+                                clipBehavior: Clip.none,
+                                padding: const EdgeInsets.fromLTRB(20, 12, 20, 24),
+                                gridDelegate: const SliverGridDelegateWithMaxCrossAxisExtent(
+                                  maxCrossAxisExtent: 148, childAspectRatio: 0.61,
+                                  crossAxisSpacing: 18, mainAxisSpacing: 18,
+                                ),
+                                itemCount: visibleItems.length,
+                                itemBuilder: (context, index) {
+                                  final item = visibleItems[index];
+                                  return FocusableButton(
+                                    focusNode: index == 0 ? _firstPosterFocus : null,
+                                    autofocus: false, autoScroll: true, focusBorderRadius: 8,
+                                    focusScale: 1.075, focusColor: Colors.white,
+                                    useFocusGlow: true, enableFocusScale: true,
+                                    onNavigateLeft: index % columns == 0 ? _revealGroups : null,
+                                    onFocusChange: (focused) {
+                                      if (focused && mounted) {
+                                        if (_focusedItem?.stableKey != item.stableKey) {
+                                          setState(() => _focusedItem = _detailsCache[item.stableKey] ?? item);
+                                        }
+                                        _scheduleDetails(item);
+                                      }
+                                    },
+                                    onPressed: () {},
+                                    child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                                      Expanded(child: ClipRRect(
+                                        borderRadius: BorderRadius.circular(7),
+                                        child: item.posterUrl == null
+                                          ? Container(width: double.infinity,
+                                              color: Theme.of(context).colorScheme.surfaceContainerHighest,
+                                              child: const Center(child: Icon(Icons.movie, size: 34)))
+                                          : Image.network(item.posterUrl!, fit: BoxFit.cover, width: double.infinity,
+                                              errorBuilder: (_, __, ___) => Container(
                                                 color: Theme.of(context).colorScheme.surfaceContainerHighest,
-                                                child: const Center(child: Icon(Icons.movie, size: 34)),
-                                              )
-                                            : Image.network(
-                                                item.posterUrl!,
-                                                fit: BoxFit.cover,
-                                                width: double.infinity,
-                                                errorBuilder: (_, __, ___) => Container(
-                                                  color: Theme.of(context).colorScheme.surfaceContainerHighest,
-                                                  child: const Center(child: Icon(Icons.broken_image)),
-                                                ),
-                                              ),
-                                        ),
-                                      ),
+                                                child: const Center(child: Icon(Icons.broken_image)))),
+                                      )),
                                       const SizedBox(height: 6),
-                                      Text(
-                                        item.title,
-                                        maxLines: 2,
-                                        overflow: TextOverflow.ellipsis,
-                                        style: Theme.of(context).textTheme.bodyMedium,
-                                      ),
-                                    ],
-                                  ),
-                                );
-                              },
-                            ),
+                                      Text(item.title, maxLines: 2, overflow: TextOverflow.ellipsis,
+                                        style: Theme.of(context).textTheme.bodyMedium),
+                                    ]),
+                                  );
+                                },
+                              );
+                            }),
                       ),
                     ],
                   ),
@@ -387,37 +365,38 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
     );
   }
 
-  Widget _vodGroupTile(String title, String key, int count) {
+  Widget _vodGroupTile(String title, String key, int count, {IptvVodItem? firstItem}) {
     final selected = _selectedGroup == key;
-    return FocusableButton(
-      focusNode: key == '__all__' ? _groupFocus : null,
-      autofocus: key == '__all__',
-      focusBorderRadius: 8,
-      onNavigateRight: () {
-        _firstPosterFocus.requestFocus();
-      },
-      onPressed: () {
-        setState(() {
-          _selectedGroup = key;
-          _focusedItem = null;
-        });
+    void choose({required bool hidePanel}) {
+      setState(() {
+        _selectedGroup = key;
+        _focusedItem = firstItem == null ? null : (_detailsCache[firstItem.stableKey] ?? firstItem);
+        if (hidePanel) _showGroups = false;
+      });
+      if (firstItem != null) _scheduleDetails(firstItem);
+      if (hidePanel) {
         WidgetsBinding.instance.addPostFrameCallback((_) {
           if (mounted) _firstPosterFocus.requestFocus();
         });
+      }
+    }
+    return FocusableButton(
+      focusNode: selected ? _groupFocus : null,
+      autofocus: selected,
+      focusBorderRadius: 8,
+      onFocusChange: (focused) {
+        if (focused && _selectedGroup != key) choose(hidePanel: false);
       },
+      onNavigateRight: () => choose(hidePanel: true),
+      onPressed: () => choose(hidePanel: true),
       child: Container(
         margin: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
         padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
         decoration: BoxDecoration(
-          color: selected
-            ? Theme.of(context).colorScheme.secondaryContainer
-            : Colors.transparent,
+          color: selected ? Theme.of(context).colorScheme.secondaryContainer : Colors.transparent,
           borderRadius: BorderRadius.circular(8),
-          border: Border.all(
-            color: selected
-              ? Theme.of(context).colorScheme.primary.withValues(alpha: .55)
-              : Colors.transparent,
-          ),
+          border: Border.all(color: selected
+            ? Theme.of(context).colorScheme.primary.withValues(alpha: .55) : Colors.transparent),
         ),
         child: Row(children: [
           Expanded(child: Text(title, maxLines: 2, overflow: TextOverflow.ellipsis)),
@@ -429,7 +408,7 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
   }
 
   Widget _vodSpotlight(IptvVodItem item) {
-    final backdrop = item.backdropUrl?.trim().isNotEmpty == true ? item.backdropUrl : item.posterUrl;
+    final backdrop = item.backdropUrl?.trim().isNotEmpty == true ? item.backdropUrl : null;
     return SizedBox(
       height: 176,
       child: Stack(fit: StackFit.expand, children: [
