@@ -22,6 +22,11 @@ class FocusableButton extends StatefulWidget {
 
   /// Whether to use background color instead of border for focus indicator.
   final bool useBackgroundFocus;
+  final ValueChanged<bool>? onFocusChange;
+  final double focusBorderRadius;
+  final double focusScale;
+  final Color? focusColor;
+  final bool useFocusGlow;
 
   const FocusableButton({
     super.key,
@@ -35,7 +40,7 @@ class FocusableButton extends StatefulWidget {
     this.onNavigateRight,
     this.onBack,
     this.autoScroll = true,
-    this.useBackgroundFocus = false,
+    this.useBackgroundFocus = false,\n    this.onFocusChange,\n    this.focusBorderRadius = 100,\n    this.focusScale = 1.02,\n    this.focusColor,\n    this.useFocusGlow = false,
   });
 
   @override
@@ -58,10 +63,10 @@ class _FocusableButtonState extends State<FocusableButton> {
       focusNode: widget.focusNode,
       canRequestFocus: enabled,
       disableScale: true,
-      borderRadius: 100,
-      useBackgroundFocus: widget.useBackgroundFocus,
+      borderRadius: widget.focusBorderRadius,
+      useBackgroundFocus: widget.useBackgroundFocus,\n      focusColor: widget.focusColor,\n      focusScale: widget.focusScale,\n      useFocusGlow: widget.useFocusGlow,
       descendantsAreFocusable: false,
-      onFocusChange: (f) => setState(() => _isFocused = f),
+      onFocusChange: (f) { setState(() => _isFocused = f); widget.onFocusChange?.call(f); },
       autoScroll: widget.autoScroll,
       onSelect: widget.onPressed,
       onNavigateUp: widget.onNavigateUp,
