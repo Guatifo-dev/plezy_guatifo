@@ -233,85 +233,153 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
                 ]),
               ));
             }
-            return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-              // Categories stay in a compact horizontal rail at the top.
-              SizedBox(
-                height: 58,
-                child: ListView(
-                  scrollDirection: Axis.horizontal,
-                  padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 6),
-                  children: [
-                    _vodGroupChip('Todas', '__all__', allItems.length),
-                    for (final group in groups)
-                      _vodGroupChip(group, group, allItems.where((item) =>
-                        (item.categoryName?.trim().isNotEmpty == true ? item.categoryName!.trim() : 'Sin categoría') == group).length),
-                  ],
-                ),
-              ),
-              if (_searchQuery.isNotEmpty)
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(20, 0, 20, 6),
-                  child: Row(children: [
-                    Expanded(child: Text('Búsqueda: “$_searchQuery” · ${visibleItems.length} resultados',
-                      maxLines: 1, overflow: TextOverflow.ellipsis)),
-                    IconButton(onPressed: () => setState(() => _searchQuery = ''),
-                      icon: const Icon(Icons.close), tooltip: 'Limpiar búsqueda'),
-                  ]),
-                ),
-              if (selected != null) _vodSpotlight(selected),
-              Expanded(child: visibleItems.isEmpty
-                ? Center(child: Text(_searchQuery.isNotEmpty ? 'No hay resultados para esta búsqueda.' : 'Este grupo no contiene títulos.'))
-                : GridView.builder(
-                    clipBehavior: Clip.none,
-                    padding: const EdgeInsets.fromLTRB(20, 12, 20, 24),
-                    gridDelegate: const SliverGridDelegateWithMaxCrossAxisExtent(
-                      maxCrossAxisExtent: 148,
-                      childAspectRatio: 0.61,
-                      crossAxisSpacing: 18,
-                      mainAxisSpacing: 18,
+            return Row(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                // The selected content type owns a full-height category rail
+                // on the left. Movie groups and series groups remain isolated.
+                SizedBox(
+                  width: 280,
+                  child: DecoratedBox(
+                    decoration: BoxDecoration(
+                      color: Theme.of(context).colorScheme.surfaceContainerLow,
+                      border: Border(
+                        right: BorderSide(color: Theme.of(context).dividerColor.withValues(alpha: .35)),
+                      ),
                     ),
-                    itemCount: visibleItems.length,
-                    itemBuilder: (context, index) {
-                      final item = visibleItems[index];
-                      return FocusableButton(
-                        focusNode: index == 0 ? _firstPosterFocus : null,
-                        autofocus: index == 0,
-                        focusBorderRadius: 8,
-                        focusScale: 1.075,
-                        focusColor: Colors.white,
-                        useFocusGlow: true,
-                        enableFocusScale: true,
-                        onFocusChange: (focused) {
-                          if (focused && mounted && _focusedItem?.stableKey != item.stableKey) {
-                            setState(() => _focusedItem = item);
-                          }
-                        },
-                        onPressed: () => setState(() {
-                          _focusedItem = item;
-                        }),
-                        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                          Expanded(child: ClipRRect(
-                            borderRadius: BorderRadius.circular(7),
-                            child: item.posterUrl == null
-                              ? Container(
-                                  width: double.infinity,
-                                  color: Theme.of(context).colorScheme.surfaceContainerHighest,
-                                  child: const Center(child: Icon(Icons.movie, size: 34)),
-                                )
-                              : Image.network(item.posterUrl!, fit: BoxFit.cover, width: double.infinity,
-                                  errorBuilder: (_, __, ___) => Container(
-                                    color: Theme.of(context).colorScheme.surfaceContainerHighest,
-                                    child: const Center(child: Icon(Icons.broken_image)),
-                                  )),
-                          )),
-                          const SizedBox(height: 6),
-                          Text(item.title, maxLines: 2, overflow: TextOverflow.ellipsis,
-                            style: Theme.of(context).textTheme.bodyMedium),
-                        ]),
-                      );
-                    },
-                  )),
-            ]);
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        Padding(
+                          padding: const EdgeInsets.fromLTRB(16, 14, 12, 10),
+                          child: Text(
+                            _tab == 0 ? 'Grupos de películas' : 'Grupos de series',
+                            style: Theme.of(context).textTheme.titleMedium,
+                          ),
+                        ),
+                        Expanded(
+                          child: ListView(
+                            padding: const EdgeInsets.only(bottom: 12),
+                            children: [
+                              _vodGroupTile(
+                                'Todas las ${_tab == 0 ? 'películas' : 'series'}',
+                                '__all__',
+                                allItems.length,
+                              ),
+                              for (final group in groups)
+                                _vodGroupTile(
+                                  group,
+                                  group,
+                                  allItems.where((item) =>
+                                    (item.categoryName?.trim().isNotEmpty == true
+                                      ? item.categoryName!.trim()
+                                      : 'Sin categoría') == group).length,
+                                ),
+                            ],
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      if (_searchQuery.isNotEmpty)
+                        Padding(
+                          padding: const EdgeInsets.fromLTRB(20, 4, 20, 4),
+                          child: Row(children: [
+                            Expanded(child: Text(
+                              'Búsqueda: “$_searchQuery” · ${visibleItems.length} resultados',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                            )),
+                            IconButton(
+                              onPressed: () => setState(() => _searchQuery = ''),
+                              icon: const Icon(Icons.close),
+                              tooltip: 'Limpiar búsqueda',
+                            ),
+                          ]),
+                        ),
+                      // The spotlight is driven by poster focus, not by OK/select.
+                      if (selected != null) _vodSpotlight(selected),
+                      Expanded(
+                        child: visibleItems.isEmpty
+                          ? Center(child: Text(
+                              _searchQuery.isNotEmpty
+                                ? 'No hay resultados para esta búsqueda.'
+                                : 'Este grupo no contiene títulos.',
+                            ))
+                          : GridView.builder(
+                              clipBehavior: Clip.none,
+                              padding: const EdgeInsets.fromLTRB(20, 12, 20, 24),
+                              gridDelegate: const SliverGridDelegateWithMaxCrossAxisExtent(
+                                maxCrossAxisExtent: 148,
+                                childAspectRatio: 0.61,
+                                crossAxisSpacing: 18,
+                                mainAxisSpacing: 18,
+                              ),
+                              itemCount: visibleItems.length,
+                              itemBuilder: (context, index) {
+                                final item = visibleItems[index];
+                                return FocusableButton(
+                                  focusNode: index == 0 ? _firstPosterFocus : null,
+                                  autofocus: index == 0,
+                                  focusBorderRadius: 8,
+                                  focusScale: 1.075,
+                                  focusColor: Colors.white,
+                                  useFocusGlow: true,
+                                  enableFocusScale: true,
+                                  onFocusChange: (focused) {
+                                    if (focused && mounted &&
+                                        _focusedItem?.stableKey != item.stableKey) {
+                                      setState(() => _focusedItem = item);
+                                    }
+                                  },
+                                  // OK is intentionally not wired to details yet.
+                                  onPressed: () {},
+                                  child: Column(
+                                    crossAxisAlignment: CrossAxisAlignment.start,
+                                    children: [
+                                      Expanded(
+                                        child: ClipRRect(
+                                          borderRadius: BorderRadius.circular(7),
+                                          child: item.posterUrl == null
+                                            ? Container(
+                                                width: double.infinity,
+                                                color: Theme.of(context).colorScheme.surfaceContainerHighest,
+                                                child: const Center(child: Icon(Icons.movie, size: 34)),
+                                              )
+                                            : Image.network(
+                                                item.posterUrl!,
+                                                fit: BoxFit.cover,
+                                                width: double.infinity,
+                                                errorBuilder: (_, __, ___) => Container(
+                                                  color: Theme.of(context).colorScheme.surfaceContainerHighest,
+                                                  child: const Center(child: Icon(Icons.broken_image)),
+                                                ),
+                                              ),
+                                        ),
+                                      ),
+                                      const SizedBox(height: 6),
+                                      Text(
+                                        item.title,
+                                        maxLines: 2,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: Theme.of(context).textTheme.bodyMedium,
+                                      ),
+                                    ],
+                                  ),
+                                );
+                              },
+                            ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            );
           },
         )),
       ]),
