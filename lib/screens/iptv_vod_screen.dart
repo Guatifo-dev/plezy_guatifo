@@ -280,6 +280,7 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
                         focusScale: 1.075,
                         focusColor: Colors.white,
                         useFocusGlow: true,
+                        enableFocusScale: true,
                         onFocusChange: (focused) {
                           if (focused && mounted && _focusedItem?.stableKey != item.stableKey) {
                             setState(() => _focusedItem = item);
