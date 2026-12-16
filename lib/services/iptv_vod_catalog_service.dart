@@ -7,44 +7,84 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../models/iptv_vod_item.dart';
 import 'iptv_vod_parser.dart';
 
-/// Loads and caches VOD independently of the live-channel snapshot and EPG.
+/// Loads IPTV VOD separately from live TV and Plex.
 class IptvVodCatalogService {
   static const _cachePrefix = 'vision_iptv_vod_cache_';
+  static const selectionKey = 'vision_iptv_vod_group_selection';
 
   Future<List<IptvVodItem>> load({bool refresh = false}) async {
     final prefs = await SharedPreferences.getInstance();
     final sources = _sources(prefs);
+    final selections = _selections(prefs);
     final all = <IptvVodItem>[];
     for (final source in sources) {
       final id = source['id'] ?? '';
       if (id.isEmpty) continue;
+      final selected = selections[id];
+      // Never import a provider's entire VOD catalogue implicitly.
+      if (selected == null) continue;
       final cacheKey = '$_cachePrefix$id';
+      List<IptvVodItem> parsed;
       if (!refresh) {
         final cached = prefs.getString(cacheKey);
-        if (cached != null) {
-          try {
-            final rows = jsonDecode(cached) as List;
-            all.addAll(rows.map((row) =>
-                IptvVodItem.fromJson(Map<String, Object?>.from(row as Map))));
-            continue;
-          } catch (_) {}
+        try {
+          parsed = cached == null ? await _loadSource(source) :
+            (jsonDecode(cached) as List).map((row) =>
+              IptvVodItem.fromJson(Map<String, Object?>.from(row as Map))).toList();
+        } catch (_) {
+          parsed = await _loadSource(source);
         }
+      } else {
+        parsed = await _loadSource(source);
       }
-      try {
-        final parsed = await _loadSource(source);
-        await prefs.setString(cacheKey,
-            jsonEncode(parsed.map((item) => item.toJson()).toList()));
-        all.addAll(parsed);
-      } catch (_) {
-        final cached = prefs.getString(cacheKey);
-        if (cached == null) rethrow;
-        final rows = jsonDecode(cached) as List;
-        all.addAll(rows.map((row) =>
-            IptvVodItem.fromJson(Map<String, Object?>.from(row as Map))));
-      }
+      final filtered = _filter(parsed, selected);
+      await prefs.setString(cacheKey, jsonEncode(filtered.map((item)=>item.toJson()).toList()));
+      all.addAll(filtered);
     }
     return all;
   }
+
+  /// Retrieves category names only, without importing movie/show entries.
+  Future<Map<String, Map<String, List<String>>>> loadGroups() async {
+    final prefs = await SharedPreferences.getInstance();
+    final result = <String, Map<String, List<String>>>{};
+    for (final source in _sources(prefs)) {
+      final id = source['id'] ?? '';
+      if (id.isEmpty) continue;
+      try {
+        result[id] = await _loadSourceGroups(source);
+      } catch (_) {
+        result[id] = {'movie': <String>[], 'series': <String>[]};
+      }
+    }
+    return result;
+  }
+
+  Future<void> saveSelections(Map<String, Map<String, List<String>>> value) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(selectionKey, jsonEncode(value));
+    for (final source in _sources(prefs)) {
+      final id = source['id'] ?? '';
+      if (id.isNotEmpty) await prefs.remove('$_cachePrefix$id');
+    }
+  }
+
+  Map<String, Map<String, List<String>>> _selections(SharedPreferences prefs) {
+    try {
+      final raw = jsonDecode(prefs.getString(selectionKey) ?? '{}') as Map;
+      return raw.map((key, value) {
+        final map = value as Map;
+        return MapEntry('$key', {
+          'movie': (map['movie'] as List? ?? const []).whereType<String>().toList(),
+          'series': (map['series'] as List? ?? const []).whereType<String>().toList(),
+        });
+      });
+    } catch (_) { return {}; }
+  }
+
+  List<IptvVodItem> _filter(List<IptvVodItem> items, Map<String,List<String>> selected) =>
+    items.where((item) => (selected[item.kind == IptvVodKind.movie ? 'movie' : 'series'] ?? const [])
+      .contains(item.categoryName ?? '')).toList(growable:false);
 
   List<Map<String, String>> _sources(SharedPreferences prefs) {
     try {
@@ -53,10 +93,34 @@ class IptvVodCatalogService {
           .where((entry) => entry['active'] != 'false').toList();
     } catch (_) {
       final url = prefs.getString('vision_iptv_url') ?? '';
-      return url.isEmpty ? [] : [
-        {'url': url, 'id': url.hashCode.toString(), 'type': 'm3u'}
-      ];
+      return url.isEmpty ? [] : [{'url': url, 'id': url.hashCode.toString(), 'type': 'm3u'}];
     }
+  }
+
+  Future<Map<String,List<String>>> _loadSourceGroups(Map<String,String> source) async {
+    final url = Uri.parse(source['url'] ?? '');
+    final client = http.Client();
+    try {
+      if (source['type'] == 'xc') {
+        final user=source['user']??'', password=source['password']??'';
+        if(user.isEmpty||password.isEmpty) throw StateError('Credenciales Xtream incompletas');
+        Future<dynamic> api(String action) async {
+          final uri=url.replace(path:'${url.path.replaceFirst(RegExp(r'/+$'), '')}/player_api.php',
+            queryParameters:{'username':user,'password':password,'action':action});
+          final response=await client.get(uri).timeout(const Duration(seconds:45));
+          if(response.statusCode!=200) throw HttpException('HTTP ${response.statusCode}');
+          return jsonDecode(response.body);
+        }
+        List<String> names(dynamic rows) => rows is List ? rows.whereType<Map>()
+          .map((row)=>'${row['category_name']??''}'.trim()).where((v)=>v.isNotEmpty).toSet().toList()..sort((a,b)=>a.toLowerCase().compareTo(b.toLowerCase())) : <String>[];
+        final movies=names(await api('get_vod_categories'));
+        final series=names(await api('get_series_categories'));
+        return {'movie':movies,'series':series};
+      }
+      final response=await client.get(url).timeout(const Duration(seconds:90));
+      if(response.statusCode!=200) throw HttpException('HTTP ${response.statusCode}');
+      return IptvVodParser.parseM3uGroups(response.body);
+    } finally { client.close(); }
   }
 
   Future<List<IptvVodItem>> _loadSource(Map<String, String> source) async {
@@ -64,45 +128,32 @@ class IptvVodCatalogService {
     final client = http.Client();
     try {
       if (source['type'] == 'xc') {
-        final user = source['user'] ?? '';
-        final password = source['password'] ?? '';
-        if (user.isEmpty || password.isEmpty) return const [];
+        final user=source['user']??'', password=source['password']??'';
+        if(user.isEmpty||password.isEmpty)return const [];
         Future<dynamic> api(String action) async {
-          final uri = url.replace(path:
-              '${url.path.replaceFirst(RegExp(r'/+$'), '')}/player_api.php',
-              queryParameters: {'username': user, 'password': password, 'action': action});
-          final response = await client.get(uri).timeout(const Duration(seconds: 60));
-          if (response.statusCode != 200) throw HttpException('HTTP ${response.statusCode}');
+          final uri=url.replace(path:'${url.path.replaceFirst(RegExp(r'/+$'), '')}/player_api.php',
+            queryParameters:{'username':user,'password':password,'action':action});
+          final response=await client.get(uri).timeout(const Duration(seconds:60));
+          if(response.statusCode!=200) throw HttpException('HTTP ${response.statusCode}');
           return jsonDecode(response.body);
         }
-        final movieCategories = await api('get_vod_categories');
-        final seriesCategories = await api('get_series_categories');
-        final movies = await api('get_vod_streams');
-        final series = await api('get_series');
-        Map<String, String> names(dynamic rows) {
-          final result = <String, String>{};
-          if (rows is List) for (final row in rows) {
-            if (row is Map) result['${row['category_id']}'] =
-                '${row['category_name'] ?? ''}';
-          }
+        final movieCategories=await api('get_vod_categories');
+        final seriesCategories=await api('get_series_categories');
+        final movies=await api('get_vod_streams');
+        final series=await api('get_series');
+        Map<String,String> names(dynamic rows) {
+          final result=<String,String>{};
+          if(rows is List) for(final row in rows) { if(row is Map) result['${row['category_id']}']='${row['category_name']??''}'; }
           return result;
         }
         return [
-          ...IptvVodParser.parseXtreamMovies(movies is List ? movies : [],
-              sourceId: source['id'] ?? '', baseUrl: url.toString(),
-              username: user, password: password,
-              categories: names(movieCategories)),
-          ...IptvVodParser.parseXtreamSeries(series is List ? series : [],
-              sourceId: source['id'] ?? '', baseUrl: url.toString(),
-              username: user, password: password,
-              categories: names(seriesCategories)),
+          ...IptvVodParser.parseXtreamMovies(movies is List?movies:[],sourceId:source['id']??'',baseUrl:url.toString(),username:user,password:password,categories:names(movieCategories)),
+          ...IptvVodParser.parseXtreamSeries(series is List?series:[],sourceId:source['id']??'',baseUrl:url.toString(),username:user,password:password,categories:names(seriesCategories)),
         ];
       }
-      final response = await client.get(url).timeout(const Duration(seconds: 90));
-      if (response.statusCode != 200) throw HttpException('HTTP ${response.statusCode}');
-      return IptvVodParser.parseM3u(response.body, sourceId: source['id'] ?? '');
-    } finally {
-      client.close();
-    }
+      final response=await client.get(url).timeout(const Duration(seconds:90));
+      if(response.statusCode!=200) throw HttpException('HTTP ${response.statusCode}');
+      return IptvVodParser.parseM3u(response.body,sourceId:source['id']??'');
+    } finally { client.close(); }
   }
 }
