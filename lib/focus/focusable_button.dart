@@ -40,7 +40,12 @@ class FocusableButton extends StatefulWidget {
     this.onNavigateRight,
     this.onBack,
     this.autoScroll = true,
-    this.useBackgroundFocus = false,\n    this.onFocusChange,\n    this.focusBorderRadius = 100,\n    this.focusScale = 1.02,\n    this.focusColor,\n    this.useFocusGlow = false,
+    this.useBackgroundFocus = false,
+    this.onFocusChange,
+    this.focusBorderRadius = 100,
+    this.focusScale = 1.02,
+    this.focusColor,
+    this.useFocusGlow = false,
   });
 
   @override
@@ -64,7 +69,10 @@ class _FocusableButtonState extends State<FocusableButton> {
       canRequestFocus: enabled,
       disableScale: true,
       borderRadius: widget.focusBorderRadius,
-      useBackgroundFocus: widget.useBackgroundFocus,\n      focusColor: widget.focusColor,\n      focusScale: widget.focusScale,\n      useFocusGlow: widget.useFocusGlow,
+      useBackgroundFocus: widget.useBackgroundFocus,
+      focusColor: widget.focusColor,
+      focusScale: widget.focusScale,
+      useFocusGlow: widget.useFocusGlow,
       descendantsAreFocusable: false,
       onFocusChange: (f) { setState(() => _isFocused = f); widget.onFocusChange?.call(f); },
       autoScroll: widget.autoScroll,
