@@ -506,7 +506,6 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
                                   },
                                 ),
                               ),
-                        ),
                       ],
                     );
                   }),
@@ -525,10 +524,12 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
     final selected = _selectedGroup == key;
     void choose({required bool hidePanel}) {
       final changedGroup = _selectedGroup != key;
+      final remembered = _lastFocusedItemByGroup[key];
+      final restoreItem = remembered == null
+          ? firstItem
+          : groupItems.where((entry) => entry.stableKey == remembered.stableKey).firstOrNull ?? firstItem;
       setState(() {
         _selectedGroup = key;
-        final remembered = _lastFocusedItemByGroup[key];
-        final restoreItem = remembered == null ? firstItem : groupItems.where((entry) => entry.stableKey == remembered.stableKey).firstOrNull ?? firstItem;
         _focusedItem = restoreItem == null ? null : (_detailsCache[restoreItem.stableKey] ?? restoreItem);
         if (hidePanel) _showGroups = false;
       });
