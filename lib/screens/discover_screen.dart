@@ -805,14 +805,6 @@ class _DiscoverScreenState extends State<DiscoverScreen>
     if (_liveItems.isNotEmpty) hubs.add(MediaHub(id: 'discover.iptv', title: 'TV en vivo (Favoritos)', type: 'episode', size: _liveItems.length, more: false, items: _liveItems));
     if(_sportsItems.isNotEmpty)hubs.add(MediaHub(id:'discover.sports',title:_sportsDays==1?'Deportes hoy':'Próximos eventos deportivos',type:'movie',size:_sportsItems.length,more:false,items:_sportsItems));
     if(_recordingItems.isNotEmpty)hubs.add(MediaHub(id:'discover.recordings',title:'Grabaciones',type:'movie',size:_recordingItems.length,more:false,items:_recordingItems));
-    hubs.add(MediaHub(
-      id: 'discover.iptv_vod',
-      title: 'Películas y series IPTV',
-      type: 'movie',
-      size: 1,
-      more: false,
-      items: [MediaItem.plex(id: 'iptv-vod:open-catalog', kind: MediaKind.movie, title: 'Abrir catálogo IPTV')],
-    ));
     _tvBrowseHubsCache = hubs;
     _tvBrowseHubsCacheKey = key;
     return hubs;
@@ -2219,17 +2211,11 @@ class _DiscoverScreenState extends State<DiscoverScreen>
       continueCycleInterval: Duration(seconds: _continueCycleSeconds),
       focusMemory: _hubFocusMemory,
       showServerName: showServerName,
-      iconForHub: (hub, _) => hub.id == 'discover.iptv' ? Icons.tv : hub.id == 'discover.iptv_vod' ? Icons.video_library_outlined : hub.id=='discover.recordings'?Icons.video_library:hub.id=='discover.sports'?Icons.sports_soccer:hubIconFor(hub),
+      iconForHub: (hub, _) => hub.id == 'discover.iptv' ? Icons.tv : hub.id=='discover.recordings'?Icons.video_library:hub.id=='discover.sports'?Icons.sports_soccer:hubIconFor(hub),
       onFocusedItemChanged: _focusLiveOrMedia,
       onRailFocusLost: _leaveLiveRow,
       onLongPressItem: (item){if(item.id.startsWith('recording:')){unawaited(_manageRecordingItem(item));}else{_openSynopsisPanel(item);}},
       onActivateItem: (hub, item) async {
-        if (hub.id == 'discover.iptv_vod') {
-          await Navigator.of(context).push(MaterialPageRoute<void>(
-            builder: (_) => const IptvVodScreen(),
-          ));
-          return true;
-        }
         if (hub.id == 'discover.iptv') return _activateLiveItem(item);
         if(hub.id=='discover.sports')return _activateSport(hub,item);
         if(hub.id=='discover.recordings')return _activateRecordingItem(hub,item);
