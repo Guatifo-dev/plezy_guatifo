@@ -311,9 +311,13 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
                 ]),
               ));
             }
-            return Row(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
+            return Stack(
+              fit: StackFit.expand,
               children: [
+                if (selected != null) Positioned.fill(child: _vodSpotlight(selected)),
+                Row(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
                 AnimatedContainer(
                   duration: const Duration(milliseconds: 180),
                   curve: Curves.easeOut,
@@ -343,17 +347,13 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
                 ),
                 Expanded(
                   child: LayoutBuilder(builder: (context, panelConstraints) {
-                    final headerHeight = (panelConstraints.maxHeight * 0.56).clamp(230.0, 410.0);
-                    final posterWidth = ((panelConstraints.maxWidth - 20 - 4 * 14) / 5).clamp(92.0, 142.0);
-                    final gridRowHeight = posterWidth * 1.5 + 34;
+                    final posterWidth = ((panelConstraints.maxWidth - 40 - 6 * 12) / 7).clamp(72.0, 118.0);
+                    final gridRowHeight = posterWidth * 1.5 + 42;
+                    final infoAreaHeight = panelConstraints.maxHeight * 0.55;
                     return Column(
                       crossAxisAlignment: CrossAxisAlignment.stretch,
                       children: [
-                        if (selected != null)
-                          SizedBox(
-                            height: headerHeight,
-                            child: _vodSpotlight(selected),
-                          ),
+                        SizedBox(height: infoAreaHeight),
                         Expanded(
                           child: visibleItems.isEmpty
                             ? Center(child: Text(_searchQuery.isNotEmpty
@@ -450,6 +450,8 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
                     );
                   }),
                 ),
+                  ],
+                ),
               ],
             );
           },
@@ -513,7 +515,8 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
       title: _displayVodName(item.title),
       summary: item.plot,
       year: item.year,
-      thumbPath: item.posterUrl,
+      // Do not show the poster as a temporary fanart candidate.
+      thumbPath: null,
       artPath: item.backdropUrl,
       backdropPaths: item.backdropUrl == null ? const [] : [item.backdropUrl!],
       durationMs: item.durationSeconds == null ? null : item.durationSeconds! * 1000,
