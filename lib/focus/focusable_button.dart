@@ -27,6 +27,7 @@ class FocusableButton extends StatefulWidget {
   final double focusScale;
   final Color? focusColor;
   final bool useFocusGlow;
+  final bool enableFocusScale;
 
   const FocusableButton({
     super.key,
@@ -46,6 +47,7 @@ class FocusableButton extends StatefulWidget {
     this.focusScale = 1.02,
     this.focusColor,
     this.useFocusGlow = false,
+    this.enableFocusScale = false,
   });
 
   @override
@@ -67,7 +69,7 @@ class _FocusableButtonState extends State<FocusableButton> {
       autofocus: widget.autofocus && enabled,
       focusNode: widget.focusNode,
       canRequestFocus: enabled,
-      disableScale: true,
+      disableScale: !widget.enableFocusScale,
       borderRadius: widget.focusBorderRadius,
       useBackgroundFocus: widget.useBackgroundFocus,
       focusColor: widget.focusColor,
