@@ -77,6 +77,34 @@ class IptvVodParser {
     };
   }
 
+  /// Returns M3U VOD groups separately for movies and series.
+  static Map<String, List<String>> parseM3uGroups(String content) {
+    final movies = <String>{};
+    final series = <String>{};
+    String? pendingInfo;
+    for (final raw in const LineSplitter().convert(content)) {
+      final line = raw.trim();
+      if (line.startsWith('#EXTINF:')) {
+        pendingInfo = line;
+      } else if (line.isNotEmpty && !line.startsWith('#') && pendingInfo != null) {
+        final info = pendingInfo!;
+        pendingInfo = null;
+        final uri = Uri.tryParse(line);
+        if (uri == null || !uri.hasScheme || !_isM3uVod(info, uri)) continue;
+        final group = _nullableString(_attributes(info)['group-title']);
+        if (group == null) continue;
+        if (_m3uKind(info) == IptvVodKind.series) {
+          series.add(group);
+        } else {
+          movies.add(group);
+        }
+      }
+    }
+    List<String> sorted(Set<String> values) => values.toList()
+      ..sort((a, b) => a.toLowerCase().compareTo(b.toLowerCase()));
+    return {'movie': sorted(movies), 'series': sorted(series)};
+  }
+
   static IptvVodKind _m3uKind(String info) {
     final attrs = _attributes(info);
     final type = (attrs['type'] ?? '').toLowerCase();
