@@ -805,6 +805,14 @@ class _DiscoverScreenState extends State<DiscoverScreen>
     if (_liveItems.isNotEmpty) hubs.add(MediaHub(id: 'discover.iptv', title: 'TV en vivo (Favoritos)', type: 'episode', size: _liveItems.length, more: false, items: _liveItems));
     if(_sportsItems.isNotEmpty)hubs.add(MediaHub(id:'discover.sports',title:_sportsDays==1?'Deportes hoy':'Próximos eventos deportivos',type:'movie',size:_sportsItems.length,more:false,items:_sportsItems));
     if(_recordingItems.isNotEmpty)hubs.add(MediaHub(id:'discover.recordings',title:'Grabaciones',type:'movie',size:_recordingItems.length,more:false,items:_recordingItems));
+    hubs.add(MediaHub(
+      id: 'discover.iptv_vod',
+      title: 'Películas y series IPTV',
+      type: 'movie',
+      size: 1,
+      more: false,
+      items: [MediaItem.plex(id: 'iptv-vod:open-catalog', kind: MediaKind.movie, title: 'Abrir catálogo IPTV')],
+    ));
     _tvBrowseHubsCache = hubs;
     _tvBrowseHubsCacheKey = key;
     return hubs;
@@ -2092,22 +2100,6 @@ class _DiscoverScreenState extends State<DiscoverScreen>
                   );
                 },
               ),
-              SliverToBoxAdapter(
-                child: Padding(
-                  padding: const EdgeInsets.fromLTRB(20, 12, 20, 8),
-                  child: Card(
-                    child: ListTile(
-                      leading: const Icon(Icons.video_library_outlined, size: 30),
-                      title: const Text('Películas y series IPTV'),
-                      subtitle: const Text('Catálogo independiente de TV en directo y Plex'),
-                      trailing: const Icon(Icons.chevron_right),
-                      onTap: () => Navigator.of(context).push(MaterialPageRoute<void>(
-                        builder: (_) => const IptvVodScreen(),
-                      )),
-                    ),
-                  ),
-                ),
-              ),
               if (_isLoading) LoadingIndicatorBox.sliver,
               if (_errorMessage != null) SliverErrorState(message: _errorMessage!, onRetry: _discover.load),
               if (!_isLoading && _errorMessage == null) ...[
@@ -2232,6 +2224,12 @@ class _DiscoverScreenState extends State<DiscoverScreen>
       onRailFocusLost: _leaveLiveRow,
       onLongPressItem: (item){if(item.id.startsWith('recording:')){unawaited(_manageRecordingItem(item));}else{_openSynopsisPanel(item);}},
       onActivateItem: (hub, item) async {
+        if (hub.id == 'discover.iptv_vod') {
+          await Navigator.of(context).push(MaterialPageRoute<void>(
+            builder: (_) => const IptvVodScreen(),
+          ));
+          return true;
+        }
         if (hub.id == 'discover.iptv') return _activateLiveItem(item);
         if(hub.id=='discover.sports')return _activateSport(hub,item);
         if(hub.id=='discover.recordings')return _activateRecordingItem(hub,item);
@@ -2374,18 +2372,6 @@ class _DiscoverScreenState extends State<DiscoverScreen>
               bottom: 0,
               child: _cachedTvBrowseRail(browseHubs, showServerName: showServerNameOnHubs || hubsSpanMultipleServers),
             ),
-          Positioned(
-            top: MediaQuery.paddingOf(context).top + 82,
-            right: 28,
-            child: FilledButton.icon(
-              autofocus: false,
-              onPressed: () => Navigator.of(context).push(MaterialPageRoute<void>(
-                builder: (_) => const IptvVodScreen(),
-              )),
-              icon: const Icon(Icons.video_library_outlined),
-              label: const Text('Películas y series IPTV'),
-            ),
-          ),
           _cachedTvToolbarOverlay(),
           if (_switchingProfile) const ProfileSwitchingOverlay(),
           if (_synopsisPanelItem != null) _buildSynopsisPanel(_synopsisPanelItem!),
