@@ -21,6 +21,38 @@ https://cdn.example/live/index.m3u8
     });
   });
 
+
+    test('lists M3U VOD groups separately for movies and series', () {
+      const playlist = '''
+#EXTM3U
+#EXTINF:-1 group-title="ES - Películas",Película
+https://cdn.example/movie.mp4
+#EXTINF:-1 group-title="EN - Movies",Film
+https://cdn.example/film.mkv
+#EXTINF:-1 group-title="ES - Series",Serie
+https://cdn.example/episode.mp4
+#EXTINF:-1 group-title="Deportes",Canal
+https://cdn.example/live/index.m3u8
+''';
+      final groups = IptvVodParser.parseM3uGroups(playlist);
+      expect(groups['movie'], containsAll(['ES - Películas', 'EN - Movies']));
+      expect(groups['series'], ['ES - Series']);
+    });
+
+    test('imports only selected M3U VOD groups', () {
+      const playlist = '''
+#EXTM3U
+#EXTINF:-1 group-title="ES - Películas",Película
+https://cdn.example/movie.mp4
+#EXTINF:-1 group-title="EN - Movies",Film
+https://cdn.example/film.mkv
+''';
+      final items = IptvVodParser.parseM3u(playlist, sourceId: 'lista-1',
+          allowedGroups: {'ES - Películas'});
+      expect(items, hasLength(1));
+      expect(items.single.title, 'Película');
+    });
+
   group('IptvVodParser Xtream', () {
     test('builds movie stream URLs and preserves category metadata', () {
       final items = IptvVodParser.parseXtreamMovies([
