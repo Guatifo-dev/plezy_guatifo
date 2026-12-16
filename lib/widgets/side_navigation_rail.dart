@@ -396,6 +396,8 @@ class SideNavigationRail extends StatefulWidget {
   final bool isReconnecting;
   final ValueChanged<NavigationTabId> onDestinationSelected;
   final ValueChanged<String> onLibrarySelected;
+  final VoidCallback? onIptvMovies;
+  final VoidCallback? onIptvSeries;
 
   /// Called when RIGHT arrow is pressed to navigate to content without selecting.
   final VoidCallback? onNavigateToContent;
@@ -418,6 +420,8 @@ class SideNavigationRail extends StatefulWidget {
     this.isReconnecting = false,
     required this.onDestinationSelected,
     required this.onLibrarySelected,
+    this.onIptvMovies,
+    this.onIptvSeries,
     this.onNavigateToContent,
     this.onFloatingPanelChanged,
     this.onReconnect,
@@ -467,6 +471,8 @@ class SideNavigationRailState extends State<SideNavigationRail> with MountedSetS
   }
 
   static const _kHome = 'home';
+  static const _kIptvMovies = 'iptvMovies';
+  static const _kIptvSeries = 'iptvSeries';
   static const _kExplore = 'explore';
   static const _kNowPlaying = 'nowPlaying';
   static const _kLibraries = 'libraries';
@@ -780,6 +786,8 @@ class SideNavigationRailState extends State<SideNavigationRail> with MountedSetS
         if (hasExplore) _kExplore,
         _kSearch,
       ],
+      if (widget.onIptvMovies != null) _kIptvMovies,
+      if (widget.onIptvSeries != null) _kIptvSeries,
       if (_showDownloads) _kDownloads,
       _kSettings,
       if (_showFullscreenToggle) _kFullscreen,
@@ -1072,6 +1080,30 @@ class SideNavigationRailState extends State<SideNavigationRail> with MountedSetS
                                         isSelected: widget.selectedTab == NavigationTabId.search,
                                         onTap: () => widget.onDestinationSelected(NavigationTabId.search),
                                         focusNode: _focusTracker.get(_kSearch),
+                                        isCollapsed: isCollapsed,
+                                      ),
+                                      const SizedBox(height: _itemGap),
+                                    ],
+                                    if (widget.onIptvMovies != null) ...[
+                                      _buildNavItem(
+                                        icon: Symbols.movie_rounded,
+                                        selectedIcon: Symbols.movie_rounded,
+                                        label: 'Películas IPTV',
+                                        isSelected: false,
+                                        onTap: widget.onIptvMovies!,
+                                        focusNode: _focusTracker.get(_kIptvMovies),
+                                        isCollapsed: isCollapsed,
+                                      ),
+                                      const SizedBox(height: _itemGap),
+                                    ],
+                                    if (widget.onIptvSeries != null) ...[
+                                      _buildNavItem(
+                                        icon: Symbols.tv_rounded,
+                                        selectedIcon: Symbols.tv_rounded,
+                                        label: 'Series IPTV',
+                                        isSelected: false,
+                                        onTap: widget.onIptvSeries!,
+                                        focusNode: _focusTracker.get(_kIptvSeries),
                                         isCollapsed: isCollapsed,
                                       ),
                                       const SizedBox(height: _itemGap),
