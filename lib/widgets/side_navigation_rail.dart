@@ -686,9 +686,7 @@ class SideNavigationRailState extends State<SideNavigationRail> with MountedSetS
   }) {
     return {
       _kHome,
-      if (widget.onIptvMovies != null) _kIptvMovies,
-      if (widget.onIptvSeries != null) _kIptvSeries,
-      if (hasNowPlaying _kNowPlaying,
+      if (hasNowPlaying) _kNowPlaying,
       _kLibraries,
       if (hasExplore) _kExplore,
       _kSearch,
@@ -790,6 +788,8 @@ class SideNavigationRailState extends State<SideNavigationRail> with MountedSetS
         if (hasExplore) _kExplore,
         _kSearch,
       ],
+      if (widget.onIptvMovies != null) _kIptvMovies,
+      if (widget.onIptvSeries != null) _kIptvSeries,
       if (_showDownloads) _kDownloads,
       _kSettings,
       if (_showFullscreenToggle) _kFullscreen,
