@@ -80,7 +80,7 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
     final metadata = MediaItem.plex(
       id: 'iptv:${item.stableKey}',
       kind: MediaKind.movie,
-      title: item.title,
+      title: _displayVodName(item.title),
       summary: item.plot,
       year: item.year,
       thumbPath: item.posterUrl,
@@ -126,7 +126,7 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
     }
   }
 
-  String _displayVodName(String value) => value.replaceFirst(RegExp(r'^ES\\s*-\\s*', caseSensitive: false), '').trim();
+  String _displayVodName(String value) => value.replaceFirst(RegExp(r'^ES\s*-\s*', caseSensitive: false), '').trim();
 
   List<IptvVodItem> _sortItems(List<IptvVodItem> values) {
     final result = List<IptvVodItem>.of(values);
@@ -321,7 +321,7 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
                 Expanded(
                   child: LayoutBuilder(builder: (context, panelConstraints) {
                     final headerHeight = (panelConstraints.maxHeight * 0.57).clamp(250.0, 430.0);
-                    final posterWidth = (panelConstraints.maxHeight * 0.205).clamp(112.0, 166.0);
+                    final posterWidth = (panelConstraints.maxHeight * 0.19).clamp(112.0, 166.0);
                     return Column(
                       crossAxisAlignment: CrossAxisAlignment.stretch,
                       children: [
@@ -341,14 +341,18 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
                                 itemBuilder: (context, index) {
                                   final item = visibleItems[index];
                                   return SizedBox(
-                                    width: posterWidth,
-                                    child: Padding(
-                                      padding: const EdgeInsets.only(right: 16),
-                                      child: Column(
-                                        crossAxisAlignment: CrossAxisAlignment.start,
-                                        children: [
-                                          Expanded(
-                                            child: FocusableButton(
+                                    width: posterWidth + 16,
+                                    child: Center(
+                                      child: Padding(
+                                        padding: const EdgeInsets.only(right: 16),
+                                        child: Column(
+                                          mainAxisSize: MainAxisSize.min,
+                                          crossAxisAlignment: CrossAxisAlignment.start,
+                                          children: [
+                                            SizedBox(
+                                              width: posterWidth,
+                                              height: posterWidth * 1.5,
+                                              child: FocusableButton(
                                               focusNode: index == 0 ? _firstPosterFocus : null,
                                               autofocus: false,
                                               autoScroll: true,
@@ -391,19 +395,21 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
                                                       ),
                                                 ),
                                               ),
+                                              ),
                                             ),
-                                          ),
-                                          const SizedBox(height: 5),
-                                          SizedBox(
-                                            height: 34,
-                                            child: Text(
+                                            const SizedBox(height: 5),
+                                            SizedBox(
+                                              width: posterWidth,
+                                              height: 34,
+                                              child: Text(
                                               _displayVodName(item.title),
                                               maxLines: 2,
                                               overflow: TextOverflow.ellipsis,
                                               style: Theme.of(context).textTheme.bodySmall?.copyWith(fontSize: 11.5),
                                             ),
-                                          ),
-                                        ],
+                                            ),
+                                          ],
+                                        ),
                                       ),
                                     ),
                                   );
