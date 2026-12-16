@@ -206,11 +206,13 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
     return Scaffold(
       extendBodyBehindAppBar: true,
       appBar: AppBar(
+        automaticallyImplyLeading: false,
+        leading: null,
         backgroundColor: Colors.transparent,
         surfaceTintColor: Colors.transparent,
         elevation: 0,
         scrolledUnderElevation: 0,
-        title: Text(_tab == 0 ? 'Películas IPTV' : 'Series IPTV'),
+        title: const SizedBox.shrink(),
         actions: [
           IconButton(
             tooltip: 'Buscar en todo el catálogo',
@@ -349,8 +351,8 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
                                   controller: _catalogScrollController,
                                   padding: const EdgeInsets.fromLTRB(20, 10, 20, 18),
                                   gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
-                                    crossAxisCount: 5,
-                                    crossAxisSpacing: 14,
+                                    crossAxisCount: 7,
+                                    crossAxisSpacing: 12,
                                     mainAxisSpacing: 12,
                                     mainAxisExtent: gridRowHeight,
                                   ),
@@ -372,7 +374,7 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
                                             focusColor: Colors.white,
                                             useFocusGlow: true,
                                             enableFocusScale: true,
-                                            onNavigateLeft: index % 5 == 0 ? _revealGroups : null,
+                                            onNavigateLeft: index % 7 == 0 ? _revealGroups : null,
                                             onFocusChange: (focused) {
                                               if (focused && mounted) {
                                                 if (_focusedItem?.stableKey != item.stableKey) {
@@ -411,7 +413,7 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
                                         const SizedBox(height: 5),
                                         SizedBox(
                                           width: posterWidth,
-                                          height: 29,
+                                          height: 40,
                                           child: Text(
                                             _displayVodName(item.title),
                                             maxLines: 2,
