@@ -2219,7 +2219,7 @@ class _DiscoverScreenState extends State<DiscoverScreen>
       continueCycleInterval: Duration(seconds: _continueCycleSeconds),
       focusMemory: _hubFocusMemory,
       showServerName: showServerName,
-      iconForHub: (hub, _) => hub.id == 'discover.iptv' ? Icons.tv : hub.id=='discover.recordings'?Icons.video_library:hub.id=='discover.sports'?Icons.sports_soccer:hubIconFor(hub),
+      iconForHub: (hub, _) => hub.id == 'discover.iptv' ? Icons.tv : hub.id == 'discover.iptv_vod' ? Icons.video_library_outlined : hub.id=='discover.recordings'?Icons.video_library:hub.id=='discover.sports'?Icons.sports_soccer:hubIconFor(hub),
       onFocusedItemChanged: _focusLiveOrMedia,
       onRailFocusLost: _leaveLiveRow,
       onLongPressItem: (item){if(item.id.startsWith('recording:')){unawaited(_manageRecordingItem(item));}else{_openSynopsisPanel(item);}},
