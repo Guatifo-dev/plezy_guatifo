@@ -1135,6 +1135,7 @@ class _MediaDetailScreenState extends State<MediaDetailScreen>
       mediaDetailRoute(
         metadata: movies[nextIndex],
         isOffline: widget.isOffline,
+        isIptv: widget.isIptv,
         movieBrowseItems: movies,
         onMovieSelectionChanged: widget.onMovieSelectionChanged,
         movieNavigationSession: widget.movieNavigationSession,
@@ -3759,7 +3760,7 @@ class _MediaDetailScreenState extends State<MediaDetailScreen>
         curve: Curves.easeInOutCubic,
         child: Focus(
         onKeyEvent: (node, event) {
-          if (event is KeyDownEvent && _playButtonFocusNode.hasFocus) {
+          if (event is KeyDownEvent && (_playButtonFocusNode.hasFocus || widget.isIptv)) {
             if (event.logicalKey == LogicalKeyboardKey.arrowUp) return KeyEventResult.handled;
             if (event.logicalKey == LogicalKeyboardKey.arrowLeft || event.logicalKey == LogicalKeyboardKey.arrowRight) {
               unawaited(_navigateToAdjacentMovie(event.logicalKey == LogicalKeyboardKey.arrowLeft ? -1 : 1));
@@ -4697,7 +4698,7 @@ class _MediaDetailScreenState extends State<MediaDetailScreen>
                          builder: (context, _) {
                            // The section label stays visible even when Play loses focus.
                            final movies = widget.movieBrowseItems;
-                           final showArrows = _playButtonFocusNode.hasFocus && movies != null && movies.length > 1;
+                           final showArrows = (widget.isIptv || _playButtonFocusNode.hasFocus) && movies != null && movies.length > 1;
                            final origin = widget.movieOriginLabel?.trim() ?? '';
                            final currentMovieIndex = movies?.indexWhere(
                               (movie) => movie.globalKey == widget.metadata.globalKey,
