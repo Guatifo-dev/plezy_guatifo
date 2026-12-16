@@ -15,6 +15,7 @@ class _DownloadButtonSpec {
 
 extension _MediaDetailActionButtons on _MediaDetailScreenState {
   Widget _buildActionButtons(MediaItem metadata, {bool vertical = false, bool hideMoreDetails = false, bool compactVertical = false, bool threeRowLayout = false}) {
+    if (widget.isIptv) return const SizedBox.shrink();
     // Keep all original actions and callbacks, changing only presentation.
     return Builder(builder: (context) => _buildAvailableActionButtons(
       context, metadata, vertical: vertical, hideMoreDetails: hideMoreDetails, compactVertical: compactVertical, threeRowLayout: threeRowLayout,

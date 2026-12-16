@@ -6,6 +6,9 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../focus/focusable_button.dart';
 import '../models/iptv_vod_item.dart';
+import '../media/media_item.dart';
+import '../media/media_kind.dart';
+import 'media_detail_screen.dart';
 import '../services/iptv_vod_catalog_service.dart';
 import 'livetv/vision_iptv_screen.dart' as vision_theme;
 
@@ -70,6 +73,24 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) _groupNode(_selectedGroup).requestFocus();
     });
+  }
+
+  Future<void> _openMovieDetails(IptvVodItem item) async {
+    final metadata = MediaItem.plex(
+      id: 'iptv:${item.stableKey}',
+      kind: MediaKind.movie,
+      title: item.title,
+      summary: item.plot,
+      year: item.year,
+      thumbPath: item.posterUrl,
+      artPath: item.backdropUrl,
+      backdropPaths: item.backdropUrl == null ? const [] : [item.backdropUrl!],
+      durationMs: item.durationSeconds == null ? null : item.durationSeconds! * 1000,
+      rating: item.rating,
+    );
+    await Navigator.of(context).push(
+      mediaDetailRoute(metadata: metadata, isIptv: true),
+    );
   }
 
   Future<void> _openSearch() async {
@@ -178,7 +199,12 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
+      extendBodyBehindAppBar: true,
       appBar: AppBar(
+        backgroundColor: Colors.transparent,
+        surfaceTintColor: Colors.transparent,
+        elevation: 0,
+        scrolledUnderElevation: 0,
         title: Text(_tab == 0 ? 'Películas IPTV' : 'Series IPTV'),
         actions: [
           IconButton(
@@ -275,7 +301,7 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
                   ),
                   child: _showGroups
                     ? ListView(
-                        padding: const EdgeInsets.only(top: 8, bottom: 12),
+                        padding: EdgeInsets.only(top: MediaQuery.paddingOf(context).top + kToolbarHeight + 8, bottom: 12),
                         children: [
                           _vodGroupTile('Todas las ${_tab == 0 ? 'películas' : 'series'}', '__all__',
                             allItems.length, firstItem: allItems.firstOrNull),
@@ -290,75 +316,111 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
                     : const SizedBox.shrink(),
                 ),
                 Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [
-                      if (_searchQuery.isNotEmpty)
-                        Padding(
-                          padding: const EdgeInsets.fromLTRB(20, 4, 20, 4),
-                          child: Row(children: [
-                            Expanded(child: Text('Búsqueda: “$_searchQuery” · ${visibleItems.length} resultados',
-                              maxLines: 1, overflow: TextOverflow.ellipsis)),
-                            IconButton(onPressed: () => setState(() => _searchQuery = ''),
-                              icon: const Icon(Icons.close), tooltip: 'Limpiar búsqueda'),
-                          ]),
-                        ),
-                      if (selected != null) _vodSpotlight(selected),
-                      Expanded(
-                        child: visibleItems.isEmpty
-                          ? Center(child: Text(_searchQuery.isNotEmpty
-                              ? 'No hay resultados para esta búsqueda.' : 'Este grupo no contiene títulos.'))
-                          : LayoutBuilder(builder: (context, constraints) {
-                              final columns = (((constraints.maxWidth - 40) + 18) / 166).floor().clamp(1, 12);
-                              return GridView.builder(
-                                clipBehavior: Clip.none,
-                                padding: const EdgeInsets.fromLTRB(20, 12, 20, 24),
+                  child: LayoutBuilder(
+                    builder: (context, constraints) {
+                      final columns = (((constraints.maxWidth - 40 + 18) / 166).floor()).clamp(1, 12);
+                      return CustomScrollView(
+                        key: const PageStorageKey<String>('iptv-vod-catalog-scroll'),
+                        slivers: [
+                          if (_searchQuery.isNotEmpty)
+                            SliverToBoxAdapter(
+                              child: Padding(
+                                padding: EdgeInsets.fromLTRB(20, MediaQuery.paddingOf(context).top + kToolbarHeight + 4, 20, 4),
+                                child: Row(children: [
+                                  Expanded(child: Text('Búsqueda: “$_searchQuery” · ${visibleItems.length} resultados',
+                                    maxLines: 1, overflow: TextOverflow.ellipsis)),
+                                  IconButton(onPressed: () => setState(() => _searchQuery = ''),
+                                    icon: const Icon(Icons.close), tooltip: 'Limpiar búsqueda'),
+                                ]),
+                              ),
+                            ),
+                          if (selected != null) SliverToBoxAdapter(child: _vodSpotlight(selected)),
+                          if (visibleItems.isEmpty)
+                            SliverFillRemaining(
+                              hasScrollBody: false,
+                              child: Center(child: Text(_searchQuery.isNotEmpty
+                                ? 'No hay resultados para esta búsqueda.' : 'Este grupo no contiene títulos.')),
+                            )
+                          else
+                            SliverPadding(
+                              padding: const EdgeInsets.fromLTRB(20, 12, 20, 28),
+                              sliver: SliverGrid(
                                 gridDelegate: const SliverGridDelegateWithMaxCrossAxisExtent(
-                                  maxCrossAxisExtent: 148, childAspectRatio: 0.61,
-                                  crossAxisSpacing: 18, mainAxisSpacing: 18,
+                                  maxCrossAxisExtent: 148,
+                                  childAspectRatio: 0.61,
+                                  crossAxisSpacing: 18,
+                                  mainAxisSpacing: 18,
                                 ),
-                                itemCount: visibleItems.length,
-                                itemBuilder: (context, index) {
-                                  final item = visibleItems[index];
-                                  return FocusableButton(
-                                    focusNode: index == 0 ? _firstPosterFocus : null,
-                                    autofocus: false, autoScroll: true, focusBorderRadius: 8,
-                                    focusScale: 1.075, focusColor: Colors.white,
-                                    useFocusGlow: true, enableFocusScale: true,
-                                    onNavigateLeft: index % columns == 0 ? _revealGroups : null,
-                                    onFocusChange: (focused) {
-                                      if (focused && mounted) {
-                                        if (_focusedItem?.stableKey != item.stableKey) {
-                                          setState(() => _focusedItem = _detailsCache[item.stableKey] ?? item);
-                                        }
-                                        _scheduleDetails(item);
-                                      }
-                                    },
-                                    onPressed: () {},
-                                    child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                                      Expanded(child: ClipRRect(
-                                        borderRadius: BorderRadius.circular(7),
-                                        child: item.posterUrl == null
-                                          ? Container(width: double.infinity,
-                                              color: Theme.of(context).colorScheme.surfaceContainerHighest,
-                                              child: const Center(child: Icon(Icons.movie, size: 34)))
-                                          : Image.network(item.posterUrl!, fit: BoxFit.cover, width: double.infinity,
-                                              errorBuilder: (_, __, ___) => Container(
-                                                color: Theme.of(context).colorScheme.surfaceContainerHighest,
-                                                child: const Center(child: Icon(Icons.broken_image)))),
-                                      )),
-                                      const SizedBox(height: 6),
-                                      Text(item.title, maxLines: 2, overflow: TextOverflow.ellipsis,
-                                        style: Theme.of(context).textTheme.bodyMedium),
-                                    ]),
-                                  );
-                                },
-                              );
-                            }),
-                      ),
-                    ],
+                                delegate: SliverChildBuilderDelegate(
+                                  (context, index) {
+                                    final item = visibleItems[index];
+                                    return Column(
+                                      crossAxisAlignment: CrossAxisAlignment.start,
+                                      children: [
+                                        Expanded(
+                                          child: FocusableButton(
+                                            focusNode: index == 0 ? _firstPosterFocus : null,
+                                            autofocus: false,
+                                            autoScroll: true,
+                                            focusBorderRadius: 8,
+                                            focusScale: 1.075,
+                                            focusColor: Colors.white,
+                                            useFocusGlow: true,
+                                            enableFocusScale: true,
+                                            onNavigateLeft: index % columns == 0 ? _revealGroups : null,
+                                            onFocusChange: (focused) {
+                                              if (focused && mounted) {
+                                                if (_focusedItem?.stableKey != item.stableKey) {
+                                                  setState(() => _focusedItem = _detailsCache[item.stableKey] ?? item);
+                                                }
+                                                _scheduleDetails(item);
+                                              }
+                                            },
+                                            onPressed: () {
+                                              if (item.kind == IptvVodKind.movie) {
+                                                _openMovieDetails(_detailsCache[item.stableKey] ?? item);
+                                              }
+                                            },
+                                            child: SizedBox.expand(
+                                              child: ClipRRect(
+                                                borderRadius: BorderRadius.circular(7),
+                                                child: item.posterUrl == null
+                                                  ? Container(
+                                                      color: Theme.of(context).colorScheme.surfaceContainerHighest,
+                                                      child: const Center(child: Icon(Icons.movie, size: 34)),
+                                                    )
+                                                  : Image.network(
+                                                      item.posterUrl!,
+                                                      fit: BoxFit.cover,
+                                                      width: double.infinity,
+                                                      errorBuilder: (_, __, ___) => Container(
+                                                        color: Theme.of(context).colorScheme.surfaceContainerHighest,
+                                                        child: const Center(child: Icon(Icons.broken_image)),
+                                                      ),
+                                                    ),
+                                              ),
+                                            ),
+                                          ),
+                                        ),
+                                        const SizedBox(height: 5),
+                                        Text(
+                                          item.title,
+                                          maxLines: 2,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: Theme.of(context).textTheme.bodySmall?.copyWith(fontSize: 13),
+                                        ),
+                                      ],
+                                    );
+                                  },
+                                  childCount: visibleItems.length,
+                                ),
+                              ),
+                            ),
+                        ],
+                      );
+                    },
                   ),
-                ),
+                )
               ],
             );
           },
@@ -412,38 +474,62 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
   Widget _vodSpotlight(IptvVodItem item) {
     final backdrop = item.backdropUrl?.trim().isNotEmpty == true ? item.backdropUrl : null;
     return SizedBox(
-      height: 176,
+      height: 300,
       child: Stack(fit: StackFit.expand, children: [
         if (backdrop != null)
-          Image.network(backdrop, fit: BoxFit.cover,
+          Image.network(backdrop, fit: BoxFit.cover, alignment: Alignment.topCenter,
             errorBuilder: (_, __, ___) => const SizedBox.shrink()),
         DecoratedBox(decoration: BoxDecoration(
           gradient: LinearGradient(
+            begin: Alignment.topCenter, end: Alignment.bottomCenter,
+            colors: [
+              Colors.black.withValues(alpha: .28),
+              Colors.black.withValues(alpha: .08),
+              Colors.black.withValues(alpha: .18),
+              Colors.black.withValues(alpha: .96),
+            ],
+            stops: const [0, .28, .62, 1],
+          ),
+        )),
+        DecoratedBox(decoration: BoxDecoration(
+          gradient: LinearGradient(
             begin: Alignment.centerLeft, end: Alignment.centerRight,
-            colors: [Theme.of(context).scaffoldBackgroundColor.withValues(alpha: .98),
-              Theme.of(context).scaffoldBackgroundColor.withValues(alpha: .70),
-              Theme.of(context).scaffoldBackgroundColor.withValues(alpha: .20)],
+            colors: [
+              Colors.black.withValues(alpha: .94),
+              Colors.black.withValues(alpha: .72),
+              Colors.black.withValues(alpha: .22),
+              Colors.transparent,
+            ],
+            stops: const [0, .38, .72, 1],
           ),
         )),
         Padding(
-          padding: const EdgeInsets.fromLTRB(24, 16, 24, 14),
+          padding: EdgeInsets.fromLTRB(24, MediaQuery.paddingOf(context).top + kToolbarHeight + 8, 24, 24),
           child: Align(alignment: Alignment.centerLeft, child: SizedBox(
             width: MediaQuery.sizeOf(context).width * .58,
-            child: Column(crossAxisAlignment: CrossAxisAlignment.start, mainAxisAlignment: MainAxisAlignment.center, children: [
-              Text(item.title, maxLines: 2, overflow: TextOverflow.ellipsis,
-                style: Theme.of(context).textTheme.headlineSmall?.copyWith(fontWeight: FontWeight.bold)),
-              const SizedBox(height: 6),
-              Text([
-                if (item.year != null) '${item.year}',
-                if (item.durationSeconds != null && item.durationSeconds! > 0) '${item.durationSeconds! ~/ 60} min',
-                if (item.rating != null) '★ ${item.rating!.toStringAsFixed(1)}',
-              ].join('  ·  '), style: Theme.of(context).textTheme.bodyMedium),
-              if (item.plot?.trim().isNotEmpty == true) ...[
-                const SizedBox(height: 8),
-                Text(item.plot!, maxLines: 4, overflow: TextOverflow.ellipsis,
-                  style: Theme.of(context).textTheme.bodyMedium),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                Text(item.title, maxLines: 2, overflow: TextOverflow.ellipsis,
+                  style: Theme.of(context).textTheme.headlineSmall?.copyWith(
+                    fontWeight: FontWeight.bold, color: Colors.white,
+                  )),
+                const SizedBox(height: 6),
+                Text([
+                  if (item.year != null) '${item.year}',
+                  if (item.durationSeconds != null && item.durationSeconds! > 0) '${item.durationSeconds! ~/ 60} min',
+                  if (item.rating != null) '★ ${item.rating!.toStringAsFixed(1)}',
+                ].join('  ·  '), style: Theme.of(context).textTheme.bodyMedium?.copyWith(color: Colors.white)),
+                if (item.plot?.trim().isNotEmpty == true) ...[
+                  const SizedBox(height: 8),
+                  Text(item.plot!, maxLines: 4, overflow: TextOverflow.ellipsis,
+                    style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                      color: Colors.white.withValues(alpha: .94), height: 1.3,
+                    )),
+                ],
               ],
-            ]),
+            ),
           )),
         ),
       ]),

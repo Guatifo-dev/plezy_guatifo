@@ -314,6 +314,7 @@ class MovieDetailNavigationSession {
 class MediaDetailScreen extends StatefulWidget {
   final MediaItem metadata;
   final bool isOffline;
+  final bool isIptv;
   /// Ordered movies from the Discover rail used to open this TV screen.
   final List<MediaItem>? movieBrowseItems;
   final ValueChanged<MediaItem>? onMovieSelectionChanged;
@@ -330,6 +331,7 @@ class MediaDetailScreen extends StatefulWidget {
     super.key,
     required this.metadata,
     this.isOffline = false,
+    this.isIptv = false,
     this.movieBrowseItems,
     this.onMovieSelectionChanged,
     this.movieNavigationSession,
@@ -346,6 +348,7 @@ class MediaDetailScreen extends StatefulWidget {
 PageRoute<bool> mediaDetailRoute({
   required MediaItem metadata,
   bool isOffline = false,
+  bool isIptv = false,
   List<MediaItem>? movieBrowseItems,
   ValueChanged<MediaItem>? onMovieSelectionChanged,
   MovieDetailNavigationSession? movieNavigationSession,
@@ -358,6 +361,7 @@ PageRoute<bool> mediaDetailRoute({
   final page = MediaDetailScreen(
     metadata: metadata,
     isOffline: isOffline,
+    isIptv: isIptv,
     movieBrowseItems: movieBrowseItems,
     onMovieSelectionChanged: onMovieSelectionChanged,
     movieNavigationSession: movieNavigationSession,
@@ -976,7 +980,13 @@ class _MediaDetailScreenState extends State<MediaDetailScreen>
     _tvDetailInfoFocusNode = FocusNode(debugLabel: 'tv_detail_info');
     _infoRowsFocusNode = FocusNode(debugLabel: 'info_rows');
     _libraryContentSubscription = LibraryContentNotifier().stream.listen(_onLibraryContentChanged);
-    _loadFullMetadata();
+    if (widget.isIptv) {
+      _fullMetadata = widget.metadata;
+      _hasLoadedExtras = true;
+      _hasLoadedRelatedHubs = true;
+    } else {
+      _loadFullMetadata();
+    }
     unawaited(_listenForPlaybackVersionChanges());
     _initWatchlistState();
     _initCommunityRatings();
@@ -986,7 +996,7 @@ class _MediaDetailScreenState extends State<MediaDetailScreen>
   /// title through the watchlist's cached ids, so this costs no extra
   /// media-server request. No-ops offline and for non-movie/show kinds.
   void _initCommunityRatings() {
-    if (widget.isOffline) return;
+    if (widget.isOffline || widget.isIptv) return;
     final catalogSources = Provider.of<CatalogSourcesProvider?>(context, listen: false);
     if (catalogSources == null) return;
     _communityRatingsSubscription = catalogSources
@@ -1004,7 +1014,7 @@ class _MediaDetailScreenState extends State<MediaDetailScreen>
   /// source this item resolves in, with its per-source ids. No-ops offline
   /// and for non-movie/show kinds.
   void _initWatchlistState() {
-    if (widget.isOffline || (!_metadata.isMovie && !_metadata.isShow)) return;
+    if (widget.isOffline || widget.isIptv || (!_metadata.isMovie && !_metadata.isShow)) return;
     final catalogSources = Provider.of<CatalogSourcesProvider?>(context, listen: false);
     final sources = catalogSources?.watchlistCapableSources ?? const <CatalogSource>[];
     if (catalogSources == null || sources.isEmpty) return;
