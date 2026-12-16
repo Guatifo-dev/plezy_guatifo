@@ -22,6 +22,7 @@ class IptvVodScreen extends StatefulWidget {
 
 class _IptvVodScreenState extends State<IptvVodScreen> {
   final _service = IptvVodCatalogService();
+  final ScrollController _catalogScrollController = ScrollController();
   late Future<List<IptvVodItem>> _catalog = _service.load();
   late int _tab = widget.initialTab.clamp(0, 1).toInt();
   String _selectedGroup = '__all__';
@@ -40,6 +41,7 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
   @override
   void dispose() {
     _detailsDebounce?.cancel();
+    _catalogScrollController.dispose();
     for (final node in _groupFocusNodes.values) { node.dispose(); }
     _firstPosterFocus.dispose();
     super.dispose();
