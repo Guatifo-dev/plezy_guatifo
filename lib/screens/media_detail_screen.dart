@@ -318,6 +318,8 @@ class MediaDetailScreen extends StatefulWidget {
   /// Ordered movies from the Discover rail used to open this TV screen.
   final List<MediaItem>? movieBrowseItems;
   final ValueChanged<MediaItem>? onMovieSelectionChanged;
+  /// IPTV-only provider metadata loader; Plex continues using its native client.
+  final Future<MediaItem> Function(MediaItem)? iptvMetadataLoader;
   final MovieDetailNavigationSession? movieNavigationSession;
   final String? movieOriginLabel;
 
@@ -334,6 +336,7 @@ class MediaDetailScreen extends StatefulWidget {
     this.isIptv = false,
     this.movieBrowseItems,
     this.onMovieSelectionChanged,
+    this.iptvMetadataLoader,
     this.movieNavigationSession,
     this.movieOriginLabel,
     this.initialSeasonIndex,
@@ -351,6 +354,7 @@ PageRoute<bool> mediaDetailRoute({
   bool isIptv = false,
   List<MediaItem>? movieBrowseItems,
   ValueChanged<MediaItem>? onMovieSelectionChanged,
+  Future<MediaItem> Function(MediaItem)? iptvMetadataLoader,
   MovieDetailNavigationSession? movieNavigationSession,
   String? movieOriginLabel,
   int movieSlideDirection = 0,
@@ -364,6 +368,7 @@ PageRoute<bool> mediaDetailRoute({
     isIptv: isIptv,
     movieBrowseItems: movieBrowseItems,
     onMovieSelectionChanged: onMovieSelectionChanged,
+    iptvMetadataLoader: iptvMetadataLoader,
     movieNavigationSession: movieNavigationSession,
     movieOriginLabel: movieOriginLabel,
     initialSeasonIndex: initialSeasonIndex,
@@ -984,12 +989,30 @@ class _MediaDetailScreenState extends State<MediaDetailScreen>
       _fullMetadata = widget.metadata;
       _hasLoadedExtras = true;
       _hasLoadedRelatedHubs = true;
+      final loader = widget.iptvMetadataLoader;
+      if (loader != null) unawaited(_loadIptvFullMetadata(loader));
     } else {
       _loadFullMetadata();
     }
     unawaited(_listenForPlaybackVersionChanges());
     _initWatchlistState();
     _initCommunityRatings();
+  }
+
+  Future<void> _loadIptvFullMetadata(Future<MediaItem> Function(MediaItem) loader) async {
+    if (!widget.isIptv) return;
+    setStateIfMounted(() => _isLoadingMetadata = true);
+    try {
+      final loaded = await loader(widget.metadata);
+      if (!_canUseDetail) return;
+      setStateIfMounted(() {
+        _fullMetadata = loaded;
+        _isLoadingMetadata = false;
+      });
+    } catch (error) {
+      appLogger.d('IPTV detail metadata load failed', error: error);
+      setStateIfMounted(() => _isLoadingMetadata = false);
+    }
   }
 
   /// Ask the connected trackers for this title's scores. They resolve the
@@ -1138,6 +1161,7 @@ class _MediaDetailScreenState extends State<MediaDetailScreen>
         isIptv: widget.isIptv,
         movieBrowseItems: movies,
         onMovieSelectionChanged: widget.onMovieSelectionChanged,
+        iptvMetadataLoader: widget.iptvMetadataLoader,
         movieNavigationSession: widget.movieNavigationSession,
         movieOriginLabel: widget.movieOriginLabel,
         movieSlideDirection: direction,
