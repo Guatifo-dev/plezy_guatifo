@@ -43,7 +43,7 @@ class IptvVodParser {
         id: id,
         sourceId: sourceId,
         sourceType: IptvVodSourceType.m3u,
-        kind: IptvVodKind.movie,
+        kind: _m3uKind(info),
         title: title,
         streamUrl: line,
         categoryName: group,
@@ -52,6 +52,15 @@ class IptvVodParser {
       ));
     }
     return _deduplicate(items);
+  }
+
+  static IptvVodKind _m3uKind(String info) {
+    final attrs = _attributes(info);
+    final type = (attrs['type'] ?? '').toLowerCase();
+    final group = (attrs['group-title'] ?? '').toLowerCase();
+    return type == 'series' || group.contains('series')
+        ? IptvVodKind.series
+        : IptvVodKind.movie;
   }
 
   static bool _isM3uVod(String info, Uri uri) {
