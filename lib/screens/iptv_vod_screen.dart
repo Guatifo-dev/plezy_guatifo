@@ -406,11 +406,11 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
                     // Reserve a stable hero area, then size the posters so the
                     // viewport always contains one complete row plus exactly
                     // one third of the next row's poster image.
-                    final infoAreaHeight = (panelConstraints.maxHeight * 0.40).clamp(170.0, 320.0);
+                    final infoAreaHeight = (panelConstraints.maxHeight * 0.40).clamp(170.0, 320.0).toDouble();
                     const headingHeight = 36.0;
                     final availableGridHeight = panelConstraints.maxHeight - infoAreaHeight - headingHeight;
-                    final widthByHeight = ((availableGridHeight - 57.0) / 2).clamp(72.0, 180.0);
-                    final widthByWidth = ((panelConstraints.maxWidth - 40 - 6 * 12) / 7).clamp(72.0, 180.0);
+                    final widthByHeight = ((availableGridHeight - 57.0) / 2).clamp(72.0, 180.0).toDouble();
+                    final widthByWidth = ((panelConstraints.maxWidth - 40 - 6 * 12) / 7).clamp(72.0, 180.0).toDouble();
                     final posterWidth = widthByWidth < widthByHeight ? widthByWidth : widthByHeight;
                     final posterHeight = posterWidth * 1.5;
                     final gridRowHeight = posterHeight + 45;
