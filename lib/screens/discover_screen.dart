@@ -2374,6 +2374,18 @@ class _DiscoverScreenState extends State<DiscoverScreen>
               bottom: 0,
               child: _cachedTvBrowseRail(browseHubs, showServerName: showServerNameOnHubs || hubsSpanMultipleServers),
             ),
+          Positioned(
+            top: MediaQuery.paddingOf(context).top + 82,
+            right: 28,
+            child: FilledButton.icon(
+              autofocus: false,
+              onPressed: () => Navigator.of(context).push(MaterialPageRoute<void>(
+                builder: (_) => const IptvVodScreen(),
+              )),
+              icon: const Icon(Icons.video_library_outlined),
+              label: const Text('Películas y series IPTV'),
+            ),
+          ),
           _cachedTvToolbarOverlay(),
           if (_switchingProfile) const ProfileSwitchingOverlay(),
           if (_synopsisPanelItem != null) _buildSynopsisPanel(_synopsisPanelItem!),
