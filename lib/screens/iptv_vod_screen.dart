@@ -386,39 +386,43 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
     );
   }
 
-  Widget _vodGroupChip(String title, String key, int count) {
+  Widget _vodGroupTile(String title, String key, int count) {
     final selected = _selectedGroup == key;
-    return Padding(
-      padding: const EdgeInsets.only(right: 9),
-      child: FocusableButton(
-        focusBorderRadius: 18,
-        onPressed: () {
-          setState(() {
-            _selectedGroup = key;
-            _focusedItem = null;
-          });
-          WidgetsBinding.instance.addPostFrameCallback((_) {
-            if (mounted) _firstPosterFocus.requestFocus();
-          });
-        },
-        child: Container(
-          constraints: const BoxConstraints(minWidth: 105),
-          padding: const EdgeInsets.symmetric(horizontal: 15, vertical: 8),
-          decoration: BoxDecoration(
-            color: selected ? Theme.of(context).colorScheme.primaryContainer
-                : Theme.of(context).colorScheme.surfaceContainerHighest,
-            borderRadius: BorderRadius.circular(18),
-            border: Border.all(
-              color: selected ? Theme.of(context).colorScheme.primary : Colors.transparent,
-              width: 1.2,
-            ),
+    return FocusableButton(
+      focusNode: key == '__all__' ? _groupFocus : null,
+      autofocus: key == '__all__',
+      focusBorderRadius: 8,
+      onNavigateRight: () {
+        _firstPosterFocus.requestFocus();
+      },
+      onPressed: () {
+        setState(() {
+          _selectedGroup = key;
+          _focusedItem = null;
+        });
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted) _firstPosterFocus.requestFocus();
+        });
+      },
+      child: Container(
+        margin: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
+        decoration: BoxDecoration(
+          color: selected
+            ? Theme.of(context).colorScheme.secondaryContainer
+            : Colors.transparent,
+          borderRadius: BorderRadius.circular(8),
+          border: Border.all(
+            color: selected
+              ? Theme.of(context).colorScheme.primary.withValues(alpha: .55)
+              : Colors.transparent,
           ),
-          child: Center(child: Row(mainAxisSize: MainAxisSize.min, children: [
-            Flexible(child: Text(title, maxLines: 1, overflow: TextOverflow.ellipsis)),
-            const SizedBox(width: 7),
-            Text('$count', style: Theme.of(context).textTheme.labelSmall),
-          ])),
         ),
+        child: Row(children: [
+          Expanded(child: Text(title, maxLines: 2, overflow: TextOverflow.ellipsis)),
+          const SizedBox(width: 8),
+          Text('$count', style: Theme.of(context).textTheme.bodySmall),
+        ]),
       ),
     );
   }
