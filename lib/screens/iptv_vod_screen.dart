@@ -35,12 +35,14 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
   FocusNode _groupNode(String key) => _groupFocusNodes.putIfAbsent(
     key, () => FocusNode(debugLabel: 'VOD grupo $key'));
   final FocusNode _firstPosterFocus = FocusNode(debugLabel: 'VOD primer cartel');
+  final ScrollController _catalogScrollController = ScrollController();
 
   @override
   void dispose() {
     _detailsDebounce?.cancel();
     for (final node in _groupFocusNodes.values) { node.dispose(); }
     _firstPosterFocus.dispose();
+    _catalogScrollController.dispose();
     super.dispose();
   }
 
@@ -318,8 +320,9 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
                 Expanded(
                   child: LayoutBuilder(
                     builder: (context, constraints) {
-                      final columns = (((constraints.maxWidth - 40 + 18) / 166).floor()).clamp(1, 12);
+                      final columns = (((constraints.maxWidth - 40 + 18) / 166).ceil()).clamp(1, 12);
                       return CustomScrollView(
+                        controller: _catalogScrollController,
                         key: const PageStorageKey<String>('iptv-vod-catalog-scroll'),
                         slivers: [
                           if (_searchQuery.isNotEmpty)
@@ -345,8 +348,8 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
                             SliverPadding(
                               padding: const EdgeInsets.fromLTRB(20, 12, 20, 28),
                               sliver: SliverGrid(
-                                gridDelegate: const SliverGridDelegateWithMaxCrossAxisExtent(
-                                  maxCrossAxisExtent: 148,
+                                gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+                                  crossAxisCount: columns,
                                   childAspectRatio: 0.61,
                                   crossAxisSpacing: 18,
                                   mainAxisSpacing: 18,
@@ -432,11 +435,17 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
   Widget _vodGroupTile(String title, String key, int count, {IptvVodItem? firstItem}) {
     final selected = _selectedGroup == key;
     void choose({required bool hidePanel}) {
+      final changedGroup = _selectedGroup != key;
       setState(() {
         _selectedGroup = key;
         _focusedItem = firstItem == null ? null : (_detailsCache[firstItem.stableKey] ?? firstItem);
         if (hidePanel) _showGroups = false;
       });
+      if (changedGroup) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (_catalogScrollController.hasClients) _catalogScrollController.jumpTo(0);
+        });
+      }
       if (firstItem != null) _scheduleDetails(firstItem);
       if (hidePanel) {
         WidgetsBinding.instance.addPostFrameCallback((_) {
