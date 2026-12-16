@@ -37,8 +37,12 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
   final Map<String, IptvVodItem> _detailsCache = {};
   final Set<String> _detailsRequested = {};
   final Map<String, FocusNode> _groupFocusNodes = {};
+  final Map<String, FocusNode> _posterFocusNodes = {};
+  final Map<String, IptvVodItem> _lastFocusedItemByGroup = {};
   FocusNode _groupNode(String key) => _groupFocusNodes.putIfAbsent(
     key, () => FocusNode(debugLabel: 'VOD grupo $key'));
+  FocusNode _posterNode(IptvVodItem item, int index) => _posterFocusNodes.putIfAbsent(
+    item.stableKey, () => index == 0 ? _firstPosterFocus : FocusNode(debugLabel: 'VOD poster ${item.stableKey}'));
   final FocusNode _firstPosterFocus = FocusNode(debugLabel: 'VOD primer cartel');
 
   @override
@@ -46,6 +50,7 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
     _detailsDebounce?.cancel();
     _catalogScrollController.dispose();
     for (final node in _groupFocusNodes.values) { node.dispose(); }
+    for (final node in _posterFocusNodes.values) { if (!identical(node, _firstPosterFocus)) node.dispose(); }
     _firstPosterFocus.dispose();
     super.dispose();
   }
@@ -329,14 +334,17 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
             return Stack(
               fit: StackFit.expand,
               children: [
-                if (selected != null) Positioned.fill(child: _vodSpotlight(selected, backdropItem: backdropSelection!)),
+                if (selected != null) Positioned(
+                  left: _showGroups ? 210 : 0, top: 0, right: 0, bottom: 0,
+                  child: _vodSpotlight(selected, backdropItem: backdropSelection!),
+                ),
                 Row(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
                 AnimatedContainer(
                   duration: const Duration(milliseconds: 180),
                   curve: Curves.easeOut,
-                  width: _showGroups ? 280 : 0,
+                  width: _showGroups ? 210 : 0,
                   clipBehavior: Clip.hardEdge,
                   decoration: BoxDecoration(
                     color: Theme.of(context).colorScheme.surfaceContainerLow,
@@ -349,11 +357,13 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
                         padding: EdgeInsets.only(top: MediaQuery.paddingOf(context).top + kToolbarHeight + 8, bottom: 12),
                         children: [
                           _vodGroupTile('Todas las ${_tab == 0 ? 'películas' : 'series'}', '__all__',
-                            allItems.length, firstItem: allItems.firstOrNull),
+                            allItems.length, groupItems: allItems, firstItem: allItems.firstOrNull),
                           for (final group in groups)
                             _vodGroupTile(_displayVodName(group), group,
                               allItems.where((item) => (item.categoryName?.trim().isNotEmpty == true
                                 ? item.categoryName!.trim() : 'Sin categoría') == group).length,
+                              groupItems: allItems.where((item) => (item.categoryName?.trim().isNotEmpty == true
+                                ? item.categoryName!.trim() : 'Sin categoría') == group).toList(),
                               firstItem: allItems.where((item) => (item.categoryName?.trim().isNotEmpty == true
                                 ? item.categoryName!.trim() : 'Sin categoría') == group).firstOrNull),
                         ],
@@ -363,27 +373,35 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
                 Expanded(
                   child: LayoutBuilder(builder: (context, panelConstraints) {
                     final posterWidth = ((panelConstraints.maxWidth - 40 - 6 * 12) / 7).clamp(72.0, 180.0);
-                    final gridRowHeight = posterWidth * 1.5 + 42;
-                    final infoAreaHeight = panelConstraints.maxHeight * 0.55;
+                    final posterHeight = posterWidth * 1.5;
+                    // The grid extent must contain poster + label + gap. The
+                    // previous 42px allowance clipped the active row's labels.
+                    final gridRowHeight = posterHeight + 45;
+                    final gridStride = gridRowHeight + 12;
+                    final infoAreaHeight = (panelConstraints.maxHeight * 0.48).clamp(300.0, 500.0);
                     return Column(
                       crossAxisAlignment: CrossAxisAlignment.stretch,
                       children: [
                         SizedBox(height: infoAreaHeight),
+                        Padding(
+                          padding: const EdgeInsets.fromLTRB(20, 0, 20, 6),
+                          child: Row(children: [
+                            Expanded(child: Text(
+                              _displayVodName(_selectedGroup == '__all__' ? 'Todas las ${_tab == 0 ? 'películas' : 'series'}' : _selectedGroup),
+                              maxLines: 1, overflow: TextOverflow.ellipsis,
+                              style: Theme.of(context).textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w700),
+                            )),
+                            const SizedBox(width: 12),
+                            Text('${visibleItems.length} elementos', style: Theme.of(context).textTheme.bodySmall),
+                          ]),
+                        ),
                         Expanded(
                           child: visibleItems.isEmpty
                             ? Center(child: Text(_searchQuery.isNotEmpty
                                 ? 'No hay resultados para esta búsqueda.' : 'Este grupo no contiene títulos.'))
-                            : ShaderMask(
-                                blendMode: BlendMode.dstIn,
-                                shaderCallback: (bounds) => const LinearGradient(
-                                  begin: Alignment.topCenter,
-                                  end: Alignment.bottomCenter,
-                                  colors: [Colors.black, Colors.black, Colors.transparent],
-                                  stops: [0.0, 0.72, 1.0],
-                                ).createShader(bounds),
-                                child: GridView.builder(
+                            : GridView.builder(
                                   controller: _catalogScrollController,
-                                  padding: const EdgeInsets.fromLTRB(20, 10, 20, 18),
+                                  padding: const EdgeInsets.fromLTRB(20, 4, 20, 18),
                                   gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
                                     crossAxisCount: 7,
                                     crossAxisSpacing: 12,
@@ -400,7 +418,7 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
                                           width: posterWidth,
                                           height: posterWidth * 1.5,
                                           child: FocusableButton(
-                                            focusNode: index == 0 ? _firstPosterFocus : null,
+                                            focusNode: _posterNode(item, index),
                                             autofocus: false,
                                             autoScroll: false,
                                             focusBorderRadius: 8,
@@ -423,11 +441,11 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
                                                     }
                                                   });
                                                 }
-                                                final targetOffset = (index ~/ 7) * gridRowHeight;
-                                                if (_catalogScrollController.hasClients &&
-                                                    (_catalogScrollController.offset - targetOffset).abs() > 2) {
-                                                  _catalogScrollController.animateTo(
-                                                    targetOffset.clamp(0.0, _catalogScrollController.position.maxScrollExtent),
+                                                _lastFocusedItemByGroup[_selectedGroup] = item;
+                                                if (_catalogScrollController.hasClients) {
+                                                  Scrollable.ensureVisible(
+                                                    context,
+                                                    alignment: 0,
                                                     duration: const Duration(milliseconds: 220),
                                                     curve: Curves.easeOutCubic,
                                                   );
@@ -493,13 +511,15 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
     );
   }
 
-  Widget _vodGroupTile(String title, String key, int count, {IptvVodItem? firstItem}) {
+  Widget _vodGroupTile(String title, String key, int count, {required List<IptvVodItem> groupItems, IptvVodItem? firstItem}) {
     final selected = _selectedGroup == key;
     void choose({required bool hidePanel}) {
       final changedGroup = _selectedGroup != key;
       setState(() {
         _selectedGroup = key;
-        _focusedItem = firstItem == null ? null : (_detailsCache[firstItem.stableKey] ?? firstItem);
+        final remembered = _lastFocusedItemByGroup[key];
+        final restoreItem = remembered == null ? firstItem : groupItems.where((entry) => entry.stableKey == remembered.stableKey).firstOrNull ?? firstItem;
+        _focusedItem = restoreItem == null ? null : (_detailsCache[restoreItem.stableKey] ?? restoreItem);
         if (hidePanel) _showGroups = false;
       });
       if (changedGroup) {
@@ -507,7 +527,7 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
           if (_catalogScrollController.hasClients) _catalogScrollController.jumpTo(0);
         });
       }
-      if (firstItem != null) _scheduleDetails(firstItem);
+      if (restoreItem != null) _scheduleDetails(restoreItem);
       if (hidePanel) {
         WidgetsBinding.instance.addPostFrameCallback((_) {
           if (mounted) _firstPosterFocus.requestFocus();
@@ -533,15 +553,17 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
             ? Theme.of(context).colorScheme.primary.withValues(alpha: .55) : Colors.transparent),
         ),
         child: Row(children: [
-          Expanded(child: Text(title, maxLines: 2, overflow: TextOverflow.ellipsis)),
-          const SizedBox(width: 8),
-          Text('$count', style: Theme.of(context).textTheme.bodySmall),
+          Expanded(child: Text(title, maxLines: 2, overflow: TextOverflow.ellipsis,
+            style: Theme.of(context).textTheme.bodyMedium?.copyWith(fontWeight: selected ? FontWeight.w700 : FontWeight.w500))),
         ]),
       ),
     );
   }
 
   Widget _vodSpotlight(IptvVodItem item, {required IptvVodItem backdropItem}) {
+    return LayoutBuilder(builder: (context, constraints) {
+      final panelWidth = constraints.maxWidth;
+      final textRightInset = panelWidth * 0.40;
     final metadata = MediaItem.plex(
       id: 'iptv-spotlight-backdrop:${backdropItem.stableKey}',
       kind: backdropItem.kind == IptvVodKind.series ? MediaKind.show : MediaKind.movie,
@@ -570,8 +592,8 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
         Padding(
           padding: EdgeInsets.fromLTRB(
             48,
-            MediaQuery.paddingOf(context).top + kToolbarHeight + 64,
-            MediaQuery.sizeOf(context).width * 0.40,
+            MediaQuery.paddingOf(context).top + 72,
+            textRightInset,
             20,
           ),
           child: Align(
@@ -605,6 +627,7 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
         ),
       ],
     );
+    });
   }
 
 }
