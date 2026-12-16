@@ -188,8 +188,16 @@ class IptvVodParser {
           info['cover_big'],
           info['cover'],
         ]),
-        backdropUrl: _backdrop(info['backdrop_path']),
-        plot: _nullableString(info['plot'] ?? value['plot']),
+        backdropUrl: _firstBackdrop([
+          info['backdrop_path'], value['backdrop_path'],
+          info['backdrop'], value['backdrop'],
+          info['backdrop_url'], value['backdrop_url'],
+          info['movie_backdrop'], value['movie_backdrop'],
+        ]),
+        plot: _firstNonEmptyString([
+          info['plot'], value['plot'], info['description'], value['description'],
+          info['overview'], value['overview'], info['synopsis'], value['synopsis'],
+        ]),
         year: _year(value['year'] ?? info['releasedate'] ?? title),
         rating: _double(value['rating'] ?? info['rating']),
         durationSeconds: _duration(info['duration_secs'] ?? info['duration']),
@@ -293,8 +301,22 @@ class IptvVodParser {
     }
     return DateTime.tryParse(_string(value));
   }
+  static String? _firstBackdrop(Iterable<Object?> values) {
+    for (final value in values) {
+      final result = _backdrop(value);
+      if (result != null) return result;
+    }
+    return null;
+  }
+
   static String? _backdrop(Object? value) {
-    if (value is List && value.isNotEmpty) return _nullableString(value.first);
+    if (value is List) {
+      for (final entry in value) {
+        final result = _nullableString(entry);
+        if (result != null) return result;
+      }
+      return null;
+    }
     return _nullableString(value);
   }
   static List<IptvVodItem> _deduplicate(List<IptvVodItem> items) {
