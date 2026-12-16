@@ -142,7 +142,13 @@ class IptvVodCatalogService {
               'username':user,'password':password,'action':action,
               if(categoryId!=null) 'category_id':categoryId,
             });
-          final response=await client.get(uri).timeout(const Duration(seconds:60));
+          final response=await client.get(uri).timeout(
+            const Duration(seconds:60),
+            onTimeout: () => throw TimeoutException(
+              'Tiempo agotado al consultar $action (categoría ${categoryId ?? 'sin categoría'})',
+              const Duration(seconds:60),
+            ),
+          );
           if(response.statusCode!=200) throw HttpException('HTTP ${response.statusCode} en $action');
           return jsonDecode(response.body);
         }
