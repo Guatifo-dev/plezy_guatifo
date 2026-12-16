@@ -642,16 +642,16 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
           allowTrailerPreview: false,
           detailTrailerArtworkLayout: true,
         ),
-        Padding(
-          padding: EdgeInsets.fromLTRB(
-            48,
-            36,
-            textRightInset,
-            20,
-          ),
-          child: Align(
-            alignment: Alignment.topLeft,
-            child: Column(
+        Positioned(
+          left: 48,
+          top: 36,
+          right: textRightInset,
+          height: ((constraints.maxHeight * 0.34).clamp(150.0, 260.0).toDouble() - 36)
+              .clamp(0.0, constraints.maxHeight).toDouble(),
+          child: ClipRect(
+            child: Align(
+              alignment: Alignment.topLeft,
+              child: Column(
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
@@ -676,6 +676,7 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
                 ],
               ],
             ),
+          ),
           ),
         ),
       ],
