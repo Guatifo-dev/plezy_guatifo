@@ -19,7 +19,6 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
   final _service = IptvVodCatalogService();
   late Future<List<IptvVodItem>> _catalog = _service.load();
   late int _tab = widget.initialTab.clamp(0, 1).toInt();
-  String _query = '';
 
   Future<void> _refresh() async {
     final next = _service.load(refresh: true);
@@ -109,17 +108,6 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
               onPressed: () => setState(() => _tab = 1)),
           ]),
         ),
-        Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 8),
-          child: TextField(
-            decoration: const InputDecoration(
-              prefixIcon: Icon(Icons.search),
-              hintText: 'Buscar en el catálogo',
-              border: OutlineInputBorder(),
-            ),
-            onChanged: (value) => setState(() => _query = value.trim().toLowerCase()),
-          ),
-        ),
         Expanded(child: FutureBuilder<List<IptvVodItem>>(
           future: _catalog,
           builder: (context, snapshot) {
@@ -134,7 +122,7 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
             }
             final kind = _tab == 0 ? IptvVodKind.movie : IptvVodKind.series;
             final items = (snapshot.data ?? const <IptvVodItem>[])
-              .where((item) => item.kind == kind && item.title.toLowerCase().contains(_query))
+              .where((item) => item.kind == kind)
               .toList();
             if (items.isEmpty) {
               return Center(child: Padding(
@@ -165,7 +153,10 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
               itemCount: items.length,
               itemBuilder: (context, index) {
                 final item = items[index];
-                return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                return FocusableButton(
+                  onPressed: () {},
+                  useBackgroundFocus: true,
+                  child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
                   Expanded(child: ClipRRect(
                     borderRadius: BorderRadius.circular(8),
                     child: item.posterUrl == null
@@ -183,7 +174,8 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
                     style: Theme.of(context).textTheme.titleSmall),
                   if (item.year != null)
                     Text('${item.year}', style: Theme.of(context).textTheme.bodySmall),
-                ]);
+                ]),
+                );
               },
             );
           },
@@ -240,6 +232,16 @@ class _VodGroupSelectionDialog extends StatefulWidget {
 
 class _VodGroupSelectionDialogState extends State<_VodGroupSelectionDialog> {
   late IptvVodKind _kind = widget.initialKind;
+  final FocusNode _cancelFocus = FocusNode(debugLabel: 'VOD cancelar');
+  final FocusNode _saveFocus = FocusNode(debugLabel: 'VOD guardar');
+
+  @override
+  void dispose() {
+    _cancelFocus.dispose();
+    _saveFocus.dispose();
+    super.dispose();
+  }
+
   String get _key => _kind == IptvVodKind.movie ? 'movie' : 'series';
 
   List<String> _selection(String sourceId) => widget.initial[sourceId]?[_key] ?? <String>[];
@@ -262,11 +264,20 @@ class _VodGroupSelectionDialogState extends State<_VodGroupSelectionDialog> {
     final selectedCount = widget.groups.entries.fold<int>(0, (sum, entry) =>
       sum + _selection(entry.key).where((group) => (entry.value[_key] ?? const []).contains(group)).length);
 
-    Widget action(String label, VoidCallback onPressed, {bool primary = false, bool autofocus = false}) {
+    Widget action(String label, VoidCallback onPressed, {
+      bool primary = false,
+      bool autofocus = false,
+      FocusNode? focusNode,
+      VoidCallback? onNavigateLeft,
+      VoidCallback? onNavigateRight,
+    }) {
       final foreground = primary ? p.focusedText : p.text;
       return FocusableButton(
         onPressed: onPressed,
         autofocus: autofocus,
+        focusNode: focusNode,
+        onNavigateLeft: onNavigateLeft,
+        onNavigateRight: onNavigateRight,
         useBackgroundFocus: true,
         child: primary
           ? FilledButton(onPressed: onPressed, style: FilledButton.styleFrom(
@@ -328,7 +339,8 @@ class _VodGroupSelectionDialogState extends State<_VodGroupSelectionDialog> {
                             style: TextStyle(color: p.accent, fontSize: 15, fontWeight: FontWeight.bold)),
                         ),
                         for (final group in entry.value[_key]!)
-                          _groupRow(entry.key, group, p),
+                          _groupRow(entry.key, group, p,
+                            onNavigateRight: () => _cancelFocus.requestFocus()),
                       ],
                   ],
                 ),
@@ -337,9 +349,13 @@ class _VodGroupSelectionDialogState extends State<_VodGroupSelectionDialog> {
             // This action bar is deliberately outside the scrolling group list.
             // Save and Cancel stay visible regardless of catalogue size.
             Row(mainAxisAlignment: MainAxisAlignment.end, children: [
-              action('Cancelar', () => Navigator.pop(context, false)),
+              action('Cancelar', () => Navigator.pop(context, false),
+                focusNode: _cancelFocus,
+                onNavigateRight: () => _saveFocus.requestFocus()),
               const SizedBox(width: 12),
-              action('Guardar selección', () => Navigator.pop(context, true), primary: true, autofocus: true),
+              action('Guardar selección', () => Navigator.pop(context, true),
+                primary: true, autofocus: true, focusNode: _saveFocus,
+                onNavigateLeft: () => _cancelFocus.requestFocus()),
             ]),
           ]),
         ),
@@ -365,13 +381,15 @@ class _VodGroupSelectionDialogState extends State<_VodGroupSelectionDialog> {
     );
   }
 
-  Widget _groupRow(String sourceId, String group, vision_theme.VisionIptvMenuColors p) {
+  Widget _groupRow(String sourceId, String group, vision_theme.VisionIptvMenuColors p,
+      {VoidCallback? onNavigateRight}) {
     final checked = _selection(sourceId).contains(group);
     return Padding(
       padding: const EdgeInsets.only(bottom: 3),
       child: FocusableButton(
         onPressed: () => _toggle(sourceId, group),
         useBackgroundFocus: true,
+        onNavigateRight: onNavigateRight,
         child: Container(
           constraints: const BoxConstraints(minHeight: 46),
           padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
