@@ -406,7 +406,7 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
                     // Reserve a stable hero area, then size the posters so the
                     // viewport always contains one complete row plus exactly
                     // one third of the next row's poster image.
-                    final infoAreaHeight = (panelConstraints.maxHeight * 0.40).clamp(170.0, 320.0).toDouble();
+                    final infoAreaHeight = (panelConstraints.maxHeight * 0.34).clamp(150.0, 260.0).toDouble();
                     const headingHeight = 36.0;
                     final availableGridHeight = panelConstraints.maxHeight - infoAreaHeight - headingHeight;
                     final widthByHeight = ((availableGridHeight - 57.0) / 2).clamp(72.0, 180.0).toDouble();
@@ -415,7 +415,8 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
                     final posterHeight = posterWidth * 1.5;
                     final gridRowHeight = posterHeight + 45;
                     final gridRowStride = gridRowHeight + 12;
-                    final gridViewportHeight = gridRowHeight + 12 + posterHeight / 3;
+                    const focusClearance = 16.0;
+                    final gridViewportHeight = gridRowHeight + 12 + posterHeight / 3 + focusClearance;
                     _gridRowStride = gridRowStride;
 
                     return Column(
@@ -447,7 +448,7 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
                                 primary: false,
                                 physics: const ClampingScrollPhysics(),
                                 cacheExtent: gridRowStride * 2,
-                                padding: EdgeInsets.fromLTRB(20, 0, 20, gridViewportHeight),
+                                padding: EdgeInsets.fromLTRB(20, focusClearance, 20, gridViewportHeight),
                                 gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
                                   crossAxisCount: 7,
                                   crossAxisSpacing: 12,
@@ -644,7 +645,7 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
         Padding(
           padding: EdgeInsets.fromLTRB(
             48,
-            100,
+            36,
             textRightInset,
             20,
           ),
@@ -667,7 +668,7 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
                 ].join('  ·  '), style: Theme.of(context).textTheme.bodyMedium?.copyWith(color: Colors.white)),
                 if (item.plot?.trim().isNotEmpty == true) ...[
                   const SizedBox(height: 10),
-                  Text(item.plot!, maxLines: 5, overflow: TextOverflow.ellipsis,
+                  Text(item.plot!, maxLines: 3, overflow: TextOverflow.ellipsis,
                     style: Theme.of(context).textTheme.bodyMedium?.copyWith(
                       color: Colors.white.withValues(alpha: .94), height: 1.35,
                       shadows: const [Shadow(color: Colors.black87, blurRadius: 8)],
