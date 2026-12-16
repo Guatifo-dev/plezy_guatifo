@@ -61,6 +61,7 @@ import '../widgets/tv_spotlight_scaffold.dart';
 import '../widgets/plex_trailer_preview.dart';
 import '../widgets/series_ambience.dart';
 import 'livetv/vision_iptv_screen.dart';
+import 'iptv_vod_screen.dart';
 import '../widgets/ambient_spotlight_tint.dart';
 import '../mixins/refreshable.dart';
 import '../mixins/tab_visibility_aware.dart';
@@ -2090,6 +2091,22 @@ class _DiscoverScreenState extends State<DiscoverScreen>
                     child: SizedBox(height: kToolbarHeight + MediaQuery.paddingOf(context).top + 16),
                   );
                 },
+              ),
+              SliverToBoxAdapter(
+                child: Padding(
+                  padding: const EdgeInsets.fromLTRB(20, 12, 20, 8),
+                  child: Card(
+                    child: ListTile(
+                      leading: const Icon(Icons.video_library_outlined, size: 30),
+                      title: const Text('Películas y series IPTV'),
+                      subtitle: const Text('Catálogo independiente de TV en directo y Plex'),
+                      trailing: const Icon(Icons.chevron_right),
+                      onTap: () => Navigator.of(context).push(MaterialPageRoute<void>(
+                        builder: (_) => const IptvVodScreen(),
+                      )),
+                    ),
+                  ),
+                ),
               ),
               if (_isLoading) LoadingIndicatorBox.sliver,
               if (_errorMessage != null) SliverErrorState(message: _errorMessage!, onRetry: _discover.load),
