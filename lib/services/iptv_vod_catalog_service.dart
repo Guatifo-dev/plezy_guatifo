@@ -84,7 +84,19 @@ class IptvVodCatalogService {
       }
       final rawPlot = info['plot'] ?? info['description'] ?? info['overview'] ?? info['synopsis'];
       final plot = rawPlot == null || '$rawPlot'.trim().isEmpty ? null : '$rawPlot'.trim();
-      return item.copyWith(backdropUrl: backdrop, plot: plot);
+      final rawYear = info['year'] ?? info['releasedate'] ?? info['release_date'];
+      final yearText = '${rawYear ?? ''}'.trim();
+      final year = int.tryParse(yearText.length >= 4 ? yearText.substring(0, 4) : yearText);
+      final rating = double.tryParse('${info['rating'] ?? info['rating_5based'] ?? ''}');
+      int? durationSeconds = int.tryParse('${info['duration_secs'] ?? ''}');
+      final rawDuration = info['duration'];
+      if (durationSeconds == null && rawDuration is String) {
+        final parts = rawDuration.split(':').map((part) => int.tryParse(part)).toList();
+        if (parts.length == 3 && parts.every((part) => part != null)) {
+          durationSeconds = parts[0]! * 3600 + parts[1]! * 60 + parts[2]!;
+        }
+      }
+      return item.copyWith(backdropUrl: backdrop, plot: plot, year: year, rating: rating, durationSeconds: durationSeconds);
     } catch (_) {
       return item;
     } finally {
