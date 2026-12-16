@@ -21,6 +21,7 @@ import '../widgets/rating_bottom_sheet.dart';
 import '../focus/dpad_navigator.dart';
 import '../focus/dpad_select_long_press_controller.dart';
 import '../focus/focusable_action_bar.dart';
+import '../focus/focusable_button.dart';
 import '../focus/focusable_wrapper.dart';
 import '../focus/hub_vertical_navigation.dart';
 import '../focus/locked_hub_controller.dart';
@@ -4459,6 +4460,46 @@ class _MediaDetailScreenState extends State<MediaDetailScreen>
     );
   }
 
+  Widget _buildIptvVodPlaceholderActions(MediaItem metadata, double posterWidth) {
+    Widget action(String label, IconData icon, {bool primary = false}) {
+      return FocusableButton(
+        onPressed: () {}, // Visual placeholder: playback is not wired yet.
+        useBackgroundFocus: true,
+        focusBorderRadius: 9,
+        child: SizedBox(
+          width: posterWidth,
+          height: 42,
+          child: primary
+              ? FilledButton.icon(
+                  onPressed: () {},
+                  icon: Icon(icon, size: 19),
+                  label: Text(label, maxLines: 1, overflow: TextOverflow.ellipsis),
+                  style: FilledButton.styleFrom(padding: const EdgeInsets.symmetric(horizontal: 8)),
+                )
+              : OutlinedButton.icon(
+                  onPressed: () {},
+                  icon: Icon(icon, size: 18),
+                  label: Text(label, maxLines: 1, overflow: TextOverflow.ellipsis),
+                  style: OutlinedButton.styleFrom(padding: const EdgeInsets.symmetric(horizontal: 8)),
+                ),
+        ),
+      );
+    }
+
+    final hasResume = (metadata.viewOffsetMs ?? 0) > 0;
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.center,
+      children: [
+        action('Reproducir', Icons.play_arrow_rounded, primary: true),
+        if (hasResume) ...[
+          const SizedBox(height: 8),
+          action('Continuar viendo', Icons.resume_rounded),
+        ],
+      ],
+    );
+  }
+
   /// Opens the full-information sheet for the TV hero: the complete metadata
   /// fields, the quality labels and every rating badge the fitted line may
   /// have shed, the genres, plus the untruncated description (#2042).
@@ -4610,8 +4651,10 @@ class _MediaDetailScreenState extends State<MediaDetailScreen>
                               ),
                             ),
                           ),
-                          if (!series) const SizedBox(height: 20),
-                          if (!series) Transform.scale(
+                          if (!series) const SizedBox(height: 12),
+                          if (!series && widget.isIptv)
+                            _buildIptvVodPlaceholderActions(metadata, posterWidth)
+                          else if (!series) Transform.scale(
                             scale: 1.06,
                             alignment: Alignment.topLeft,
                             child: _buildActionButtons(
