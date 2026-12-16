@@ -77,6 +77,7 @@ import 'explore_screen.dart';
 import 'libraries/library_quick_picker_sheet.dart';
 import 'libraries/libraries_screen.dart';
 import 'livetv/vision_iptv_screen.dart';
+import 'iptv_vod_screen.dart';
 import 'search_screen.dart';
 import 'downloads/downloads_screen.dart';
 import 'settings/settings_screen.dart';
@@ -1884,6 +1885,13 @@ class _MainScreenState extends State<MainScreen>
     }
   }
 
+  /// Open the independent IPTV VOD catalogue on the requested tab.
+  Future<void> _openIptvVod(int initialTab) async {
+    await Navigator.of(context).push(MaterialPageRoute<void>(
+      builder: (_) => IptvVodScreen(initialTab: initialTab),
+    ));
+  }
+
   /// Handle library selection from side navigation rail
   void _selectLibrary(String libraryGlobalKey) {
     if (!_getVisibleTabs(_isOffline).any((tab) => tab.id == NavigationTabId.libraries)) return;
@@ -2228,6 +2236,8 @@ class _MainScreenState extends State<MainScreen>
                                   _selectLibrary(key);
                                   _focusContent(restorePreviousFocus: false);
                                 },
+                                onIptvMovies: () => _openIptvVod(0),
+                                onIptvSeries: () => _openIptvVod(1),
                                 onNavigateToContent: _focusContent,
                                 onFloatingPanelChanged: (floating) {
                                   if (_isSidebarFloatingPanel == floating) return;
