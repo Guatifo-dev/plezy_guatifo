@@ -136,30 +136,62 @@ class IptvVodCatalogService {
       if (source['type'] == 'xc') {
         final user=source['user']??'', password=source['password']??'';
         if(user.isEmpty||password.isEmpty)return const [];
-        Future<dynamic> api(String action) async {
+        Future<dynamic> api(String action, {String? categoryId}) async {
           final uri=url.replace(path:'${url.path.replaceFirst(RegExp(r'/+$'), '')}/player_api.php',
-            queryParameters:{'username':user,'password':password,'action':action});
+            queryParameters:{
+              'username':user,'password':password,'action':action,
+              if(categoryId!=null) 'category_id':categoryId,
+            });
           final response=await client.get(uri).timeout(const Duration(seconds:60));
-          if(response.statusCode!=200) throw HttpException('HTTP ${response.statusCode}');
+          if(response.statusCode!=200) throw HttpException('HTTP ${response.statusCode} en $action');
           return jsonDecode(response.body);
         }
-        final movieCategories=await api('get_vod_categories');
-        final seriesCategories=await api('get_series_categories');
-        final movies=await api('get_vod_streams');
-        final series=await api('get_series');
+
         Map<String,String> names(dynamic rows) {
           final result=<String,String>{};
-          if(rows is List) for(final row in rows) { if(row is Map) result['${row['category_id']}']='${row['category_name']??''}'; }
+          if(rows is List) {
+            for(final row in rows) {
+              if(row is Map) {
+                final id='${row['category_id']??''}'.trim();
+                final name='${row['category_name']??''}'.trim();
+                if(id.isNotEmpty&&name.isNotEmpty) result[id]=name;
+              }
+            }
+          }
           return result;
         }
-        final movieNames=names(movieCategories), seriesNames=names(seriesCategories);
-        final movieIds=movieNames.entries.where((e)=>(selected['movie']??const []).contains(e.value)).map((e)=>e.key).toSet();
-        final seriesIds=seriesNames.entries.where((e)=>(selected['series']??const []).contains(e.value)).map((e)=>e.key).toSet();
-        final filteredMovies=movies is List?movies.where((row)=>row is Map&&movieIds.contains('${row['category_id']}')).toList():<dynamic>[];
-        final filteredSeries=series is List?series.where((row)=>row is Map&&seriesIds.contains('${row['category_id']}')).toList():<dynamic>[];
+
+        // Category metadata is small. Never request the provider's full VOD
+        // catalogue: fetch only the category IDs explicitly selected by user.
+        final movieNames=names(await api('get_vod_categories'));
+        final seriesNames=names(await api('get_series_categories'));
+        final selectedMovieIds=movieNames.entries
+          .where((e)=>(selected['movie']??const <String>[]).contains(e.value))
+          .map((e)=>e.key).toList(growable:false);
+        final selectedSeriesIds=seriesNames.entries
+          .where((e)=>(selected['series']??const <String>[]).contains(e.value))
+          .map((e)=>e.key).toList(growable:false);
+
+        Future<List<dynamic>> loadSelected(String action,List<String> ids) async {
+          final result=<dynamic>[];
+          // Keep concurrency bounded so providers with connection limits are
+          // not overwhelmed, while allowing independent categories to load.
+          for(var offset=0;offset<ids.length;offset+=3) {
+            final batch=ids.skip(offset).take(3);
+            final responses=await Future.wait(batch.map((id)=>api(action,categoryId:id)));
+            for(final response in responses) {
+              if(response is List) result.addAll(response);
+              else throw FormatException('Respuesta no válida en $action');
+            }
+          }
+          return result;
+        }
+
+        final movieRows=await loadSelected('get_vod_streams',selectedMovieIds);
+        final seriesRows=await loadSelected('get_series',selectedSeriesIds);
         return [
-          ...IptvVodParser.parseXtreamMovies(filteredMovies,sourceId:source['id']??'',baseUrl:url.toString(),username:user,password:password,categories:movieNames),
-          ...IptvVodParser.parseXtreamSeries(filteredSeries,sourceId:source['id']??'',baseUrl:url.toString(),username:user,password:password,categories:seriesNames),
+          ...IptvVodParser.parseXtreamMovies(movieRows,sourceId:source['id']??'',baseUrl:url.toString(),username:user,password:password,categories:movieNames),
+          ...IptvVodParser.parseXtreamSeries(seriesRows,sourceId:source['id']??'',baseUrl:url.toString(),username:user,password:password,categories:seriesNames),
         ];
       }
       final response=await client.get(url).timeout(const Duration(seconds:90));
