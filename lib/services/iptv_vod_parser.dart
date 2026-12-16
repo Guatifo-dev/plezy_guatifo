@@ -176,7 +176,7 @@ class IptvVodParser {
     if (episodes is! Map) return const [];
     final result = <IptvVodItem>[];
     for (final seasonEntry in episodes.entries) {
-      final season = int.tryParse('\${seasonEntry.key}');
+      final season = int.tryParse('${seasonEntry.key}');
       final rows = seasonEntry.value;
       if (rows is! List) continue;
       for (final row in rows) {
@@ -190,8 +190,8 @@ class IptvVodParser {
         result.add(IptvVodItem(
           id: id, sourceId: sourceId, sourceType: IptvVodSourceType.xtream,
           kind: IptvVodKind.episode,
-          title: title.isEmpty ? 'Episodio \${episodeNumber ?? ''}' : title,
-          streamUrl: '$root/series/$username/$password/$id\${ext.isEmpty ? '' : '.$ext'}',
+          title: title.isEmpty ? 'Episodio ${episodeNumber ?? ''}' : title,
+          streamUrl: '$root/series/$username/$password/$id${ext.isEmpty ? '' : '.$ext'}',
           posterUrl: _nullableString(info['movie_image'] ?? row['cover']),
           plot: _nullableString(info['plot']),
           durationSeconds: _duration(info['duration_secs'] ?? info['duration']),
