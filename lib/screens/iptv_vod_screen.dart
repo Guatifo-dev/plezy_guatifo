@@ -41,6 +41,10 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
   final Map<String, FocusNode> _groupFocusNodes = {};
   final Map<String, FocusNode> _posterFocusNodes = {};
   final Map<String, IptvVodItem> _lastFocusedItemByGroup = {};
+  int _lastFocusedPosterIndex = 0;
+  int _gridRowBeforeGroups = 0;
+  bool _hasGridPositionBeforeGroups = false;
+  final FocusNode _searchFocusNode = FocusNode(debugLabel: 'VOD buscar');
   FocusNode _groupNode(String key) => _groupFocusNodes.putIfAbsent(
     key, () => FocusNode(debugLabel: 'VOD grupo $key'));
   FocusNode _posterNode(IptvVodItem item, int index) => _posterFocusNodes.putIfAbsent(
@@ -51,6 +55,16 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
   @override
   void initState() {
     super.initState();
+    _searchFocusNode.onKeyEvent = (node, event) {
+      if (event is KeyDownEvent && event.logicalKey == LogicalKeyboardKey.arrowDown) {
+        final item = _lastFocusedItemByGroup[_selectedGroup];
+        final index = item == null ? -1 : _visibleIndexForKey(item.stableKey);
+        final targetIndex = index >= 0 ? index : _lastFocusedPosterIndex;
+        _focusPosterAt(targetIndex);
+        return KeyEventResult.handled;
+      }
+      return KeyEventResult.ignored;
+    };
     _loadVodPalette();
   }
 
@@ -63,6 +77,7 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
   void dispose() {
     _detailsDebounce?.cancel();
     _catalogScrollController.dispose();
+    _searchFocusNode.dispose();
     for (final node in _groupFocusNodes.values) { node.dispose(); }
     for (final node in _posterFocusNodes.values) { if (!identical(node, _firstPosterFocus)) node.dispose(); }
     _firstPosterFocus.dispose();
@@ -98,10 +113,36 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
     });
   }
 
+  int _visibleIndexForKey(String stableKey) {
+    final items = _currentVisibleItems;
+    return items.indexWhere((item) => item.stableKey == stableKey);
+  }
+
+  List<IptvVodItem> _currentVisibleItems = const [];
+
+  void _focusPosterAt(int index) {
+    final items = _currentVisibleItems;
+    if (items.isEmpty) return;
+    final safeIndex = index.clamp(0, items.length - 1);
+    _posterNode(items[safeIndex], safeIndex).requestFocus();
+  }
+
   void _revealGroups() {
+    if (_catalogScrollController.hasClients) {
+      _gridRowBeforeGroups = _visibleGridRow;
+      _hasGridPositionBeforeGroups = true;
+    }
     setState(() => _showGroups = true);
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted) _groupNode(_selectedGroup).requestFocus();
+      if (!mounted) return;
+      if (_catalogScrollController.hasClients && _hasGridPositionBeforeGroups) {
+        final position = _catalogScrollController.position;
+        final target = (_gridRowBeforeGroups * _gridRowStride)
+            .clamp(position.minScrollExtent, position.maxScrollExtent).toDouble();
+        _catalogScrollController.jumpTo(target);
+        _visibleGridRow = _gridRowBeforeGroups;
+      }
+      _groupNode(_selectedGroup).requestFocus();
     });
   }
 
@@ -157,6 +198,13 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
         iptvMetadataLoader: loadIptvMetadata,
       ),
     );
+    if (mounted) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        final index = browseItems.indexWhere((entry) => entry.stableKey == item.stableKey);
+        if (index >= 0) _posterNode(browseItems[index], index).requestFocus();
+      });
+    }
   }
 
   Future<void> _openSearch() async {
@@ -278,6 +326,7 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
         title: const SizedBox.shrink(),
         actions: [
           IconButton(
+            focusNode: _searchFocusNode,
             tooltip: 'Buscar en todo el catálogo',
             onPressed: _openSearch,
             icon: const Icon(Icons.search),
@@ -334,6 +383,7 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
               final matchesSearch = _searchQuery.isEmpty || item.title.toLowerCase().contains(_searchQuery.toLowerCase());
               return matchesGroup && matchesSearch;
             }).toList());
+            _currentVisibleItems = visibleItems;
             final selectedBase = _focusedItem != null && visibleItems.any((item) => item.stableKey == _focusedItem!.stableKey)
                 ? visibleItems.firstWhere((item) => item.stableKey == _focusedItem!.stableKey)
                 : visibleItems.firstOrNull;
@@ -479,7 +529,7 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
                                               : null,
                                           onNavigateUp: index >= 7
                                               ? () => _posterNode(visibleItems[index - 7], index - 7).requestFocus()
-                                              : null,
+                                              : () => _searchFocusNode.requestFocus(),
                                           onNavigateDown: index + 7 < visibleItems.length
                                               ? () => _posterNode(visibleItems[index + 7], index + 7).requestFocus()
                                               : null,
@@ -495,6 +545,7 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
                                                 });
                                               }
                                               _lastFocusedItemByGroup[_selectedGroup] = item;
+                                              _lastFocusedPosterIndex = index;
                                               _scrollGridToRow(index);
                                               _scheduleDetails(item);
                                             }
@@ -571,6 +622,8 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
         if (hidePanel) _showGroups = false;
       });
       if (changedGroup) {
+        _visibleGridRow = 0;
+        _hasGridPositionBeforeGroups = false;
         WidgetsBinding.instance.addPostFrameCallback((_) {
           if (_catalogScrollController.hasClients) _catalogScrollController.jumpTo(0);
         });
@@ -578,10 +631,22 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
       if (restoreItem != null) _scheduleDetails(restoreItem);
       if (hidePanel) {
         WidgetsBinding.instance.addPostFrameCallback((_) {
-          if (mounted && restoreItem != null) {
-            final restoreIndex = groupItems.indexWhere((entry) => entry.stableKey == restoreItem.stableKey);
-            _posterNode(restoreItem, restoreIndex < 0 ? 0 : restoreIndex).requestFocus();
+          if (!mounted) return;
+          if (_catalogScrollController.hasClients) {
+            final position = _catalogScrollController.position;
+            final targetRow = changedGroup ? 0 : (_hasGridPositionBeforeGroups ? _gridRowBeforeGroups : _visibleGridRow);
+            final target = (targetRow * _gridRowStride)
+                .clamp(position.minScrollExtent, position.maxScrollExtent).toDouble();
+            _catalogScrollController.jumpTo(target);
+            _visibleGridRow = targetRow;
           }
+          if (restoreItem != null) {
+            final restoreIndex = groupItems.indexWhere((entry) => entry.stableKey == restoreItem.stableKey);
+            final safeIndex = restoreIndex < 0 ? 0 : restoreIndex;
+            _lastFocusedPosterIndex = safeIndex;
+            _posterNode(restoreItem, safeIndex).requestFocus();
+          }
+          _hasGridPositionBeforeGroups = false;
         });
       }
     }
