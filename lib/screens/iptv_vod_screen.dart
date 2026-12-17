@@ -617,7 +617,11 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
                                     child: SizedBox(
                                       width: posterWidth,
                                       height: posterHeight + 27,
-                                      child: FocusableButton(
+                                      child: Center(
+                                        child: SizedBox(
+                                          width: posterWidth - 2,
+                                          height: posterHeight + 25,
+                                          child: FocusableButton(
                                       focusNode: _posterNode(item, index),
                                       autofocus: false,
                                       autoScroll: false,
