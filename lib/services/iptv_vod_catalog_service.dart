@@ -13,6 +13,21 @@ class IptvVodCatalogService {
   static const _cachePrefix = 'vision_iptv_vod_cache_';
   static const selectionKey = 'vision_iptv_vod_group_selection';
 
+  static const _lastRefreshKey = 'vision_iptv_vod_last_background_refresh';
+
+  /// Refreshes the provider cache at most once every 24 hours. Returns true
+  /// only when a refresh completed and the caller should reload its view.
+  Future<bool> refreshIfDue() async {
+    final prefs = await SharedPreferences.getInstance();
+    final now = DateTime.now().millisecondsSinceEpoch;
+    final last = prefs.getInt(_lastRefreshKey) ?? 0;
+    const intervalMs = 24 * 60 * 60 * 1000;
+    if (now - last < intervalMs) return false;
+    await load(refresh: true);
+    await prefs.setInt(_lastRefreshKey, now);
+    return true;
+  }
+
   Future<List<IptvVodItem>> load({bool refresh = false}) async {
     final prefs = await SharedPreferences.getInstance();
     final sources = _sources(prefs);
