@@ -529,12 +529,11 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
                                           onNavigateLeft: index % 7 == 0
                                               ? _revealGroups
                                               : () => _posterNode(visibleItems[index - 1], index - 1).requestFocus(),
-                                          // Keep horizontal DPAD navigation inside the catalogue:
-                                          // move row-major to the next poster, then return to Groups
-                                          // from the final poster instead of falling through to Discover.
-                                          onNavigateRight: index + 1 < visibleItems.length
+                                          onNavigateRight: index % 7 == 6 && index + 1 < visibleItems.length
                                               ? () => _posterNode(visibleItems[index + 1], index + 1).requestFocus()
-                                              : _revealGroups,
+                                              : null,
+                                          // The remote's Back key returns to this poster's selected group.
+                                          onBack: _revealGroups,
                                           onNavigateUp: index >= 7
                                               ? () => _posterNode(visibleItems[index - 7], index - 7).requestFocus()
                                               : () => _searchFocusNode.requestFocus(),
