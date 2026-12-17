@@ -611,92 +611,92 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
                                 itemCount: visibleItems.length,
                                 itemBuilder: (context, index) {
                                   final item = visibleItems[index];
-                                  return Column(
-                                    crossAxisAlignment: CrossAxisAlignment.start,
-                                    children: [
-                                      SizedBox(
-                                        width: posterWidth,
-                                        height: posterHeight,
-                                        child: FocusableButton(
-                                          focusNode: _posterNode(item, index),
-                                          autofocus: false,
-                                          autoScroll: false,
-                                          focusBorderRadius: 8,
-                                          focusScale: 1.04,
-                                          focusColor: Colors.white,
-                                          useFocusGlow: true,
-                                          enableFocusScale: true,
-                                          onNavigateLeft: index % 7 == 0
-                                              ? _revealGroups
-                                              : () => _posterNode(visibleItems[index - 1], index - 1).requestFocus(),
-                                          onNavigateRight: index % 7 == 6 && index + 1 < visibleItems.length
-                                              ? () => _posterNode(visibleItems[index + 1], index + 1).requestFocus()
-                                              : null,
-                                          // The remote's Back key returns to this poster's selected group.
-                                          onBack: _revealGroups,
-                                          onNavigateUp: index >= 7
-                                              ? () => _posterNode(visibleItems[index - 7], index - 7).requestFocus()
-                                              : () => _searchFocusNode.requestFocus(),
-                                          onNavigateDown: index + 7 < visibleItems.length
-                                              ? () => _posterNode(visibleItems[index + 7], index + 7).requestFocus()
-                                              : null,
-                                          onFocusChange: (focused) {
-                                            if (focused && mounted) {
-                                              if (_focusedItem?.stableKey != item.stableKey) {
-                                                final focusedItem = _detailsCache[item.stableKey] ?? item;
-                                                setState(() {
-                                                  _focusedItem = focusedItem;
-                                                  if (focusedItem.backdropUrl?.trim().isNotEmpty == true) {
-                                                    _lastValidBackdropItem = focusedItem;
-                                                  }
-                                                });
+                                  return SizedBox(
+                                    width: posterWidth,
+                                    height: posterHeight + 27,
+                                    child: FocusableButton(
+                                      focusNode: _posterNode(item, index),
+                                      autofocus: false,
+                                      autoScroll: false,
+                                      focusBorderRadius: 8,
+                                      focusScale: 1.04,
+                                      focusColor: Colors.white,
+                                      useFocusGlow: true,
+                                      enableFocusScale: true,
+                                      onNavigateLeft: index % 7 == 0
+                                          ? _revealGroups
+                                          : () => _posterNode(visibleItems[index - 1], index - 1).requestFocus(),
+                                      onNavigateRight: index % 7 == 6 && index + 1 < visibleItems.length
+                                          ? () => _posterNode(visibleItems[index + 1], index + 1).requestFocus()
+                                          : null,
+                                      // The remote's Back key returns to this poster's selected group.
+                                      onBack: _revealGroups,
+                                      onNavigateUp: index >= 7
+                                          ? () => _posterNode(visibleItems[index - 7], index - 7).requestFocus()
+                                          : () => _searchFocusNode.requestFocus(),
+                                      onNavigateDown: index + 7 < visibleItems.length
+                                          ? () => _posterNode(visibleItems[index + 7], index + 7).requestFocus()
+                                          : null,
+                                      onFocusChange: (focused) {
+                                        if (focused && mounted) {
+                                          if (_focusedItem?.stableKey != item.stableKey) {
+                                            final focusedItem = _detailsCache[item.stableKey] ?? item;
+                                            setState(() {
+                                              _focusedItem = focusedItem;
+                                              if (focusedItem.backdropUrl?.trim().isNotEmpty == true) {
+                                                _lastValidBackdropItem = focusedItem;
                                               }
-                                              _lastFocusedItemByGroup[_selectedGroup] = item;
-                                              _lastFocusedPosterIndex = index;
-                                              _scrollGridToRow(index);
-                                              _scheduleDetails(item);
-                                            }
-                                          },
-                                          onPressed: () {
-                                            if (item.kind == IptvVodKind.movie) {
-                                              _openMovieDetails(_detailsCache[item.stableKey] ?? item, visibleItems);
-                                            }
-                                          },
-                                          child: SizedBox.expand(
+                                            });
+                                          }
+                                          _lastFocusedItemByGroup[_selectedGroup] = item;
+                                          _lastFocusedPosterIndex = index;
+                                          _scrollGridToRow(index);
+                                          _scheduleDetails(item);
+                                        }
+                                      },
+                                      onPressed: () {
+                                        if (item.kind == IptvVodKind.movie) {
+                                          _openMovieDetails(_detailsCache[item.stableKey] ?? item, visibleItems);
+                                        }
+                                      },
+                                      child: Column(
+                                        crossAxisAlignment: CrossAxisAlignment.start,
+                                        children: [
+                                          SizedBox(
+                                            width: posterWidth,
+                                            height: posterHeight,
                                             child: ClipRRect(
                                               borderRadius: BorderRadius.circular(7),
                                               child: item.posterUrl == null
-                                                ? Container(
-                                                    color: Theme.of(context).colorScheme.surfaceContainerHighest,
-                                                    child: const Center(child: Icon(Icons.movie, size: 34)),
-                                                  )
-                                                : Image.network(
-                                                    item.posterUrl!,
-                                                    fit: BoxFit.cover,
-                                                    width: double.infinity,
-                                                    height: double.infinity,
-                                                    errorBuilder: (_, __, ___) => Container(
+                                                  ? Container(
                                                       color: Theme.of(context).colorScheme.surfaceContainerHighest,
-                                                      child: const Center(child: Icon(Icons.broken_image)),
+                                                      child: const Center(child: Icon(Icons.movie, size: 34)),
+                                                    )
+                                                  : Image.network(
+                                                      item.posterUrl!,
+                                                      fit: BoxFit.cover,
+                                                      width: double.infinity,
+                                                      height: double.infinity,
+                                                      errorBuilder: (_, __, ___) => Container(
+                                                        color: Theme.of(context).colorScheme.surfaceContainerHighest,
+                                                        child: const Center(child: Icon(Icons.broken_image)),
+                                                      ),
                                                     ),
-                                                  ),
                                             ),
-                                              ),
+                                          ),
+                                          const SizedBox(height: 5),
+                                          SizedBox(
+                                            width: posterWidth,
+                                            height: 22,
+                                            child: _VodPosterTitle(
+                                              title: _displayVodName(item.title),
+                                              style: Theme.of(context).textTheme.bodySmall?.copyWith(fontSize: 11.5),
+                                              focused: _focusedItem?.stableKey == item.stableKey,
                                             ),
-                                            const SizedBox(height: 5),
-                                            SizedBox(
-                                              width: posterWidth,
-                                              height: 22,
-                                              child: _VodPosterTitle(
-                                                title: _displayVodName(item.title),
-                                                style: Theme.of(context).textTheme.bodySmall?.copyWith(fontSize: 11.5),
-                                                focused: _focusedItem?.stableKey == item.stableKey,
-                                              ),
-                                            ),
-                                          ],
-                                        ),
+                                          ),
+                                        ],
                                       ),
-                                    ],
+                                    ),
                                   );
                                 },
                               ),
