@@ -79,6 +79,7 @@ import '../utils/dialogs.dart';
 import '../utils/snackbar_helper.dart';
 import '../utils/video_player_navigation.dart';
 import 'video_player_screen.dart';
+import '../services/iptv_vod_progress_store.dart';
 import '../widgets/app_bar_back_button.dart';
 import '../utils/desktop_window_padding.dart';
 import '../widgets/horizontal_scroll_with_arrows.dart';
@@ -471,6 +472,7 @@ class _MediaDetailScreenState extends State<MediaDetailScreen>
     GlobalKey<FocusableActionBarState>(),
   ];
   bool _movieInitialFocusScheduled = false;
+  int _iptvVodResumeOffsetMs = 0;
   bool _movieTransitioning = false;
   int _movieExitDirection = 0;
   final _hubFocusMemory = HubFocusMemory();
@@ -993,6 +995,7 @@ class _MediaDetailScreenState extends State<MediaDetailScreen>
     _infoRowsFocusNode = FocusNode(debugLabel: 'info_rows');
     _libraryContentSubscription = LibraryContentNotifier().stream.listen(_onLibraryContentChanged);
     if (widget.isIptv) {
+      unawaited(_loadIptvVodProgress());
       _fullMetadata = widget.metadata;
       _hasLoadedExtras = true;
       _hasLoadedRelatedHubs = true;
@@ -1004,6 +1007,12 @@ class _MediaDetailScreenState extends State<MediaDetailScreen>
     unawaited(_listenForPlaybackVersionChanges());
     _initWatchlistState();
     _initCommunityRatings();
+  }
+
+  Future<void> _loadIptvVodProgress() async {
+    final offset = await IptvVodProgressStore().loadOffset(widget.metadata.id);
+    if (!_canUseDetail) return;
+    setStateIfMounted(() => _iptvVodResumeOffsetMs = offset);
   }
 
   Future<void> _loadIptvFullMetadata(Future<MediaItem> Function(MediaItem) loader) async {
@@ -4482,11 +4491,11 @@ class _MediaDetailScreenState extends State<MediaDetailScreen>
       builder: (_) => VideoPlayerScreen(
         metadata: metadata,
         iptvVodUrl: url,
-        initialPosition: resume && (metadata.viewOffsetMs ?? 0) > 0
-            ? Duration(milliseconds: metadata.viewOffsetMs!)
+        initialPosition: resume && _iptvVodResumeOffsetMs > 0
+            ? Duration(milliseconds: _iptvVodResumeOffsetMs)
             : Duration.zero,
       ),
-    ));
+    )).then((_) => _loadIptvVodProgress());
   }
 
   Widget _buildIptvVodPlaceholderActions(MediaItem metadata, double posterWidth) {
@@ -4517,7 +4526,7 @@ class _MediaDetailScreenState extends State<MediaDetailScreen>
       );
     }
 
-    final hasResume = (metadata.viewOffsetMs ?? 0) > 0;
+    final hasResume = _iptvVodResumeOffsetMs > 0;
     return Column(
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.center,
