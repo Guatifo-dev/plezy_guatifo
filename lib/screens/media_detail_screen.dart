@@ -78,6 +78,7 @@ import '../utils/scroll_utils.dart';
 import '../utils/dialogs.dart';
 import '../utils/snackbar_helper.dart';
 import '../utils/video_player_navigation.dart';
+import 'video_player_screen.dart';
 import '../widgets/app_bar_back_button.dart';
 import '../utils/desktop_window_padding.dart';
 import '../widgets/horizontal_scroll_with_arrows.dart';
@@ -316,6 +317,7 @@ class MediaDetailScreen extends StatefulWidget {
   final MediaItem metadata;
   final bool isOffline;
   final bool isIptv;
+  final String? iptvStreamUrl;
   /// Ordered movies from the Discover rail used to open this TV screen.
   final List<MediaItem>? movieBrowseItems;
   final ValueChanged<MediaItem>? onMovieSelectionChanged;
@@ -335,6 +337,7 @@ class MediaDetailScreen extends StatefulWidget {
     required this.metadata,
     this.isOffline = false,
     this.isIptv = false,
+    this.iptvStreamUrl,
     this.movieBrowseItems,
     this.onMovieSelectionChanged,
     this.iptvMetadataLoader,
@@ -353,6 +356,7 @@ PageRoute<bool> mediaDetailRoute({
   required MediaItem metadata,
   bool isOffline = false,
   bool isIptv = false,
+  String? iptvStreamUrl,
   List<MediaItem>? movieBrowseItems,
   ValueChanged<MediaItem>? onMovieSelectionChanged,
   Future<MediaItem> Function(MediaItem)? iptvMetadataLoader,
@@ -1160,6 +1164,7 @@ class _MediaDetailScreenState extends State<MediaDetailScreen>
         metadata: movies[nextIndex],
         isOffline: widget.isOffline,
         isIptv: widget.isIptv,
+        iptvStreamUrl: widget.iptvStreamUrl,
         movieBrowseItems: movies,
         onMovieSelectionChanged: widget.onMovieSelectionChanged,
         iptvMetadataLoader: widget.iptvMetadataLoader,
@@ -4461,10 +4466,27 @@ class _MediaDetailScreenState extends State<MediaDetailScreen>
     );
   }
 
+  void _playIptvVod(MediaItem metadata, {required bool resume}) {
+    final url = widget.iptvStreamUrl?.trim() ?? '';
+    if (url.isEmpty) {
+      showGlobalErrorSnackBar('No hay una URL de reproducción disponible para esta película.');
+      return;
+    }
+    Navigator.of(context).push(MaterialPageRoute<bool>(
+      builder: (_) => VideoPlayerScreen(
+        metadata: metadata,
+        iptvVodUrl: url,
+        initialPosition: resume && (metadata.viewOffsetMs ?? 0) > 0
+            ? Duration(milliseconds: metadata.viewOffsetMs!)
+            : Duration.zero,
+      ),
+    ));
+  }
+
   Widget _buildIptvVodPlaceholderActions(MediaItem metadata, double posterWidth) {
-    Widget action(String label, IconData icon, {bool primary = false}) {
+    Widget action(String label, IconData icon, {bool primary = false, required bool resume}) {
       return FocusableButton(
-        onPressed: () {}, // Visual placeholder: playback is not wired yet.
+        onPressed: () => _playIptvVod(metadata, resume: resume),
         useBackgroundFocus: true,
         focusBorderRadius: 9,
         child: SizedBox(
@@ -4472,13 +4494,13 @@ class _MediaDetailScreenState extends State<MediaDetailScreen>
           height: 42,
           child: primary
               ? FilledButton.icon(
-                  onPressed: () {},
+                  onPressed: () => _playIptvVod(metadata, resume: resume),
                   icon: Icon(icon, size: 19),
                   label: Text(label, maxLines: 1, overflow: TextOverflow.ellipsis),
                   style: FilledButton.styleFrom(padding: const EdgeInsets.symmetric(horizontal: 8)),
                 )
               : OutlinedButton.icon(
-                  onPressed: () {},
+                  onPressed: () => _playIptvVod(metadata, resume: resume),
                   icon: Icon(icon, size: 18),
                   label: Text(label, maxLines: 1, overflow: TextOverflow.ellipsis),
                   style: OutlinedButton.styleFrom(padding: const EdgeInsets.symmetric(horizontal: 8)),
@@ -4492,10 +4514,10 @@ class _MediaDetailScreenState extends State<MediaDetailScreen>
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.center,
       children: [
-        action('Reproducir', Icons.play_arrow_rounded, primary: true),
+        action('Reproducir', Icons.play_arrow_rounded, primary: true, resume: false),
         if (hasResume) ...[
           const SizedBox(height: 8),
-          action('Continuar viendo', Icons.play_circle_outline_rounded),
+          action('Continuar viendo', Icons.play_circle_outline_rounded, resume: true),
         ],
       ],
     );
