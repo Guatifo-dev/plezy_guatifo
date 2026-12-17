@@ -582,6 +582,7 @@ class _MediaDetailScreenState extends State<MediaDetailScreen>
   final GlobalKey _episodeTailKey = GlobalKey();
 
   late final FocusNode _playButtonFocusNode;
+  final FocusNode _iptvVodPlayFocusNode = FocusNode(debugLabel: 'iptv_vod_play_button');
   late final FocusNode _ratingChipFocusNode;
   late final FocusNode _backButtonFocusNode;
   final _extrasSelectLongPress = DpadSelectLongPressController();
@@ -1303,6 +1304,7 @@ class _MediaDetailScreenState extends State<MediaDetailScreen>
     _extrasFocusNode.dispose();
     _focusedExtraIndexNotifier.dispose();
     _playButtonFocusNode.dispose();
+    _iptvVodPlayFocusNode.dispose();
     _ratingChipFocusNode.dispose();
     _backButtonFocusNode.dispose();
     _overviewFocusNode.dispose();
@@ -3772,7 +3774,10 @@ class _MediaDetailScreenState extends State<MediaDetailScreen>
       if (!_movieInitialFocusScheduled) {
         _movieInitialFocusScheduled = true;
         WidgetsBinding.instance.addPostFrameCallback((_) {
-          if (_canUseDetail && _playButtonFocusNode.canRequestFocus) {
+          if (!_canUseDetail) return;
+          if (widget.isIptv && _iptvVodPlayFocusNode.canRequestFocus) {
+            _iptvVodPlayFocusNode.requestFocus();
+          } else if (_playButtonFocusNode.canRequestFocus) {
             _playButtonFocusNode.requestFocus();
           }
         });
@@ -4488,6 +4493,8 @@ class _MediaDetailScreenState extends State<MediaDetailScreen>
     Widget action(String label, IconData icon, {bool primary = false, required bool resume}) {
       return FocusableButton(
         onPressed: () => _playIptvVod(metadata, resume: resume),
+        focusNode: primary ? _iptvVodPlayFocusNode : null,
+        autofocus: primary,
         useBackgroundFocus: true,
         focusBorderRadius: 9,
         child: SizedBox(
