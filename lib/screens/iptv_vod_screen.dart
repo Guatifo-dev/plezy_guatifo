@@ -524,7 +524,9 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
                                           focusColor: Colors.white,
                                           useFocusGlow: true,
                                           enableFocusScale: true,
-                                          onNavigateLeft: index % 7 == 0 ? _revealGroups : null,
+                                          onNavigateLeft: index % 7 == 0
+                                              ? _revealGroups
+                                              : () => _posterNode(visibleItems[index - 1], index - 1).requestFocus(),
                                           onNavigateRight: index % 7 == 6 && index + 1 < visibleItems.length
                                               ? () => _posterNode(visibleItems[index + 1], index + 1).requestFocus()
                                               : null,
