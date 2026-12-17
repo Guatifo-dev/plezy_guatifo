@@ -538,7 +538,7 @@ extension _VideoPlayerPlaybackServiceMethods on VideoPlayerScreenState {
         },
       );
       _progressTracker!.startTracking();
-    } else if (_isOfflinePlayback) {
+    } else if (_isOfflinePlayback || widget.iptvVodUrl != null) {
       _progressTracker = PlaybackProgressTracker(
         client: null,
         metadata: metadata,
