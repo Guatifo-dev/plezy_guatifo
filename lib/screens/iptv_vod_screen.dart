@@ -587,7 +587,7 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
                                 selectedBase == null
                                     ? '0 / ${visibleItems.length}'
                                     : '${visibleItems.indexWhere((entry) => entry.stableKey == selectedBase.stableKey) + 1} / ${visibleItems.length}',
-                                style: Theme.of(context).textTheme.bodySmall,
+                                style: Theme.of(context).textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w700),
                               ),
                             ]),
                           ),
@@ -614,7 +614,7 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
                                   final item = visibleItems[index];
                                   return SizedBox(
                                     width: posterWidth,
-                                    height: posterHeight + 27,
+                                    height: posterHeight + 32,
                                     child: FocusableButton(
                                       focusNode: _posterNode(item, index),
                                       autofocus: false,
@@ -670,7 +670,7 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
                                             width: posterWidth,
                                             height: posterHeight,
                                             child: ClipRRect(
-                                              borderRadius: BorderRadius.circular(7),
+                                              borderRadius: const BorderRadius.vertical(top: Radius.circular(7)),
                                               child: item.posterUrl == null
                                                   ? Container(
                                                       color: Theme.of(context).colorScheme.surfaceContainerHighest,
@@ -694,7 +694,11 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
                                             height: 22,
                                             child: _VodPosterTitle(
                                               title: _displayVodName(item.title),
-                                              style: Theme.of(context).textTheme.bodySmall?.copyWith(fontSize: 11.5),
+                                              style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                                                fontSize: 11.5,
+                                                color: _focusedPosterKey == item.stableKey ? Colors.black : null,
+                                                fontWeight: _focusedPosterKey == item.stableKey ? FontWeight.w600 : null,
+                                              ),
                                               focused: _focusedPosterKey == item.stableKey,
                                             ),
                                           ),
@@ -1125,9 +1129,14 @@ class _VodPosterTitleState extends State<_VodPosterTitle> {
       _passStarted = true;
       final max = _controller.position.maxScrollExtent;
       if (max <= 1) return;
-      await Future<void>.delayed(const Duration(milliseconds: 450));
+      final duration = Duration(milliseconds: (max * 35).round().clamp(900, 4200).toInt());
+      await Future<void>.delayed(const Duration(milliseconds: 350));
       if (!mounted || !widget.focused || !_controller.hasClients) return;
-      await _controller.animateTo(max, duration: Duration(milliseconds: (max * 35).round().clamp(900, 4200).toInt()), curve: Curves.linear);
+      await _controller.animateTo(max, duration: duration, curve: Curves.linear);
+      if (!mounted || !widget.focused || !_controller.hasClients) return;
+      await Future<void>.delayed(const Duration(milliseconds: 250));
+      if (!mounted || !widget.focused || !_controller.hasClients) return;
+      await _controller.animateTo(0, duration: duration, curve: Curves.linear);
     });
   }
 
@@ -1140,14 +1149,23 @@ class _VodPosterTitleState extends State<_VodPosterTitle> {
   @override
   Widget build(BuildContext context) {
     if (widget.focused) _startPass();
-    return ClipRect(
-      child: SingleChildScrollView(
-        controller: _controller,
-        scrollDirection: Axis.horizontal,
-        physics: const NeverScrollableScrollPhysics(),
-        child: Align(
-          alignment: Alignment.centerLeft,
-          child: Text(widget.title, maxLines: 1, softWrap: false, style: widget.style),
+    return ClipRRect(
+      borderRadius: BorderRadius.circular(3),
+      child: ColoredBox(
+        color: widget.focused ? Colors.white : Colors.transparent,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 3),
+          child: ClipRect(
+            child: SingleChildScrollView(
+              controller: _controller,
+              scrollDirection: Axis.horizontal,
+              physics: const NeverScrollableScrollPhysics(),
+              child: Align(
+                alignment: Alignment.centerLeft,
+                child: Text(widget.title, maxLines: 1, softWrap: false, style: widget.style),
+              ),
+            ),
+          ),
         ),
       ),
     );
