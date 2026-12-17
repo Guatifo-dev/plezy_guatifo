@@ -545,6 +545,10 @@ extension _VideoPlayerPlaybackServiceMethods on VideoPlayerScreenState {
         player: currentPlayer,
         isOffline: true,
         offlineWatchService: offlineWatchService,
+        onLocalProgress: widget.iptvVodUrl != null
+            ? (position, duration) => IptvVodProgressStore().save(
+                metadata.id, position.inMilliseconds, duration.inMilliseconds)
+            : null,
         canReportPlayback: () => _firstFrame.rendered && !_hasFatalPlaybackError,
         hasRenderedPlayback: () => _firstFrame.rendered,
       );
