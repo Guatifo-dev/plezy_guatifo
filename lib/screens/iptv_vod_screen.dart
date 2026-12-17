@@ -688,10 +688,9 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
                                                     ),
                                             ),
                                           ),
-                                          const SizedBox(height: 5),
                                           SizedBox(
                                             width: posterWidth,
-                                            height: 22,
+                                            height: 27,
                                             child: _VodPosterTitle(
                                               title: _displayVodName(item.title),
                                               style: Theme.of(context).textTheme.bodySmall?.copyWith(
@@ -1154,15 +1153,18 @@ class _VodPosterTitleState extends State<_VodPosterTitle> {
       child: ColoredBox(
         color: widget.focused ? Colors.white : Colors.transparent,
         child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 3),
-          child: ClipRect(
-            child: SingleChildScrollView(
+          padding: const EdgeInsets.fromLTRB(3, 5, 3, 0),
+          child: SizedBox(
+            height: 22,
+            child: ClipRect(
+              child: SingleChildScrollView(
               controller: _controller,
               scrollDirection: Axis.horizontal,
               physics: const NeverScrollableScrollPhysics(),
               child: Align(
                 alignment: Alignment.centerLeft,
                 child: Text(widget.title, maxLines: 1, softWrap: false, style: widget.style),
+                ),
               ),
             ),
           ),
