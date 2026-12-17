@@ -729,7 +729,8 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
                                         ),
                                       ),
                                     ),
-                                  );
+                                       ),
+                                     );
                                 },
                               ),
                         ),
