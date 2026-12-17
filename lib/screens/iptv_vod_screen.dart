@@ -1128,11 +1128,13 @@ class _VodPosterTitle extends StatefulWidget {
 class _VodPosterTitleState extends State<_VodPosterTitle> {
   final ScrollController _controller = ScrollController();
   bool _passStarted = false;
+  int _passGeneration = 0;
 
   @override
   void didUpdateWidget(covariant _VodPosterTitle oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (!widget.focused) {
+      _passGeneration++;
       _passStarted = false;
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted && _controller.hasClients) _controller.jumpTo(0);
@@ -1146,16 +1148,29 @@ class _VodPosterTitleState extends State<_VodPosterTitle> {
     WidgetsBinding.instance.addPostFrameCallback((_) async {
       if (!mounted || !widget.focused || !_controller.hasClients || _passStarted) return;
       _passStarted = true;
+      final generation = ++_passGeneration;
       final max = _controller.position.maxScrollExtent;
-      if (max <= 1) return;
+      if (max <= 1) {
+        _passStarted = false;
+        return;
+      }
       final duration = Duration(milliseconds: (max * 35).round().clamp(900, 4200).toInt());
-      await Future<void>.delayed(const Duration(milliseconds: 350));
-      if (!mounted || !widget.focused || !_controller.hasClients) return;
-      await _controller.animateTo(max, duration: duration, curve: Curves.linear);
-      if (!mounted || !widget.focused || !_controller.hasClients) return;
-      await Future<void>.delayed(const Duration(milliseconds: 250));
-      if (!mounted || !widget.focused || !_controller.hasClients) return;
-      await _controller.animateTo(0, duration: duration, curve: Curves.linear);
+
+      // Keep marqueeing while this poster remains focused. Each pass moves
+      // left to the end, pauses, returns to the start, then waits before
+      // beginning the next pass.
+      while (mounted && widget.focused && generation == _passGeneration) {
+        await Future<void>.delayed(const Duration(milliseconds: 350));
+        if (!mounted || !widget.focused || generation != _passGeneration || !_controller.hasClients) break;
+        await _controller.animateTo(max, duration: duration, curve: Curves.linear);
+        if (!mounted || !widget.focused || generation != _passGeneration || !_controller.hasClients) break;
+        await Future<void>.delayed(const Duration(milliseconds: 250));
+        if (!mounted || !widget.focused || generation != _passGeneration || !_controller.hasClients) break;
+        await _controller.animateTo(0, duration: duration, curve: Curves.linear);
+        if (!mounted || !widget.focused || generation != _passGeneration || !_controller.hasClients) break;
+        await Future<void>.delayed(const Duration(milliseconds: 350));
+      }
+      if (generation == _passGeneration) _passStarted = false;
     });
   }
 
