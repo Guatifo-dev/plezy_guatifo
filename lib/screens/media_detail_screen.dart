@@ -585,6 +585,7 @@ class _MediaDetailScreenState extends State<MediaDetailScreen>
 
   late final FocusNode _playButtonFocusNode;
   final FocusNode _iptvVodPlayFocusNode = FocusNode(debugLabel: 'iptv_vod_play_button');
+  final FocusNode _iptvVodResumeFocusNode = FocusNode(debugLabel: 'iptv_vod_resume_button');
   late final FocusNode _ratingChipFocusNode;
   late final FocusNode _backButtonFocusNode;
   final _extrasSelectLongPress = DpadSelectLongPressController();
@@ -1314,6 +1315,7 @@ class _MediaDetailScreenState extends State<MediaDetailScreen>
     _focusedExtraIndexNotifier.dispose();
     _playButtonFocusNode.dispose();
     _iptvVodPlayFocusNode.dispose();
+    _iptvVodResumeFocusNode.dispose();
     _ratingChipFocusNode.dispose();
     _backButtonFocusNode.dispose();
     _overviewFocusNode.dispose();
@@ -4499,42 +4501,83 @@ class _MediaDetailScreenState extends State<MediaDetailScreen>
   }
 
   Widget _buildIptvVodPlaceholderActions(MediaItem metadata, double posterWidth) {
-    Widget action(String label, IconData icon, {bool primary = false, required bool resume}) {
+    final hasResume = _iptvVodResumeOffsetMs > 0;
+    final colors = Theme.of(context).colorScheme;
+
+    Widget action({
+      required String label,
+      required IconData icon,
+      required bool resume,
+      required FocusNode focusNode,
+      required bool primary,
+      VoidCallback? onNavigateUp,
+      VoidCallback? onNavigateDown,
+    }) {
       return FocusableButton(
         onPressed: () => _playIptvVod(metadata, resume: resume),
-        focusNode: primary ? _iptvVodPlayFocusNode : null,
+        focusNode: focusNode,
         autofocus: primary,
-        useBackgroundFocus: true,
+        onNavigateUp: onNavigateUp,
+        onNavigateDown: onNavigateDown,
+        // Let FocusTheme draw its normal themed outline. A filled focus
+        // overlay here made the control indistinguishable from its button fill.
+        useBackgroundFocus: false,
         focusBorderRadius: 9,
-        child: SizedBox(
+        child: Container(
           width: posterWidth,
           height: 42,
-          child: primary
-              ? FilledButton.icon(
-                  onPressed: () => _playIptvVod(metadata, resume: resume),
-                  icon: Icon(icon, size: 19),
-                  label: Text(label, maxLines: 1, overflow: TextOverflow.ellipsis),
-                  style: FilledButton.styleFrom(padding: const EdgeInsets.symmetric(horizontal: 8)),
-                )
-              : OutlinedButton.icon(
-                  onPressed: () => _playIptvVod(metadata, resume: resume),
-                  icon: Icon(icon, size: 18),
-                  label: Text(label, maxLines: 1, overflow: TextOverflow.ellipsis),
-                  style: OutlinedButton.styleFrom(padding: const EdgeInsets.symmetric(horizontal: 8)),
+          padding: const EdgeInsets.symmetric(horizontal: 8),
+          decoration: BoxDecoration(
+            color: primary ? colors.primaryContainer : colors.surfaceContainerHighest,
+            borderRadius: BorderRadius.circular(9),
+            border: Border.all(
+              color: primary ? colors.primary.withValues(alpha: .75) : colors.outlineVariant,
+            ),
+          ),
+          child: Row(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              Icon(icon, size: 19, color: primary ? colors.onPrimaryContainer : colors.onSurface),
+              const SizedBox(width: 7),
+              Flexible(
+                child: Text(
+                  label,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: Theme.of(context).textTheme.labelLarge?.copyWith(
+                    color: primary ? colors.onPrimaryContainer : colors.onSurface,
+                    fontWeight: FontWeight.w600,
+                  ),
                 ),
+              ),
+            ],
+          ),
         ),
       );
     }
 
-    final hasResume = _iptvVodResumeOffsetMs > 0;
     return Column(
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.center,
       children: [
-        action('Reproducir', Icons.play_arrow_rounded, primary: true, resume: false),
+        action(
+          label: 'Reproducir',
+          icon: Icons.play_arrow_rounded,
+          resume: false,
+          focusNode: _iptvVodPlayFocusNode,
+          primary: true,
+          onNavigateDown: hasResume ? () => _iptvVodResumeFocusNode.requestFocus() : null,
+        ),
         if (hasResume) ...[
           const SizedBox(height: 8),
-          action('Continuar viendo', Icons.play_circle_outline_rounded, resume: true),
+          action(
+            label: 'Continuar viendo',
+            icon: Icons.play_circle_outline_rounded,
+            resume: true,
+            focusNode: _iptvVodResumeFocusNode,
+            primary: false,
+            onNavigateUp: () => _iptvVodPlayFocusNode.requestFocus(),
+          ),
         ],
       ],
     );
