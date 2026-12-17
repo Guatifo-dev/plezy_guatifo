@@ -490,6 +490,8 @@ class VideoPlayerScreen extends StatefulWidget {
   /// explicit user selections.
   final String? preferredVersionSignature;
   final bool isOffline;
+  /// Direct provider URL for IPTV VOD; bypasses the Plex/Jellyfin resolver.
+  final String? iptvVodUrl;
 
   /// The Watch Together room's file this launch opens, when the room asked
   /// for it.
@@ -524,6 +526,7 @@ class VideoPlayerScreen extends StatefulWidget {
     this.selectedMediaSourceId,
     this.preferredVersionSignature,
     this.isOffline = false,
+    this.iptvVodUrl,
     this.selectedQualityPreset,
     this.selectedAudioStreamId,
     this.live,
@@ -1793,7 +1796,7 @@ class VideoPlayerScreenState extends State<VideoPlayerScreen>
       // and the reads below.
       // Skipped for live TV (has its own tune path — only the quality preset
       // is resolved below) and offline (its own branch in _startPlayback).
-      if (!widget.isLive && !_offlineLibraryMode) {
+      if (!widget.isLive && widget.iptvVodUrl == null && !_offlineLibraryMode) {
         // Backend-neutral lookup so Jellyfin items also flow through here.
         // Plex-specific transcoder caching is gated on capabilities below;
         // Jellyfin's `streamHeaders` is empty because it embeds api_key in
