@@ -1127,7 +1127,7 @@ class _VodPosterTitleState extends State<_VodPosterTitle> {
       if (max <= 1) return;
       await Future<void>.delayed(const Duration(milliseconds: 450));
       if (!mounted || !widget.focused || !_controller.hasClients) return;
-      await _controller.animateTo(max, duration: Duration(milliseconds: (max * 35).round().clamp(900, 4200)), curve: Curves.linear);
+      await _controller.animateTo(max, duration: Duration(milliseconds: (max * 35).round().clamp(900, 4200).toInt()), curve: Curves.linear);
     });
   }
 
