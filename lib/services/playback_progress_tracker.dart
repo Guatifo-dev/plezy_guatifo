@@ -69,6 +69,9 @@ class PlaybackProgressTracker {
   /// un-scrobble the primary item.
   final Future<void> Function()? onScrobbled;
 
+  /// Persists direct IPTV VOD progress without involving a media-server id.
+  final Future<void> Function(Duration position, Duration duration)? onLocalProgress;
+
   /// Invoked on every paused progress tick. The player wires this to the
   /// Plex transcoder keepalive ping (`/video/:/transcode/universal/ping`) —
   /// timeline reports alone historically have not been enough to stop PMS
@@ -223,6 +226,7 @@ class PlaybackProgressTracker {
     this.playSessionId,
     this.mediaInfo,
     this.onScrobbled,
+    this.onLocalProgress,
     this.onPausedKeepalive,
     this.canReportPlayback,
     this.hasRenderedPlayback,
@@ -443,6 +447,13 @@ class PlaybackProgressTracker {
       // Don't send progress if no duration (not ready)
       if (duration.inMilliseconds == 0) {
         return;
+      }
+
+      // Direct IPTV VOD has no Plex/Jellyfin server identity. Persist its
+      // resume point through the dedicated local store when real output exists.
+      final persistLocalProgress = onLocalProgress;
+      if (persistLocalProgress != null && canCommitStoppedProgress) {
+        await persistLocalProgress(position, duration);
       }
 
       if (isOffline) {
