@@ -148,6 +148,43 @@ extension _VideoPlayerPlaybackStartMethods on VideoPlayerScreenState {
       return;
     }
 
+    // IPTV VOD uses the same native player surface and OSD as Plex, but
+    // opens its provider URL directly instead of using a media-server resolver.
+    final iptvVodUrl = widget.iptvVodUrl;
+    if (iptvVodUrl != null) {
+      try {
+        _firstFrame.resetUiForOpen();
+        await currentPlayer.requestAudioFocus();
+        if (!attempt.isCurrent) return;
+        await _applyNetworkStreamTuning(
+          player: currentPlayer,
+          videoUrl: iptvVodUrl,
+          isLocalMedia: false,
+          isNetworkVod: true,
+          isTranscoding: false,
+          selectedVersion: null,
+        );
+        if (!attempt.isCurrent) return;
+        await currentPlayer.open(
+          Media(iptvVodUrl, start: widget.initialPosition),
+          play: !PlatformDetector.isAutomotive(),
+        );
+        if (!attempt.isCurrent) return;
+        await _initVideoFilterAndPip();
+        if (!attempt.isCurrent) return;
+        if (mounted) _setPlayerState(() => _isPlayerInitialized = true);
+      } catch (error, stackTrace) {
+        appLogger.e('Failed to start IPTV VOD playback', error: error, stackTrace: stackTrace);
+        if (attempt.isCurrent && mounted) {
+          _reportStartFailure(
+            t.messages.playbackFailedDetail(error: _redactPlayerError(error.toString())),
+            primaryMediaOpened: false,
+          );
+        }
+      }
+      return;
+    }
+
     // Remembered before anything can fail so the failure view's Retry can
     // re-run exactly this open, resolve included.
     _currentOpenRequest = _PlaybackOpenRequest(
