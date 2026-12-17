@@ -1169,17 +1169,22 @@ class _VodPosterTitleState extends State<_VodPosterTitle> {
   Widget build(BuildContext context) {
     if (widget.focused) _startPass();
     return Padding(
-      padding: const EdgeInsets.fromLTRB(6, 2, 6, 0),
+      padding: const EdgeInsets.symmetric(horizontal: 6),
       child: SizedBox(
-        height: 22,
-        child: ClipRect(
-          child: SingleChildScrollView(
-            controller: _controller,
-            scrollDirection: Axis.horizontal,
-            physics: const NeverScrollableScrollPhysics(),
-            child: Align(
-              alignment: Alignment.centerLeft,
-              child: Text(widget.title, maxLines: 1, softWrap: false, style: widget.style),
+        height: 27,
+        child: Center(
+          child: SizedBox(
+            height: 22,
+            child: ClipRect(
+              child: SingleChildScrollView(
+                controller: _controller,
+                scrollDirection: Axis.horizontal,
+                physics: const NeverScrollableScrollPhysics(),
+                child: Align(
+                  alignment: Alignment.centerLeft,
+                  child: Text(widget.title, maxLines: 1, softWrap: false, style: widget.style),
+                ),
+              ),
             ),
           ),
         ),
