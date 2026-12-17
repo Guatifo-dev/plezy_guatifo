@@ -32,6 +32,7 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
   String _sortMode = 'original';
   static const String _showAllGroupPreferenceKey = 'iptv_vod_show_all_group';
   bool _showAllGroup = true;
+  bool _showAllGroupPreferenceLoaded = false;
   String _searchQuery = '';
   IptvVodItem? _focusedItem;
   // IPTV-only artwork state: keep the last valid fanart mounted while the
@@ -74,8 +75,42 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
 
   Future<void> _loadShowAllGroupPreference() async {
     final prefs = await SharedPreferences.getInstance();
+    final showAll = prefs.getBool(_showAllGroupPreferenceKey) ?? true;
     if (!mounted) return;
-    setState(() => _showAllGroup = prefs.getBool(_showAllGroupPreferenceKey) ?? true);
+
+    // Do not build the catalogue with the implicit __all__ selection while
+    // the saved visibility preference is being restored. When "All" is hidden,
+    // start from the first real category so Discover never opens an invisible
+    // all-items catalogue.
+    if (!showAll) {
+      final loadedItems = await _catalog;
+      if (!mounted) return;
+      final kind = _tab == 0 ? IptvVodKind.movie : IptvVodKind.series;
+      final items = loadedItems.where((item) => item.kind == kind).toList();
+      final groups = <String>{
+        for (final item in items)
+          (item.categoryName?.trim().isNotEmpty == true
+              ? item.categoryName!.trim()
+              : 'Sin categoría'),
+      }.toList()
+        ..sort((a, b) => a.toLowerCase().compareTo(b.toLowerCase()));
+      if (groups.isNotEmpty) {
+        final firstGroup = groups.first;
+        final firstItem = items.firstWhere((item) =>
+            (item.categoryName?.trim().isNotEmpty == true
+                ? item.categoryName!.trim()
+                : 'Sin categoría') == firstGroup);
+        _selectedGroup = firstGroup;
+        _focusedItem = firstItem;
+        _lastFocusedItemByGroup[firstGroup] = firstItem;
+      }
+    }
+
+    if (!mounted) return;
+    setState(() {
+      _showAllGroup = showAll;
+      _showAllGroupPreferenceLoaded = true;
+    });
   }
 
   Future<void> _toggleShowAllGroup() async {
@@ -404,7 +439,8 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
         Expanded(child: FutureBuilder<List<IptvVodItem>>(
           future: _catalog,
           builder: (context, snapshot) {
-            if (snapshot.connectionState == ConnectionState.waiting) {
+            if (!_showAllGroupPreferenceLoaded ||
+                snapshot.connectionState == ConnectionState.waiting) {
               return const Center(child: CircularProgressIndicator());
             }
             if (snapshot.hasError) {
