@@ -35,6 +35,7 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
   bool _showAllGroupPreferenceLoaded = false;
   String _searchQuery = '';
   IptvVodItem? _focusedItem;
+  String? _focusedPosterKey;
   // IPTV-only artwork state: keep the last valid fanart mounted while the
   // newly focused Xtream item is still loading its backdrop.
   IptvVodItem? _lastValidBackdropItem;
@@ -639,6 +640,7 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
                                           : null,
                                       onFocusChange: (focused) {
                                         if (focused && mounted) {
+                                          _focusedPosterKey = item.stableKey;
                                           if (_focusedItem?.stableKey != item.stableKey) {
                                             final focusedItem = _detailsCache[item.stableKey] ?? item;
                                             setState(() {
@@ -652,6 +654,8 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
                                           _lastFocusedPosterIndex = index;
                                           _scrollGridToRow(index);
                                           _scheduleDetails(item);
+                                        } else if (!focused && _focusedPosterKey == item.stableKey && mounted) {
+                                          setState(() => _focusedPosterKey = null);
                                         }
                                       },
                                       onPressed: () {
@@ -691,7 +695,7 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
                                             child: _VodPosterTitle(
                                               title: _displayVodName(item.title),
                                               style: Theme.of(context).textTheme.bodySmall?.copyWith(fontSize: 11.5),
-                                              focused: _focusedItem?.stableKey == item.stableKey,
+                                              focused: _focusedPosterKey == item.stableKey,
                                             ),
                                           ),
                                         ],
