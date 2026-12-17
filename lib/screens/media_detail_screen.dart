@@ -371,6 +371,7 @@ PageRoute<bool> mediaDetailRoute({
     metadata: metadata,
     isOffline: isOffline,
     isIptv: isIptv,
+    iptvStreamUrl: iptvStreamUrl,
     movieBrowseItems: movieBrowseItems,
     onMovieSelectionChanged: onMovieSelectionChanged,
     iptvMetadataLoader: iptvMetadataLoader,
