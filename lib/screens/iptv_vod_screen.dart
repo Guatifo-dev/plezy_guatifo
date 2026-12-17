@@ -1187,21 +1187,39 @@ class _VodPosterTitleState extends State<_VodPosterTitle> {
   @override
   Widget build(BuildContext context) {
     if (widget.focused) _startPass();
+
+    // Position the alphabetic baseline from the actual font metrics so the
+    // visible line box is vertically centered in the 27px title strip.
+    final textPainter = TextPainter(
+      text: TextSpan(text: widget.title, style: widget.style),
+      textDirection: Directionality.of(context),
+      maxLines: 1,
+    )..layout();
+    final lineMetrics = textPainter.computeLineMetrics();
+    final line = lineMetrics.isEmpty ? null : lineMetrics.first;
+    final baseline = line == null
+        ? 13.5
+        : 13.5 + (line.ascent - line.descent) / 2;
+
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 6),
       child: SizedBox(
         height: 27,
-        child: Center(
-          child: SizedBox(
-            height: 22,
-            child: ClipRect(
-              child: SingleChildScrollView(
-                controller: _controller,
-                scrollDirection: Axis.horizontal,
-                physics: const NeverScrollableScrollPhysics(),
-                child: Align(
-                  alignment: Alignment.centerLeft,
-                  child: Text(widget.title, maxLines: 1, softWrap: false, style: widget.style),
+        child: ClipRect(
+          child: SingleChildScrollView(
+            controller: _controller,
+            scrollDirection: Axis.horizontal,
+            physics: const NeverScrollableScrollPhysics(),
+            child: Align(
+              alignment: Alignment.centerLeft,
+              child: Baseline(
+                baseline: baseline,
+                baselineType: TextBaseline.alphabetic,
+                child: Text(
+                  widget.title,
+                  maxLines: 1,
+                  softWrap: false,
+                  style: widget.style,
                 ),
               ),
             ),
