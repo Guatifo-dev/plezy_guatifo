@@ -671,8 +671,8 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
                                         }
                                       },
                                       child: Container(
-                                        width: posterWidth,
-                                        height: posterHeight + 27,
+                                        width: posterWidth - 2,
+                                        height: posterHeight + 25,
                                         decoration: BoxDecoration(
                                           color: _focusedPosterKey == item.stableKey
                                               ? Colors.white
