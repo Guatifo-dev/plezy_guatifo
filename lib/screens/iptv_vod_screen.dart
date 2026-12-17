@@ -30,6 +30,8 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
   late int _tab = widget.initialTab.clamp(0, 1).toInt();
   String _selectedGroup = '__all__';
   String _sortMode = 'original';
+  static const String _showAllGroupPreferenceKey = 'iptv_vod_show_all_group';
+  bool _showAllGroup = true;
   String _searchQuery = '';
   IptvVodItem? _focusedItem;
   // IPTV-only artwork state: keep the last valid fanart mounted while the
@@ -67,6 +69,20 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
       return KeyEventResult.ignored;
     };
     _loadVodPalette();
+    _loadShowAllGroupPreference();
+  }
+
+  Future<void> _loadShowAllGroupPreference() async {
+    final prefs = await SharedPreferences.getInstance();
+    if (!mounted) return;
+    setState(() => _showAllGroup = prefs.getBool(_showAllGroupPreferenceKey) ?? true);
+  }
+
+  Future<void> _toggleShowAllGroup() async {
+    final next = !_showAllGroup;
+    setState(() => _showAllGroup = next);
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool(_showAllGroupPreferenceKey, next);
   }
 
   Future<void> _loadVodPalette() async {
@@ -242,7 +258,10 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
     }
   }
 
-  String _displayVodName(String value) => value.replaceFirst(RegExp(r'^ES\s*-\s*', caseSensitive: false), '').trim();
+  String _displayVodName(String value) => value.replaceFirst(
+    RegExp(r'^(?:4K-ES-HDR|4K-ES|ES)\s*-\s*', caseSensitive: false),
+    '',
+  ).trim();
 
   List<IptvVodItem> _sortItems(List<IptvVodItem> values) {
     final result = List<IptvVodItem>.of(values);
@@ -260,6 +279,14 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
     }
     return result;
   }
+
+  PopupMenuItem<String> _sortMenuItem(String value, String label) => PopupMenuItem(
+    value: value,
+    child: Row(children: [
+      Expanded(child: Text(label)),
+      if (_sortMode == value) const Icon(Icons.check, size: 18),
+    ]),
+  );
 
   Future<void> _refresh() async {
     final next = _service.load(refresh: true);
@@ -338,12 +365,27 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
             tooltip: 'Ordenar catálogo',
             icon: const Icon(Icons.sort),
             initialValue: _sortMode,
-            onSelected: (value) => setState(() => _sortMode = value),
-            itemBuilder: (_) => const [
-              PopupMenuItem(value: 'original', child: Text('Orden de la lista')),
-              PopupMenuItem(value: 'name', child: Text('Por nombre')),
-              PopupMenuItem(value: 'rating', child: Text('Por calificación')),
-              PopupMenuItem(value: 'date', child: Text('Por fecha de incorporación')),
+            onSelected: (value) {
+              if (value == '__toggle_all_group__') {
+                _toggleShowAllGroup();
+              } else {
+                setState(() => _sortMode = value);
+              }
+            },
+            itemBuilder: (_) => [
+              PopupMenuItem(
+                value: '__toggle_all_group__',
+                child: Row(children: [
+                  Icon(_showAllGroup ? Icons.check_box : Icons.check_box_outline_blank, size: 20),
+                  const SizedBox(width: 10),
+                  Text('Mostrar Todas las ${_tab == 0 ? 'películas' : 'series'}'),
+                ]),
+              ),
+              const PopupMenuDivider(),
+              _sortMenuItem('original', 'Orden de la lista'),
+              _sortMenuItem('name', 'Por nombre'),
+              _sortMenuItem('rating', 'Por calificación'),
+              _sortMenuItem('date', 'Por fecha de incorporación'),
             ],
           ),
           IconButton(
@@ -419,8 +461,12 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
               fit: StackFit.expand,
               children: [
                 if (selected != null) Positioned(
-                  left: _showGroups ? 210 : 0, top: 0, right: 0, bottom: 0,
-                  child: _vodSpotlight(selected, backdropItem: backdropSelection!),
+                  left: 0, top: 0, right: 0, bottom: 0,
+                  child: _vodSpotlight(
+                    selected,
+                    backdropItem: backdropSelection!,
+                    contentLeft: _showGroups ? 258 : 48,
+                  ),
                 ),
                 Row(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -430,18 +476,14 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
                   curve: Curves.easeOut,
                   width: _showGroups ? 210 : 0,
                   clipBehavior: Clip.hardEdge,
-                  decoration: BoxDecoration(
-                    color: _vodPalette?.panel ?? Theme.of(context).colorScheme.surfaceContainerLow,
-                    border: _showGroups ? Border(
-                      right: BorderSide(color: (_vodPalette?.secondary ?? Theme.of(context).dividerColor).withValues(alpha: .45)),
-                    ) : null,
-                  ),
+                  decoration: const BoxDecoration(color: Colors.transparent),
                   child: _showGroups
                     ? ListView(
                         padding: EdgeInsets.only(top: MediaQuery.paddingOf(context).top + kToolbarHeight + 8, bottom: 12),
                         children: [
-                          _vodGroupTile('Todas las ${_tab == 0 ? 'películas' : 'series'}', '__all__',
-                            allItems.length, groupItems: allItems, firstItem: allItems.firstOrNull),
+                          if (_showAllGroup)
+                            _vodGroupTile('Todas las ${_tab == 0 ? 'películas' : 'series'}', '__all__',
+                              allItems.length, groupItems: allItems, firstItem: allItems.firstOrNull),
                           for (final group in groups)
                             _vodGroupTile(_displayVodName(group), group,
                               allItems.where((item) => (item.categoryName?.trim().isNotEmpty == true
@@ -661,16 +703,17 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
       focusNode: _groupNode(key),
       autofocus: selected,
       focusBorderRadius: 8,
+      focusColor: Colors.transparent,
       onFocusChange: (focused) {
         if (focused && _selectedGroup != key) choose(hidePanel: false);
       },
       onNavigateRight: () => choose(hidePanel: true),
       onPressed: () => choose(hidePanel: true),
       child: Container(
-        margin: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
+        margin: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
         decoration: BoxDecoration(
-          color: selected ? (_vodPalette?.focus ?? Theme.of(context).colorScheme.secondaryContainer) : (_vodPalette?.button.withValues(alpha: .22) ?? Colors.transparent),
+          color: selected ? (_vodPalette?.focus ?? Theme.of(context).colorScheme.secondaryContainer) : (_vodPalette?.button.withValues(alpha: .72) ?? Colors.black.withValues(alpha: .42)),
           borderRadius: BorderRadius.circular(8),
           border: Border.all(color: selected
             ? (_vodPalette?.accent ?? Theme.of(context).colorScheme.primary).withValues(alpha: .8) : Colors.transparent),
@@ -685,9 +728,9 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
     );
   }
 
-  Widget _vodSpotlight(IptvVodItem item, {required IptvVodItem backdropItem}) {
+  Widget _vodSpotlight(IptvVodItem item, {required IptvVodItem backdropItem, double contentLeft = 48}) {
     return LayoutBuilder(builder: (context, constraints) {
-      final panelWidth = constraints.maxWidth;
+      final panelWidth = constraints.maxWidth - (contentLeft - 48);
       final textRightInset = panelWidth * 0.40;
     final metadata = MediaItem.plex(
       id: 'iptv-spotlight-backdrop:${backdropItem.stableKey}',
@@ -715,7 +758,7 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
           detailTrailerArtworkLayout: true,
         ),
         Positioned(
-          left: 48,
+          left: contentLeft,
           top: 24,
           right: textRightInset,
           height: ((constraints.maxHeight * 0.37).clamp(165.0, 280.0).toDouble() - 24)
