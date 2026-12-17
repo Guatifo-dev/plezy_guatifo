@@ -191,28 +191,21 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
         .where((entry) => entry.kind == IptvVodKind.movie)
         .map(_mediaMetadataFor)
         .toList();
-    final detailRoute = mediaDetailRoute(
-      metadata: metadata,
-      isIptv: true,
-      movieBrowseItems: browseMetadata,
-      iptvMetadataLoader: loadIptvMetadata,
+    await Navigator.of(context).push(
+      mediaDetailRoute(
+        metadata: metadata,
+        isIptv: true,
+        movieBrowseItems: browseMetadata,
+        iptvMetadataLoader: loadIptvMetadata,
+      ),
     );
-    await Navigator.of(context).push(detailRoute);
-
-    // Navigator.push completes as soon as the detail route is popped, before
-    // its reverse transition has necessarily finished. Requesting focus then
-    // can be lost while the detail route still owns the focus scope. Wait for
-    // the route transition to complete, then restore the exact originating
-    // poster on the now-active catalogue route.
-    await detailRoute.completed;
-    if (!mounted) return;
-    final index = browseItems.indexWhere((entry) => entry.stableKey == item.stableKey);
-    if (index < 0) return;
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted) return;
-      final node = _posterNode(browseItems[index], index);
-      node.requestFocus();
-    });
+    if (mounted) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        final index = browseItems.indexWhere((entry) => entry.stableKey == item.stableKey);
+        if (index >= 0) _posterNode(browseItems[index], index).requestFocus();
+      });
+    }
   }
 
   Future<void> _openSearch() async {
