@@ -195,6 +195,7 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
       mediaDetailRoute(
         metadata: metadata,
         isIptv: true,
+        iptvStreamUrl: item.streamUrl,
         movieBrowseItems: browseMetadata,
         iptvMetadataLoader: loadIptvMetadata,
       ),
