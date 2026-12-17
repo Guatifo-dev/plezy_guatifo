@@ -614,7 +614,7 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
                                   final item = visibleItems[index];
                                   return SizedBox(
                                     width: posterWidth,
-                                    height: posterHeight + 32,
+                                    height: posterHeight + 27,
                                     child: FocusableButton(
                                       focusNode: _posterNode(item, index),
                                       autofocus: false,
@@ -624,6 +624,7 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
                                       focusColor: Colors.white,
                                       useFocusGlow: true,
                                       enableFocusScale: true,
+                                      keepUnfocusedOpacity: true,
                                       onNavigateLeft: index % 7 == 0
                                           ? _revealGroups
                                           : () => _posterNode(visibleItems[index - 1], index - 1).requestFocus(),
@@ -663,45 +664,61 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
                                           _openMovieDetails(_detailsCache[item.stableKey] ?? item, visibleItems);
                                         }
                                       },
-                                      child: Column(
-                                        crossAxisAlignment: CrossAxisAlignment.start,
-                                        children: [
-                                          SizedBox(
-                                            width: posterWidth,
-                                            height: posterHeight,
-                                            child: ClipRRect(
-                                              borderRadius: const BorderRadius.vertical(top: Radius.circular(7)),
-                                              child: item.posterUrl == null
-                                                  ? Container(
-                                                      color: Theme.of(context).colorScheme.surfaceContainerHighest,
-                                                      child: const Center(child: Icon(Icons.movie, size: 34)),
-                                                    )
-                                                  : Image.network(
-                                                      item.posterUrl!,
-                                                      fit: BoxFit.cover,
-                                                      width: double.infinity,
-                                                      height: double.infinity,
-                                                      errorBuilder: (_, __, ___) => Container(
+                                      child: Container(
+                                        width: posterWidth,
+                                        height: posterHeight + 27,
+                                        decoration: BoxDecoration(
+                                          color: _focusedPosterKey == item.stableKey
+                                              ? Colors.white
+                                              : const Color(0xFF555555),
+                                          borderRadius: BorderRadius.circular(8),
+                                        ),
+                                        clipBehavior: Clip.antiAlias,
+                                        child: Column(
+                                          crossAxisAlignment: CrossAxisAlignment.start,
+                                          children: [
+                                            SizedBox(
+                                              width: posterWidth,
+                                              height: posterHeight,
+                                              child: ClipRRect(
+                                                // Poster artwork always stays opaque and square along its bottom edge.
+                                                borderRadius: const BorderRadius.vertical(top: Radius.circular(7)),
+                                                child: item.posterUrl == null
+                                                    ? Container(
                                                         color: Theme.of(context).colorScheme.surfaceContainerHighest,
-                                                        child: const Center(child: Icon(Icons.broken_image)),
+                                                        child: const Center(child: Icon(Icons.movie, size: 34)),
+                                                      )
+                                                    : Image.network(
+                                                        item.posterUrl!,
+                                                        fit: BoxFit.cover,
+                                                        width: double.infinity,
+                                                        height: double.infinity,
+                                                        errorBuilder: (_, __, ___) => Container(
+                                                          color: Theme.of(context).colorScheme.surfaceContainerHighest,
+                                                          child: const Center(child: Icon(Icons.broken_image)),
+                                                        ),
                                                       ),
-                                                    ),
-                                            ),
-                                          ),
-                                          SizedBox(
-                                            width: posterWidth,
-                                            height: 27,
-                                            child: _VodPosterTitle(
-                                              title: _displayVodName(item.title),
-                                              style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                                                fontSize: 11.5,
-                                                color: _focusedPosterKey == item.stableKey ? Colors.black : null,
-                                                fontWeight: _focusedPosterKey == item.stableKey ? FontWeight.w600 : null,
                                               ),
-                                              focused: _focusedPosterKey == item.stableKey,
                                             ),
-                                          ),
-                                        ],
+                                            SizedBox(
+                                              width: posterWidth,
+                                              height: 27,
+                                              child: _VodPosterTitle(
+                                                title: _displayVodName(item.title),
+                                                style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                                                  fontSize: 11.5,
+                                                  color: _focusedPosterKey == item.stableKey
+                                                      ? Colors.black
+                                                      : Colors.white,
+                                                  fontWeight: _focusedPosterKey == item.stableKey
+                                                      ? FontWeight.w600
+                                                      : FontWeight.w500,
+                                                ),
+                                                focused: _focusedPosterKey == item.stableKey,
+                                              ),
+                                            ),
+                                          ],
+                                        ),
                                       ),
                                     ),
                                   );
@@ -1148,24 +1165,18 @@ class _VodPosterTitleState extends State<_VodPosterTitle> {
   @override
   Widget build(BuildContext context) {
     if (widget.focused) _startPass();
-    return ClipRRect(
-      borderRadius: BorderRadius.circular(3),
-      child: ColoredBox(
-        color: widget.focused ? Colors.white : Colors.transparent,
-        child: Padding(
-          padding: const EdgeInsets.fromLTRB(3, 5, 3, 0),
-          child: SizedBox(
-            height: 22,
-            child: ClipRect(
-              child: SingleChildScrollView(
-              controller: _controller,
-              scrollDirection: Axis.horizontal,
-              physics: const NeverScrollableScrollPhysics(),
-              child: Align(
-                alignment: Alignment.centerLeft,
-                child: Text(widget.title, maxLines: 1, softWrap: false, style: widget.style),
-                ),
-              ),
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(6, 3, 6, 0),
+      child: SizedBox(
+        height: 22,
+        child: ClipRect(
+          child: SingleChildScrollView(
+            controller: _controller,
+            scrollDirection: Axis.horizontal,
+            physics: const NeverScrollableScrollPhysics(),
+            child: Align(
+              alignment: Alignment.centerLeft,
+              child: Text(widget.title, maxLines: 1, softWrap: false, style: widget.style),
             ),
           ),
         ),
