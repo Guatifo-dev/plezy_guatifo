@@ -3785,7 +3785,8 @@ class _MediaDetailScreenState extends State<MediaDetailScreen>
         curve: Curves.easeInOutCubic,
         child: Focus(
         onKeyEvent: (node, event) {
-          if (event is KeyDownEvent && (_playButtonFocusNode.hasFocus || widget.isIptv)) {
+          if ((event is KeyDownEvent || event is KeyRepeatEvent) &&
+              (_playButtonFocusNode.hasFocus || widget.isIptv)) {
             if (event.logicalKey == LogicalKeyboardKey.arrowUp) return KeyEventResult.handled;
             if (event.logicalKey == LogicalKeyboardKey.arrowLeft || event.logicalKey == LogicalKeyboardKey.arrowRight) {
               unawaited(_navigateToAdjacentMovie(event.logicalKey == LogicalKeyboardKey.arrowLeft ? -1 : 1));
