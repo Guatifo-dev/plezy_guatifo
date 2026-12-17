@@ -23,6 +23,17 @@ class IptvVodCatalogService {
     final last = prefs.getInt(_lastRefreshKey) ?? 0;
     const intervalMs = 24 * 60 * 60 * 1000;
     if (now - last < intervalMs) return false;
+    // A cold first load has just fetched the provider already; do not
+    // immediately repeat that same network work in the background.
+    final sources = _sources(prefs);
+    final selections = _selections(prefs);
+    final hasCompleteCache = sources
+        .where((source) => (source['id'] ?? '').isNotEmpty && selections.containsKey(source['id']))
+        .every((source) => prefs.getString('$_cachePrefix${source['id']}') != null);
+    if (!hasCompleteCache) {
+      await prefs.setInt(_lastRefreshKey, now);
+      return false;
+    }
     await load(refresh: true);
     await prefs.setInt(_lastRefreshKey, now);
     return true;
