@@ -612,10 +612,12 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
                                 itemCount: visibleItems.length,
                                 itemBuilder: (context, index) {
                                   final item = visibleItems[index];
-                                  return SizedBox(
-                                    width: posterWidth,
-                                    height: posterHeight + 27,
-                                    child: FocusableButton(
+                                  return Align(
+                                    alignment: Alignment.topCenter,
+                                    child: SizedBox(
+                                      width: posterWidth,
+                                      height: posterHeight + 27,
+                                      child: FocusableButton(
                                       focusNode: _posterNode(item, index),
                                       autofocus: false,
                                       autoScroll: false,
@@ -721,6 +723,7 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
                                         ),
                                       ),
                                     ),
+                                  ),
                                   );
                                 },
                               ),
@@ -1166,7 +1169,7 @@ class _VodPosterTitleState extends State<_VodPosterTitle> {
   Widget build(BuildContext context) {
     if (widget.focused) _startPass();
     return Padding(
-      padding: const EdgeInsets.fromLTRB(6, 3, 6, 0),
+      padding: const EdgeInsets.fromLTRB(6, 2, 6, 0),
       child: SizedBox(
         height: 22,
         child: ClipRect(
