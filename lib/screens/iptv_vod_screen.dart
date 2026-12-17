@@ -71,6 +71,23 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
     };
     _loadVodPalette();
     _loadShowAllGroupPreference();
+    unawaited(_refreshCatalogInBackgroundIfDue());
+  }
+
+
+  Future<void> _refreshCatalogInBackgroundIfDue() async {
+    try {
+      // Let the cached catalogue paint first; the daily refresh must never
+      // delay entry into the VOD screen.
+      await _catalog;
+      if (!mounted) return;
+      final refreshed = await _service.refreshIfDue();
+      if (!refreshed || !mounted) return;
+      final updated = _service.load();
+      setState(() => _catalog = updated);
+    } catch (_) {
+      // Keep the last valid cache. The manual refresh remains available.
+    }
   }
 
   Future<void> _loadShowAllGroupPreference() async {
@@ -673,7 +690,7 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
                                               child: _VodPosterTitle(
                                                 title: _displayVodName(item.title),
                                                 style: Theme.of(context).textTheme.bodySmall?.copyWith(fontSize: 11.5),
-                                                focused: Focus.of(context).hasFocus,
+                                                focused: _focusedItem?.stableKey == item.stableKey,
                                               ),
                                             ),
                                           ],
