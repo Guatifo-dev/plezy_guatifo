@@ -565,7 +565,12 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
                                 style: Theme.of(context).textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w700),
                               )),
                               const SizedBox(width: 12),
-                              Text('${visibleItems.length} elementos', style: Theme.of(context).textTheme.bodySmall),
+                              Text(
+                                selectedBase == null
+                                    ? '0 / ${visibleItems.length}'
+                                    : '${visibleItems.indexWhere((entry) => entry.stableKey == selectedBase.stableKey) + 1} / ${visibleItems.length}',
+                                style: Theme.of(context).textTheme.bodySmall,
+                              ),
                             ]),
                           ),
                         ),
@@ -659,18 +664,19 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
                                                     ),
                                                   ),
                                             ),
-                                          ),
-                                        ),
-                                      ),
-                                      const SizedBox(height: 5),
-                                      SizedBox(
-                                        width: posterWidth,
-                                        height: 40,
-                                        child: Text(
-                                          _displayVodName(item.title),
-                                          maxLines: 2,
-                                          overflow: TextOverflow.ellipsis,
-                                          style: Theme.of(context).textTheme.bodySmall?.copyWith(fontSize: 11.5),
+                                              ),
+                                            ),
+                                            const SizedBox(height: 5),
+                                            SizedBox(
+                                              width: posterWidth,
+                                              height: 22,
+                                              child: _VodPosterTitle(
+                                                title: _displayVodName(item.title),
+                                                style: Theme.of(context).textTheme.bodySmall?.copyWith(fontSize: 11.5),
+                                                focused: Focus.of(context).hasFocus,
+                                              ),
+                                            ),
+                                          ],
                                         ),
                                       ),
                                     ],
@@ -1056,6 +1062,71 @@ class _VodGroupSelectionDialogState extends State<_VodGroupSelectionDialog> {
             Expanded(child: Text(group, maxLines: 2, overflow: TextOverflow.ellipsis,
               style: TextStyle(color: p.text, fontSize: 14))),
           ]),
+        ),
+      ),
+    );
+  }
+}
+
+
+/// One-line VOD title that makes a single horizontal pass while its poster
+/// card owns focus. It never loops and resets when focus leaves the card.
+class _VodPosterTitle extends StatefulWidget {
+  const _VodPosterTitle({required this.title, required this.style, required this.focused});
+  final String title;
+  final TextStyle? style;
+  final bool focused;
+
+  @override
+  State<_VodPosterTitle> createState() => _VodPosterTitleState();
+}
+
+class _VodPosterTitleState extends State<_VodPosterTitle> {
+  final ScrollController _controller = ScrollController();
+  bool _passStarted = false;
+
+  @override
+  void didUpdateWidget(covariant _VodPosterTitle oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!widget.focused) {
+      _passStarted = false;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && _controller.hasClients) _controller.jumpTo(0);
+      });
+    } else if (!oldWidget.focused) {
+      _startPass();
+    }
+  }
+
+  void _startPass() {
+    WidgetsBinding.instance.addPostFrameCallback((_) async {
+      if (!mounted || !widget.focused || !_controller.hasClients || _passStarted) return;
+      _passStarted = true;
+      final max = _controller.position.maxScrollExtent;
+      if (max <= 1) return;
+      await Future<void>.delayed(const Duration(milliseconds: 450));
+      if (!mounted || !widget.focused || !_controller.hasClients) return;
+      await _controller.animateTo(max, duration: Duration(milliseconds: (max * 35).round().clamp(900, 4200)), curve: Curves.linear);
+    });
+  }
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (widget.focused) _startPass();
+    return ClipRect(
+      child: SingleChildScrollView(
+        controller: _controller,
+        scrollDirection: Axis.horizontal,
+        physics: const NeverScrollableScrollPhysics(),
+        child: Align(
+          alignment: Alignment.centerLeft,
+          child: Text(widget.title, maxLines: 1, softWrap: false, style: widget.style),
         ),
       ),
     );
