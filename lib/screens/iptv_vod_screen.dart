@@ -197,6 +197,29 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
     _posterNode(items[safeIndex], safeIndex).requestFocus();
   }
 
+  void _focusFirstPosterOfGroup(String groupKey, List<IptvVodItem> allItems) {
+    final groupItems = _sortItems(allItems.where((item) =>
+      (item.categoryName?.trim().isNotEmpty == true
+          ? item.categoryName!.trim()
+          : 'Sin categoría') == groupKey).toList());
+    if (groupItems.isEmpty) return;
+    final firstItem = groupItems.first;
+    setState(() {
+      _selectedGroup = groupKey;
+      _showGroups = false;
+      _visibleGridRow = 0;
+      _focusedItem = _detailsCache[firstItem.stableKey] ?? firstItem;
+      _lastFocusedItemByGroup[groupKey] = firstItem;
+      _lastFocusedPosterIndex = 0;
+    });
+    _scheduleDetails(firstItem);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      if (_catalogScrollController.hasClients) _catalogScrollController.jumpTo(0);
+      _posterNode(firstItem, 0).requestFocus();
+    });
+  }
+
   void _revealGroups() {
     if (_catalogScrollController.hasClients) {
       _gridRowBeforeGroups = _visibleGridRow;
@@ -476,6 +499,7 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
               for (final item in allItems)
                 (item.categoryName?.trim().isNotEmpty == true ? item.categoryName!.trim() : 'Sin categoría'),
             }.toList()..sort((a, b) => a.toLowerCase().compareTo(b.toLowerCase()));
+            final groupOrder = <String>[if (_showAllGroup) '__all__', ...groups];
             final visibleItems = _sortItems(allItems.where((item) {
               final category = item.categoryName?.trim().isNotEmpty == true ? item.categoryName!.trim() : 'Sin categoría';
               final matchesGroup = _selectedGroup == '__all__' || category == _selectedGroup;
@@ -535,17 +559,27 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
                     ? ListView(
                         padding: EdgeInsets.only(top: MediaQuery.paddingOf(context).top + kToolbarHeight + 8, bottom: 12),
                         children: [
-                          if (_showAllGroup)
-                            _vodGroupTile('Todas las ${_tab == 0 ? 'películas' : 'series'}', '__all__',
-                              allItems.length, groupItems: allItems, firstItem: allItems.firstOrNull),
-                          for (final group in groups)
-                            _vodGroupTile(_displayVodName(group), group,
-                              allItems.where((item) => (item.categoryName?.trim().isNotEmpty == true
-                                ? item.categoryName!.trim() : 'Sin categoría') == group).length,
-                              groupItems: allItems.where((item) => (item.categoryName?.trim().isNotEmpty == true
-                                ? item.categoryName!.trim() : 'Sin categoría') == group).toList(),
-                              firstItem: allItems.where((item) => (item.categoryName?.trim().isNotEmpty == true
-                                ? item.categoryName!.trim() : 'Sin categoría') == group).firstOrNull),
+                          for (var groupIndex = 0; groupIndex < groupOrder.length; groupIndex++)
+                            _vodGroupTile(
+                              groupOrder[groupIndex] == '__all__'
+                                  ? 'Todas las ${_tab == 0 ? 'películas' : 'series'}'
+                                  : _displayVodName(groupOrder[groupIndex]),
+                              groupOrder[groupIndex],
+                              groupOrder[groupIndex] == '__all__'
+                                  ? allItems.length
+                                  : allItems.where((item) => (item.categoryName?.trim().isNotEmpty == true
+                                      ? item.categoryName!.trim() : 'Sin categoría') == groupOrder[groupIndex]).length,
+                              groupItems: groupOrder[groupIndex] == '__all__'
+                                  ? allItems
+                                  : allItems.where((item) => (item.categoryName?.trim().isNotEmpty == true
+                                      ? item.categoryName!.trim() : 'Sin categoría') == groupOrder[groupIndex]).toList(),
+                              firstItem: groupOrder[groupIndex] == '__all__'
+                                  ? allItems.firstOrNull
+                                  : allItems.where((item) => (item.categoryName?.trim().isNotEmpty == true
+                                      ? item.categoryName!.trim() : 'Sin categoría') == groupOrder[groupIndex]).firstOrNull,
+                              onNavigateUp: () => _groupNode(groupOrder[(groupIndex - 1 + groupOrder.length) % groupOrder.length]).requestFocus(),
+                              onNavigateDown: () => _groupNode(groupOrder[(groupIndex + 1) % groupOrder.length]).requestFocus(),
+                            ),
                         ],
                       )
                     : const SizedBox.shrink(),
@@ -645,7 +679,13 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
                                           : () => _searchFocusNode.requestFocus(),
                                       onNavigateDown: index + 7 < visibleItems.length
                                           ? () => _posterNode(visibleItems[index + 7], index + 7).requestFocus()
-                                          : null,
+                                          : (_selectedGroup != '__all__' && groups.length > 1
+                                              ? () {
+                                                  final currentGroupIndex = groups.indexOf(_selectedGroup);
+                                                  final nextGroup = groups[(currentGroupIndex + 1) % groups.length];
+                                                  _focusFirstPosterOfGroup(nextGroup, allItems);
+                                                }
+                                              : null),
                                       onFocusChange: (focused) {
                                         if (focused && mounted) {
                                           _focusedPosterKey = item.stableKey;
@@ -749,7 +789,12 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
     );
   }
 
-  Widget _vodGroupTile(String title, String key, int count, {required List<IptvVodItem> groupItems, IptvVodItem? firstItem}) {
+  Widget _vodGroupTile(String title, String key, int count, {
+    required List<IptvVodItem> groupItems,
+    IptvVodItem? firstItem,
+    VoidCallback? onNavigateUp,
+    VoidCallback? onNavigateDown,
+  }) {
     final selected = _selectedGroup == key;
     void choose({required bool hidePanel}) {
       final changedGroup = _selectedGroup != key;
@@ -766,9 +811,9 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
       if (changedGroup) {
         _visibleGridRow = 0;
         _hasGridPositionBeforeGroups = false;
-        WidgetsBinding.instance.addPostFrameCallback((_) {
-          if (_catalogScrollController.hasClients) _catalogScrollController.jumpTo(0);
-        });
+        if (_catalogScrollController.hasClients) {
+          _catalogScrollController.jumpTo(0);
+        }
       }
       if (restoreItem != null) _scheduleDetails(restoreItem);
       if (hidePanel) {
@@ -800,6 +845,8 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
       onFocusChange: (focused) {
         if (focused && _selectedGroup != key) choose(hidePanel: false);
       },
+      onNavigateUp: onNavigateUp,
+      onNavigateDown: onNavigateDown,
       onNavigateRight: () => choose(hidePanel: true),
       onPressed: () => choose(hidePanel: true),
       child: Container(
