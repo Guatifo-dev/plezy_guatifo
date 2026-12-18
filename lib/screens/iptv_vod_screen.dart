@@ -32,6 +32,8 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
   List<IptvVodItem> _derivedAllItems = const [];
   List<String> _derivedGroups = const [];
   final Map<String, List<IptvVodItem>> _sortedGroupItems = {};
+  final Map<String, int> _groupCounts = {};
+  final ValueNotifier<String> _selectedGroupNotifier = ValueNotifier<String>('__all__');
   String? _visibleCacheKey;
   List<IptvVodItem> _visibleCache = const [];
   double _gridRowStride = 1;
@@ -72,6 +74,12 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
             ? item.categoryName!.trim() : 'Sin categoría'),
     }.toList()..sort((a, b) => a.toLowerCase().compareTo(b.toLowerCase()));
     _sortedGroupItems.clear();
+    _groupCounts.clear();
+    for (final item in _derivedAllItems) {
+      final key = item.categoryName?.trim().isNotEmpty == true
+          ? item.categoryName!.trim() : 'Sin categoría';
+      _groupCounts.update(key, (count) => count + 1, ifAbsent: () => 1);
+    }
     _visibleCacheKey = null;
   }
 
@@ -133,12 +141,14 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
     final targetKey = order[targetIndex];
     if (_selectedGroup != targetKey) {
       final item = _itemsForGroup(targetKey).firstOrNull;
-      setState(() {
-        _selectedGroup = targetKey;
-        _visibleCacheKey = null;
-        _visibleGridRow = 0;
-        _focusedItem = item == null ? null : (_detailsCache[item.stableKey] ?? item);
-      });
+      // Group browsing updates only the lightweight list selection. Avoid
+      // rebuilding the poster grid (and its image/focus subtree) on every
+      // 150 ms key-repeat tick. The full screen rebuild happens on OK.
+      _selectedGroup = targetKey;
+      _selectedGroupNotifier.value = targetKey;
+      _visibleCacheKey = null;
+      _visibleGridRow = 0;
+      _focusedItem = item == null ? null : (_detailsCache[item.stableKey] ?? item);
       if (item != null) _scheduleDetails(item);
     }
     _scheduleGroupPanelScroll(order);
@@ -209,8 +219,9 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
     final restoreItem = remembered == null
         ? items.first
         : items.where((entry) => entry.stableKey == remembered.stableKey).firstOrNull ?? items.first;
+    _selectedGroup = key;
+    _selectedGroupNotifier.value = key;
     setState(() {
-      _selectedGroup = key;
       _visibleCacheKey = null;
       _visibleGridRow = 0;
       _focusedItem = _detailsCache[restoreItem.stableKey] ?? restoreItem;
@@ -243,6 +254,7 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
     final item = targetItems[targetIndex];
     setState(() {
       _selectedGroup = targetGroup;
+      _selectedGroupNotifier.value = targetGroup;
       _visibleGridRow = targetRow;
       _focusedItem = _detailsCache[item.stableKey] ?? item;
       _lastFocusedItemByGroup[targetGroup] = item;
@@ -328,6 +340,7 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
                 ? item.categoryName!.trim()
                 : 'Sin categoría') == firstGroup);
         _selectedGroup = firstGroup;
+        _selectedGroupNotifier.value = firstGroup;
         _focusedItem = firstItem;
         _lastFocusedItemByGroup[firstGroup] = firstItem;
       }
@@ -360,6 +373,7 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
     _groupsScrollController.dispose();
     _searchFocusNode.dispose();
     _groupPanelFocusNode.dispose();
+    _selectedGroupNotifier.dispose();
     for (final node in _posterFocusNodes.values) { if (!identical(node, _firstPosterFocus)) node.dispose(); }
     _firstPosterFocus.dispose();
     super.dispose();
@@ -540,6 +554,7 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
       setState(() {
         _searchQuery = value.trim();
         _selectedGroup = '__all__';
+        _selectedGroupNotifier.value = '__all__';
         _showGroups = false;
       });
     }
@@ -765,27 +780,30 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
                     ? Focus(
                         focusNode: _groupPanelFocusNode,
                         onKeyEvent: (_, event) => _handleGroupPanelKey(groupOrder, event),
-                        child: ListView(
+                        child: ListView.builder(
                           controller: _groupsScrollController,
                           itemExtent: _groupTileExtent,
                           padding: EdgeInsets.only(top: MediaQuery.paddingOf(context).top + kToolbarHeight + 8, bottom: 12),
-                          children: [
-                            for (var groupIndex = 0; groupIndex < groupOrder.length; groupIndex++)
-                              GestureDetector(
-                                behavior: HitTestBehavior.opaque,
-                                onTap: () { _focusGroupAt(groupOrder, groupIndex); _chooseSelectedGroup(groupOrder); },
-                                child: _vodGroupTile(
-                                  groupOrder[groupIndex] == '__all__'
-                                      ? 'Todas las ${_tab == 0 ? 'películas' : 'series'}'
-                                      : _displayVodName(groupOrder[groupIndex]),
-                                  groupOrder[groupIndex],
-                                  groupOrder[groupIndex] == '__all__'
-                                      ? allItems.length
-                                      : allItems.where((item) => (item.categoryName?.trim().isNotEmpty == true
-                                          ? item.categoryName!.trim() : 'Sin categoría') == groupOrder[groupIndex]).length,
+                          itemCount: groupOrder.length,
+                          itemBuilder: (context, groupIndex) {
+                            final groupKey = groupOrder[groupIndex];
+                            final groupTitle = groupKey == '__all__'
+                                ? 'Todas las ${_tab == 0 ? 'películas' : 'series'}'
+                                : _displayVodName(groupKey);
+                            final count = groupKey == '__all__'
+                                ? allItems.length : (_groupCounts[groupKey] ?? 0);
+                            return GestureDetector(
+                              behavior: HitTestBehavior.opaque,
+                              onTap: () { _focusGroupAt(groupOrder, groupIndex); _chooseSelectedGroup(groupOrder); },
+                              child: ValueListenableBuilder<String>(
+                                valueListenable: _selectedGroupNotifier,
+                                builder: (context, selectedGroup, _) => _vodGroupTile(
+                                  groupTitle, groupKey, count,
+                                  selected: selectedGroup == groupKey,
                                 ),
                               ),
-                          ],
+                            );
+                          },
                         ),
                       )
                     : const SizedBox.shrink(),
@@ -991,8 +1009,7 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
     );
   }
 
-  Widget _vodGroupTile(String title, String key, int count) {
-    final selected = _selectedGroup == key;
+  Widget _vodGroupTile(String title, String key, int count, {required bool selected}) {
     return Container(
       margin: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
