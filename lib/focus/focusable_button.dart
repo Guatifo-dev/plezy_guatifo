@@ -80,6 +80,7 @@ class _FocusableButtonState extends State<FocusableButton> {
       focusColor: widget.focusColor,
       focusScale: widget.focusScale,
       useFocusGlow: widget.useFocusGlow,
+      showFocusBorder: widget.showFocusBorder,
       descendantsAreFocusable: false,
       onFocusChange: (f) { setState(() => _isFocused = f); widget.onFocusChange?.call(f); },
       autoScroll: widget.autoScroll,
