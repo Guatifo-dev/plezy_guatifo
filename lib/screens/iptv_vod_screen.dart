@@ -625,11 +625,11 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
                                       focusNode: _posterNode(item, index),
                                       autofocus: false,
                                       autoScroll: false,
-                                      focusBorderRadius: 0,
-                                      focusScale: 1.0,
-                                      focusColor: Colors.transparent,
-                                      useFocusGlow: false,
-                                      enableFocusScale: false,
+                                      focusBorderRadius: 8,
+                                      focusScale: 1.04,
+                                      focusColor: Colors.white,
+                                      useFocusGlow: true,
+                                      enableFocusScale: true,
                                       keepUnfocusedOpacity: true,
                                       onNavigateLeft: index % 7 == 0
                                           ? _revealGroups
