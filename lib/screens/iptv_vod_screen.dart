@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
+import 'package:cached_network_image_ce/cached_network_image.dart';
 import 'package:flutter/services.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -53,6 +54,8 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
   IptvVodItem? _lastValidBackdropItem;
   bool _showGroups = true;
   Timer? _detailsDebounce;
+  Timer? _posterPrecacheDebounce;
+  final Set<String> _posterPrecacheRequested = <String>{};
   final Map<String, IptvVodItem> _detailsCache = {};
   final Set<String> _detailsRequested = {};
   final Map<String, FocusNode> _posterFocusNodes = {};
@@ -152,6 +155,7 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
       });
       _selectedGroupNotifier.value = targetKey;
       if (item != null) _scheduleDetails(item);
+      _scheduleGroupPosterPrecache(targetKey);
     }
     _scheduleGroupPanelScroll(order);
   }
@@ -370,6 +374,7 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
   @override
   void dispose() {
     _detailsDebounce?.cancel();
+    _posterPrecacheDebounce?.cancel();
     _stopGroupRepeat();
     _catalogScrollController.dispose();
     _groupsScrollController.dispose();
@@ -379,6 +384,29 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
     for (final node in _posterFocusNodes.values) { if (!identical(node, _firstPosterFocus)) node.dispose(); }
     _firstPosterFocus.dispose();
     super.dispose();
+  }
+
+  /// Warm the first two poster rows of the group being browsed. The
+  /// CachedNetworkImageProvider stores responses on disk and shares Flutter's
+  /// decoded image cache with the poster widgets. Debouncing avoids starting
+  /// downloads for every intermediate group during fast remote navigation.
+  void _scheduleGroupPosterPrecache(String groupKey) {
+    _posterPrecacheDebounce?.cancel();
+    _posterPrecacheDebounce = Timer(const Duration(milliseconds: 260), () {
+      if (!mounted || !_showGroups || _selectedGroup != groupKey) return;
+      final urls = _itemsForGroup(groupKey)
+          .take(14)
+          .map((item) => item.posterUrl?.trim() ?? '')
+          .where((url) => url.isNotEmpty)
+          .toSet();
+      for (final url in urls) {
+        if (!_posterPrecacheRequested.add(url)) continue;
+        unawaited(precacheImage(
+          CachedNetworkImageProvider(url),
+          context,
+        ).catchError((_) {}));
+      }
+    });
   }
 
   void _scheduleDetails(IptvVodItem item) {
@@ -958,12 +986,16 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
                                                         color: Theme.of(context).colorScheme.surfaceContainerHighest,
                                                         child: const Center(child: Icon(Icons.movie, size: 34)),
                                                       )
-                                                    : Image.network(
-                                                        item.posterUrl!,
+                                                    : CachedNetworkImage(
+                                                        imageUrl: item.posterUrl!,
                                                         fit: BoxFit.cover,
                                                         width: double.infinity,
                                                         height: double.infinity,
-                                                        errorBuilder: (_, __, ___) => Container(
+                                                        placeholder: (_, __) => Container(
+                                                          color: Theme.of(context).colorScheme.surfaceContainerHighest,
+                                                          child: const Center(child: Icon(Icons.movie, size: 34)),
+                                                        ),
+                                                        errorWidget: (_, __, ___) => Container(
                                                           color: Theme.of(context).colorScheme.surfaceContainerHighest,
                                                           child: const Center(child: Icon(Icons.broken_image)),
                                                         ),
