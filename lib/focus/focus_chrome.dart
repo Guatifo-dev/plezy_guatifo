@@ -23,13 +23,16 @@ Widget buildFocusChrome(
   Color? focusColor,
   bool useBackgroundFocus = false,
   bool useFocusGlow = false,
+  bool showFocusBorder = true,
   bool delegateFocusBorder = false,
   bool? showGlow,
   Size? glowSize,
   required Widget child,
 }) {
   Widget card;
-  if (delegateFocusBorder) {
+  if (!showFocusBorder) {
+    card = child;
+  } else if (delegateFocusBorder) {
     card = CardFocusScope(showFocus: showFocus, child: child);
   } else {
     final decoration = useBackgroundFocus
