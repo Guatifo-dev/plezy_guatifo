@@ -24,6 +24,14 @@ class IptvVodScreen extends StatefulWidget {
 class _IptvVodScreenState extends State<IptvVodScreen> {
   final _service = IptvVodCatalogService();
   final ScrollController _catalogScrollController = ScrollController();
+  final ScrollController _groupsScrollController = ScrollController();
+  List<IptvVodItem>? _derivedSource;
+  int? _derivedTab;
+  List<IptvVodItem> _derivedAllItems = const [];
+  List<String> _derivedGroups = const [];
+  final Map<String, List<IptvVodItem>> _sortedGroupItems = {};
+  String? _visibleCacheKey;
+  List<IptvVodItem> _visibleCache = const [];
   double _gridRowStride = 1;
   int _visibleGridRow = 0;
   late Future<List<IptvVodItem>> _catalog = _service.load();
@@ -52,6 +60,100 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
   final FocusNode _searchFocusNode = FocusNode(debugLabel: 'VOD buscar');
   FocusNode _groupNode(String key) => _groupFocusNodes.putIfAbsent(
     key, () => FocusNode(debugLabel: 'VOD grupo $key'));
+
+  void _prepareDerivedCatalog(List<IptvVodItem> source) {
+    if (identical(_derivedSource, source) && _derivedTab == _tab) return;
+    _derivedSource = source;
+    _derivedTab = _tab;
+    final kind = _tab == 0 ? IptvVodKind.movie : IptvVodKind.series;
+    _derivedAllItems = source.where((item) => item.kind == kind).toList(growable: false);
+    _derivedGroups = <String>{
+      for (final item in _derivedAllItems)
+        (item.categoryName?.trim().isNotEmpty == true
+            ? item.categoryName!.trim() : 'Sin categoría'),
+    }.toList()..sort((a, b) => a.toLowerCase().compareTo(b.toLowerCase()));
+    _sortedGroupItems.clear();
+    _visibleCacheKey = null;
+  }
+
+  List<IptvVodItem> _itemsForGroup(String groupKey) {
+    final cached = _sortedGroupItems[groupKey];
+    if (cached != null) return cached;
+    final values = groupKey == '__all__'
+        ? _derivedAllItems
+        : _derivedAllItems.where((item) =>
+            (item.categoryName?.trim().isNotEmpty == true
+                ? item.categoryName!.trim() : 'Sin categoría') == groupKey).toList();
+    final sorted = List<IptvVodItem>.unmodifiable(_sortItems(values));
+    _sortedGroupItems[groupKey] = sorted;
+    return sorted;
+  }
+
+  List<IptvVodItem> _visibleItemsForSelection() {
+    final key = '$_tab|$_sortMode|$_selectedGroup|$_searchQuery';
+    if (_visibleCacheKey == key) return _visibleCache;
+    final base = _itemsForGroup(_selectedGroup);
+    _visibleCache = _searchQuery.isEmpty
+        ? base
+        : List<IptvVodItem>.unmodifiable(base.where((item) =>
+            item.title.toLowerCase().contains(_searchQuery.toLowerCase())));
+    _visibleCacheKey = key;
+    return _visibleCache;
+  }
+
+  void _focusGroupAt(List<String> order, int index) {
+    if (order.isEmpty) return;
+    final targetIndex = index % order.length;
+    final targetKey = order[targetIndex];
+    // ListView.builder lazily mounts off-screen Focus widgets. Move its viewport
+    // first, then request focus after the target tile has entered the tree.
+    if (_groupsScrollController.hasClients) {
+      final position = _groupsScrollController.position;
+      final estimatedOffset = (targetIndex * 56.0)
+          .clamp(position.minScrollExtent, position.maxScrollExtent).toDouble();
+      if ((position.pixels - estimatedOffset).abs() > 1) {
+        _groupsScrollController.jumpTo(estimatedOffset);
+      }
+    }
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      _groupNode(targetKey).requestFocus();
+    });
+  }
+
+  void _focusPosterInAdjacentGroup(List<String> groups, List<IptvVodItem> allItems,
+      {required bool next, required int column}) {
+    if (groups.isEmpty) return;
+    final currentIndex = groups.indexOf(_selectedGroup);
+    final safeCurrent = currentIndex < 0 ? 0 : currentIndex;
+    final targetGroup = groups[(safeCurrent + (next ? 1 : groups.length - 1)) % groups.length];
+    final targetItems = _itemsForGroup(targetGroup);
+    if (targetItems.isEmpty) return;
+    final targetRow = next ? 0 : (targetItems.length - 1) ~/ 7;
+    final targetIndex = next
+        ? column.clamp(0, targetItems.length - 1)
+        : (targetRow * 7 + column).clamp(targetRow * 7, targetItems.length - 1);
+    final item = targetItems[targetIndex];
+    setState(() {
+      _selectedGroup = targetGroup;
+      _visibleGridRow = targetRow;
+      _focusedItem = _detailsCache[item.stableKey] ?? item;
+      _lastFocusedItemByGroup[targetGroup] = item;
+      _lastFocusedPosterIndex = targetIndex;
+      _visibleCacheKey = null;
+    });
+    _scheduleDetails(item);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      if (_catalogScrollController.hasClients) {
+        final position = _catalogScrollController.position;
+        final target = (targetRow * _gridRowStride)
+            .clamp(position.minScrollExtent, position.maxScrollExtent).toDouble();
+        _catalogScrollController.jumpTo(target);
+      }
+      _posterNode(item, targetIndex).requestFocus();
+    });
+  }
   FocusNode _posterNode(IptvVodItem item, int index) => _posterFocusNodes.putIfAbsent(
     item.stableKey, () => index == 0 ? _firstPosterFocus : FocusNode(debugLabel: 'VOD poster ${item.stableKey}'));
   final FocusNode _firstPosterFocus = FocusNode(debugLabel: 'VOD primer cartel');
@@ -147,6 +249,7 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
   void dispose() {
     _detailsDebounce?.cancel();
     _catalogScrollController.dispose();
+    _groupsScrollController.dispose();
     _searchFocusNode.dispose();
     for (final node in _groupFocusNodes.values) { node.dispose(); }
     for (final node in _posterFocusNodes.values) { if (!identical(node, _firstPosterFocus)) node.dispose(); }
@@ -492,20 +595,11 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
             }
             // Each tab is strictly isolated: movies never enter the series view,
             // and series never leak into the movies view.
-            final kind = _tab == 0 ? IptvVodKind.movie : IptvVodKind.series;
-            final allItems = (snapshot.data ?? const <IptvVodItem>[])
-                .where((item) => item.kind == kind).toList();
-            final groups = <String>{
-              for (final item in allItems)
-                (item.categoryName?.trim().isNotEmpty == true ? item.categoryName!.trim() : 'Sin categoría'),
-            }.toList()..sort((a, b) => a.toLowerCase().compareTo(b.toLowerCase()));
+            _prepareDerivedCatalog(snapshot.data ?? const <IptvVodItem>[]);
+            final allItems = _derivedAllItems;
+            final groups = _derivedGroups;
             final groupOrder = <String>[if (_showAllGroup) '__all__', ...groups];
-            final visibleItems = _sortItems(allItems.where((item) {
-              final category = item.categoryName?.trim().isNotEmpty == true ? item.categoryName!.trim() : 'Sin categoría';
-              final matchesGroup = _selectedGroup == '__all__' || category == _selectedGroup;
-              final matchesSearch = _searchQuery.isEmpty || item.title.toLowerCase().contains(_searchQuery.toLowerCase());
-              return matchesGroup && matchesSearch;
-            }).toList());
+            final visibleItems = _visibleItemsForSelection();
             _currentVisibleItems = visibleItems;
             final selectedBase = _focusedItem != null && visibleItems.any((item) => item.stableKey == _focusedItem!.stableKey)
                 ? visibleItems.firstWhere((item) => item.stableKey == _focusedItem!.stableKey)
@@ -557,6 +651,7 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
                   decoration: const BoxDecoration(color: Colors.transparent),
                   child: _showGroups
                     ? ListView(
+                        controller: _groupsScrollController,
                         padding: EdgeInsets.only(top: MediaQuery.paddingOf(context).top + kToolbarHeight + 8, bottom: 12),
                         children: [
                           for (var groupIndex = 0; groupIndex < groupOrder.length; groupIndex++)
@@ -569,16 +664,10 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
                                   ? allItems.length
                                   : allItems.where((item) => (item.categoryName?.trim().isNotEmpty == true
                                       ? item.categoryName!.trim() : 'Sin categoría') == groupOrder[groupIndex]).length,
-                              groupItems: groupOrder[groupIndex] == '__all__'
-                                  ? allItems
-                                  : allItems.where((item) => (item.categoryName?.trim().isNotEmpty == true
-                                      ? item.categoryName!.trim() : 'Sin categoría') == groupOrder[groupIndex]).toList(),
-                              firstItem: groupOrder[groupIndex] == '__all__'
-                                  ? allItems.firstOrNull
-                                  : allItems.where((item) => (item.categoryName?.trim().isNotEmpty == true
-                                      ? item.categoryName!.trim() : 'Sin categoría') == groupOrder[groupIndex]).firstOrNull,
-                              onNavigateUp: () => _groupNode(groupOrder[(groupIndex - 1 + groupOrder.length) % groupOrder.length]).requestFocus(),
-                              onNavigateDown: () => _groupNode(groupOrder[(groupIndex + 1) % groupOrder.length]).requestFocus(),
+                              groupItems: _itemsForGroup(groupOrder[groupIndex]),
+                              firstItem: _itemsForGroup(groupOrder[groupIndex]).firstOrNull,
+                              onNavigateUp: () => _focusGroupAt(groupOrder, groupIndex - 1 + groupOrder.length),
+                              onNavigateDown: () => _focusGroupAt(groupOrder, groupIndex + 1),
                             ),
                         ],
                       )
@@ -676,15 +765,11 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
                                       onBack: _revealGroups,
                                       onNavigateUp: index >= 7
                                           ? () => _posterNode(visibleItems[index - 7], index - 7).requestFocus()
-                                          : () => _searchFocusNode.requestFocus(),
+                                          : () => _focusPosterInAdjacentGroup(groups, allItems, next: false, column: index % 7),
                                       onNavigateDown: index + 7 < visibleItems.length
                                           ? () => _posterNode(visibleItems[index + 7], index + 7).requestFocus()
                                           : (_selectedGroup != '__all__' && groups.length > 1
-                                              ? () {
-                                                  final currentGroupIndex = groups.indexOf(_selectedGroup);
-                                                  final nextGroup = groups[(currentGroupIndex + 1) % groups.length];
-                                                  _focusFirstPosterOfGroup(nextGroup, allItems);
-                                                }
+                                              ? () => _focusPosterInAdjacentGroup(groups, allItems, next: true, column: index % 7)
                                               : null),
                                       onFocusChange: (focused) {
                                         if (focused && mounted) {
@@ -804,6 +889,7 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
           : groupItems.where((entry) => entry.stableKey == remembered.stableKey).firstOrNull ?? firstItem;
       setState(() {
         _selectedGroup = key;
+        _visibleCacheKey = null;
         _visibleGridRow = 0;
         _focusedItem = restoreItem == null ? null : (_detailsCache[restoreItem.stableKey] ?? restoreItem);
         if (hidePanel) _showGroups = false;
