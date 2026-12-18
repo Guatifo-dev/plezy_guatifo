@@ -431,6 +431,7 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
     final firstItem = groupItems.first;
     setState(() {
       _selectedGroup = groupKey;
+      _selectedGroupNotifier.value = groupKey;
       _showGroups = false;
       _visibleGridRow = 0;
       _focusedItem = _detailsCache[firstItem.stableKey] ?? firstItem;
