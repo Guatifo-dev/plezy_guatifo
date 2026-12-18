@@ -552,6 +552,7 @@ class _FocusableWrapperState extends State<FocusableWrapper> with SingleTickerPr
           focusColor: widget.focusColor,
           useBackgroundFocus: widget.useBackgroundFocus,
           useFocusGlow: widget.useFocusGlow,
+           showFocusBorder: widget.showFocusBorder,
           delegateFocusBorder: widget.delegateFocusBorder,
           child: widget.child,
         ),
