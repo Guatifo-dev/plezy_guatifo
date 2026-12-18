@@ -100,6 +100,38 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
     return _visibleCache;
   }
 
+  Timer? _groupHoldDelay;
+  Timer? _groupRepeatTimer;
+  LogicalKeyboardKey? _groupHeldKey;
+  bool _groupScrollScheduled = false;
+
+  void _scheduleGroupPanelScroll(List<String> order) {
+    if (_groupScrollScheduled) return;
+    _groupScrollScheduled = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _groupScrollScheduled = false;
+      if (!mounted || !_showGroups || !_groupsScrollController.hasClients) return;
+      final index = order.indexOf(_selectedGroup);
+      if (index < 0) return;
+      final position = _groupsScrollController.position;
+      // ListView's leading padding is part of the scroll content. Include it
+      // when calculating the selected row's actual on-screen bounds.
+      final leadingPadding = MediaQuery.paddingOf(context).top + kToolbarHeight + 8.0;
+      final rowTop = leadingPadding + index * _groupTileExtent;
+      final rowBottom = rowTop + _groupTileExtent;
+      var offset = position.pixels;
+      if (rowTop < position.pixels + leadingPadding) {
+        offset = rowTop - leadingPadding;
+      } else if (rowBottom > position.pixels + position.viewportDimension) {
+        offset = rowBottom - position.viewportDimension;
+      }
+      offset = offset.clamp(position.minScrollExtent, position.maxScrollExtent).toDouble();
+      if ((position.pixels - offset).abs() > 0.5) {
+        _groupsScrollController.jumpTo(offset);
+      }
+    });
+  }
+
   void _focusGroupAt(List<String> order, int index) {
     if (order.isEmpty || !_showGroups) return;
     final targetIndex = ((index % order.length) + order.length) % order.length;
@@ -114,35 +146,57 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
       });
       if (item != null) _scheduleDetails(item);
     }
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted || !_showGroups || !_groupsScrollController.hasClients) return;
-      final position = _groupsScrollController.position;
-      final rowTop = targetIndex * _groupTileExtent;
-      final rowBottom = rowTop + _groupTileExtent;
-      var offset = position.pixels;
-      if (rowTop < position.pixels) {
-        offset = rowTop;
-      } else if (rowBottom > position.pixels + position.viewportDimension) {
-        offset = rowBottom - position.viewportDimension;
-      }
-      offset = offset.clamp(position.minScrollExtent, position.maxScrollExtent).toDouble();
-      if ((position.pixels - offset).abs() > 0.5) _groupsScrollController.jumpTo(offset);
-    });
+    _scheduleGroupPanelScroll(order);
+  }
+
+  void _stopGroupRepeat() {
+    _groupHoldDelay?.cancel();
+    _groupHoldDelay = null;
+    _groupRepeatTimer?.cancel();
+    _groupRepeatTimer = null;
+    _groupHeldKey = null;
+  }
+
+  void _repeatGroupKey(List<String> order, LogicalKeyboardKey key) {
+    if (_groupHeldKey != key ||
+        !HardwareKeyboard.instance.logicalKeysPressed.contains(key) ||
+        !_showGroups) {
+      _stopGroupRepeat();
+      return;
+    }
+    final current = order.indexOf(_selectedGroup);
+    _focusGroupAt(order, (current < 0 ? 0 : current) +
+        (key == LogicalKeyboardKey.arrowDown ? 1 : -1));
   }
 
   KeyEventResult _handleGroupPanelKey(List<String> order, KeyEvent event) {
     final key = event.logicalKey;
-    if (event is KeyDownEvent || event is KeyRepeatEvent) {
-      if (key == LogicalKeyboardKey.arrowUp || key == LogicalKeyboardKey.arrowDown) {
-        final current = order.indexOf(_selectedGroup);
-        final delta = key == LogicalKeyboardKey.arrowDown ? 1 : -1;
-        _focusGroupAt(order, (current < 0 ? 0 : current) + delta);
-        return KeyEventResult.handled;
+    if (key == LogicalKeyboardKey.arrowUp || key == LogicalKeyboardKey.arrowDown) {
+      if (event is KeyDownEvent) {
+        _stopGroupRepeat();
+        _groupHeldKey = key;
+        _repeatGroupKey(order, key);
+        _groupHoldDelay = Timer(const Duration(milliseconds: 380), () {
+          if (_groupHeldKey != key ||
+              !HardwareKeyboard.instance.logicalKeysPressed.contains(key)) return;
+          _groupRepeatTimer = Timer.periodic(const Duration(milliseconds: 150), (_) {
+            _repeatGroupKey(order, key);
+          });
+        });
+      } else if (event is KeyRepeatEvent) {
+        // Fire TV can emit native repeats in addition to our single repeat
+        // timer. Consume them to prevent double/irregular movement.
+      } else if (event is KeyUpEvent && _groupHeldKey == key) {
+        _stopGroupRepeat();
       }
+      return KeyEventResult.handled;
+    }
+    if (event is KeyDownEvent || event is KeyRepeatEvent) {
       if (key == LogicalKeyboardKey.arrowRight ||
           key == LogicalKeyboardKey.select ||
           key == LogicalKeyboardKey.enter ||
           key == LogicalKeyboardKey.numpadEnter) {
+        _stopGroupRepeat();
         _chooseSelectedGroup(order);
         return KeyEventResult.handled;
       }
@@ -306,6 +360,7 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
   @override
   void dispose() {
     _detailsDebounce?.cancel();
+    _stopGroupRepeat();
     _catalogScrollController.dispose();
     _groupsScrollController.dispose();
     _searchFocusNode.dispose();
