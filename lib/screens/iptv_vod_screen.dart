@@ -55,7 +55,8 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
   bool _showGroups = true;
   Timer? _detailsDebounce;
   Timer? _posterPrecacheDebounce;
-  final Set<String> _posterPrecacheRequested = <String>{};
+  final Set<String> _posterPrecacheCompleted = <String>{};
+  final Map<String, Future<void>> _posterPrecacheInFlight = <String, Future<void>>{};
   final Map<String, IptvVodItem> _detailsCache = {};
   final Set<String> _detailsRequested = {};
   final Map<String, FocusNode> _posterFocusNodes = {};
@@ -182,6 +183,16 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
 
   KeyEventResult _handleGroupPanelKey(List<String> order, KeyEvent event) {
     final key = event.logicalKey;
+    // The first group is the top edge of this panel: Up returns to the
+    // AppBar controls instead of wrapping around and trapping the user.
+    if (key == LogicalKeyboardKey.arrowUp &&
+        order.isNotEmpty && order.indexOf(_selectedGroup) <= 0) {
+      if (event is KeyDownEvent) {
+        _stopGroupRepeat();
+        _searchFocusNode.requestFocus();
+      }
+      return KeyEventResult.handled;
+    }
     if (key == LogicalKeyboardKey.arrowUp || key == LogicalKeyboardKey.arrowDown) {
       if (event is KeyDownEvent) {
         _stopGroupRepeat();
@@ -386,25 +397,51 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
     super.dispose();
   }
 
-  /// Warm the first two poster rows of the group being browsed. The
-  /// CachedNetworkImageProvider stores responses on disk and shares Flutter's
-  /// decoded image cache with the poster widgets. Debouncing avoids starting
-  /// downloads for every intermediate group during fast remote navigation.
+  /// Warm the first two poster rows of the group being browsed. A URL is
+  /// considered complete only after the provider has loaded and decoded it;
+  /// failed requests remain retryable. In-flight work is shared with the
+  /// CachedNetworkImage widgets and survives quick changes between groups.
+  Future<void> _precacheGroupPoster(String url) async {
+    if (_posterPrecacheCompleted.contains(url)) return;
+    final pending = _posterPrecacheInFlight[url];
+    if (pending != null) {
+      await pending;
+      return;
+    }
+    final future = precacheImage(
+      CachedNetworkImageProvider(url),
+      context,
+    ).then((_) {
+      _posterPrecacheCompleted.add(url);
+    }).catchError((_) {
+      // Do not mark failures as complete: the next visit can retry them.
+    });
+    _posterPrecacheInFlight[url] = future;
+    try {
+      await future;
+    } finally {
+      if (identical(_posterPrecacheInFlight[url], future)) {
+        _posterPrecacheInFlight.remove(url);
+      }
+    }
+  }
+
+  /// Warm the first two poster rows of the currently highlighted group.
+  /// Small batches avoid flooding the Fire TV's network and image decoder.
   void _scheduleGroupPosterPrecache(String groupKey) {
     _posterPrecacheDebounce?.cancel();
-    _posterPrecacheDebounce = Timer(const Duration(milliseconds: 260), () {
+    _posterPrecacheDebounce = Timer(const Duration(milliseconds: 120), () async {
       if (!mounted || !_showGroups || _selectedGroup != groupKey) return;
       final urls = _itemsForGroup(groupKey)
           .take(14)
           .map((item) => item.posterUrl?.trim() ?? '')
           .where((url) => url.isNotEmpty)
-          .toSet();
-      for (final url in urls) {
-        if (!_posterPrecacheRequested.add(url)) continue;
-        unawaited(precacheImage(
-          CachedNetworkImageProvider(url),
-          context,
-        ).catchError((_) {}));
+          .toSet()
+          .toList(growable: false);
+      for (var i = 0; i < urls.length; i += 3) {
+        if (!mounted) return;
+        final batch = urls.skip(i).take(3);
+        await Future.wait(batch.map(_precacheGroupPoster));
       }
     });
   }
@@ -931,7 +968,9 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
                                       onBack: _revealGroups,
                                       onNavigateUp: index >= 7
                                           ? () => _posterNode(visibleItems[index - 7], index - 7).requestFocus()
-                                          : () => _focusPosterInAdjacentGroup(groups, allItems, next: false, column: index % 7),
+                                          : (_selectedGroup == groupOrder.firstOrNull
+                                              ? () => _searchFocusNode.requestFocus()
+                                              : () => _focusPosterInAdjacentGroup(groups, allItems, next: false, column: index % 7)),
                                       onNavigateDown: index + 7 < visibleItems.length
                                           ? () => _posterNode(visibleItems[index + 7], index + 7).requestFocus()
                                           : (_selectedGroup != '__all__' && groups.length > 1
