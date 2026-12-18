@@ -1,5 +1,11 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
+
+import 'package:crypto/crypto.dart';
+import 'package:http/http.dart' as http;
+import 'package:path/path.dart' as p;
+import 'package:path_provider/path_provider.dart';
 
 import 'package:flutter/material.dart';
 import 'package:cached_network_image_ce/cached_network_image.dart';
@@ -65,6 +71,11 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
   int _gridRowBeforeGroups = 0;
   bool _hasGridPositionBeforeGroups = false;
   final FocusNode _searchFocusNode = FocusNode(debugLabel: 'VOD buscar');
+  final FocusNode _sortFocusNode = FocusNode(debugLabel: 'VOD ajustes y orden');
+  bool _groupPanelHasFocus = false;
+  bool _sortHasFocus = false;
+  final Map<String, File> _posterLocalFiles = <String, File>{};
+  Future<Directory>? _posterCacheDirectoryFuture;
 
   void _prepareDerivedCatalog(List<IptvVodItem> source) {
     if (identical(_derivedSource, source) && _derivedTab == _tab) return;
@@ -189,7 +200,7 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
         order.isNotEmpty && order.indexOf(_selectedGroup) <= 0) {
       if (event is KeyDownEvent) {
         _stopGroupRepeat();
-        _searchFocusNode.requestFocus();
+        _sortFocusNode.requestFocus();
       }
       return KeyEventResult.handled;
     }
@@ -298,6 +309,7 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
   @override
   void initState() {
     super.initState();
+    _sortFocusNode.addListener(_onSortFocusChanged);
     _searchFocusNode.onKeyEvent = (node, event) {
       if (event is KeyDownEvent && event.logicalKey == LogicalKeyboardKey.arrowDown) {
         final item = _lastFocusedItemByGroup[_selectedGroup];
@@ -390,6 +402,8 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
     _catalogScrollController.dispose();
     _groupsScrollController.dispose();
     _searchFocusNode.dispose();
+    _sortFocusNode.removeListener(_onSortFocusChanged);
+    _sortFocusNode.dispose();
     _groupPanelFocusNode.dispose();
     _selectedGroupNotifier.dispose();
     for (final node in _posterFocusNodes.values) { if (!identical(node, _firstPosterFocus)) node.dispose(); }
@@ -397,33 +411,51 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
     super.dispose();
   }
 
-  /// Warm the first two poster rows of the group being browsed. A URL is
-  /// considered complete only after the provider has loaded and decoded it;
-  /// failed requests remain retryable. In-flight work is shared with the
-  /// CachedNetworkImage widgets and survives quick changes between groups.
+  Future<Directory> _getPosterCacheDirectory() => _posterCacheDirectoryFuture ??=
+      getApplicationSupportDirectory().then((root) {
+        final directory = Directory(p.join(root.path, 'iptv_vod_posters'));
+        return directory.create(recursive: true).then((_) => directory);
+      });
+
   Future<void> _precacheGroupPoster(String url) async {
-    if (_posterPrecacheCompleted.contains(url)) return;
+    if (_posterLocalFiles.containsKey(url)) return;
     final pending = _posterPrecacheInFlight[url];
     if (pending != null) {
       await pending;
       return;
     }
-    final future = precacheImage(
-      CachedNetworkImageProvider(url),
-      context,
-    ).then((_) {
+    final future = () async {
+      final directory = await _getPosterCacheDirectory();
+      final key = sha256.convert(utf8.encode(url)).toString();
+      final file = File(p.join(directory.path, '$key.img'));
+      if (!await file.exists() || await file.length() == 0) {
+        final response = await http.get(Uri.parse(url)).timeout(const Duration(seconds: 20));
+        if (response.statusCode < 200 || response.statusCode >= 300 || response.bodyBytes.isEmpty) {
+          throw HttpException('HTTP ${response.statusCode} al descargar póster');
+        }
+        final temporary = File('${file.path}.part');
+        await temporary.writeAsBytes(response.bodyBytes, flush: true);
+        await temporary.rename(file.path);
+      }
+      if (!mounted) return;
+      setState(() => _posterLocalFiles[url] = file);
       _posterPrecacheCompleted.add(url);
-    }).catchError((_) {
-      // Do not mark failures as complete: the next visit can retry them.
-    });
+    }();
     _posterPrecacheInFlight[url] = future;
     try {
       await future;
+    } catch (_) {
+      // Failed downloads remain retryable; the image widget keeps its fallback.
     } finally {
       if (identical(_posterPrecacheInFlight[url], future)) {
         _posterPrecacheInFlight.remove(url);
       }
     }
+  }
+
+  void _onSortFocusChanged() {
+    if (!mounted) return;
+    setState(() => _sortHasFocus = _sortFocusNode.hasFocus);
   }
 
   /// Warm the first two poster rows of the currently highlighted group.
@@ -731,8 +763,18 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
             onPressed: _openSearch,
             icon: const Icon(Icons.search),
           ),
-          PopupMenuButton<String>(
-            tooltip: 'Ordenar catálogo',
+          AnimatedContainer(
+            duration: const Duration(milliseconds: 100),
+            decoration: BoxDecoration(
+              border: _sortHasFocus ? Border.all(color: Colors.white, width: 2) : null,
+              borderRadius: BorderRadius.circular(10),
+              boxShadow: _sortHasFocus ? [
+                BoxShadow(color: Colors.white.withValues(alpha: 0.35), blurRadius: 12, spreadRadius: 2),
+              ] : null,
+            ),
+            child: PopupMenuButton<String>(
+            focusNode: _sortFocusNode,
+            tooltip: 'Ajustes y orden del catálogo',
             icon: const Icon(Icons.sort),
             initialValue: _sortMode,
             onSelected: (value) {
@@ -761,7 +803,7 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
               _sortMenuItem('rating', 'Por calificación'),
               _sortMenuItem('date', 'Por fecha de incorporación'),
             ],
-          ),
+          )),
           IconButton(
             tooltip: 'Elegir grupos VOD',
             onPressed: _configureGroups,
@@ -847,6 +889,11 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
                   child: _showGroups
                     ? Focus(
                         focusNode: _groupPanelFocusNode,
+                        onFocusChange: (focused) {
+                          if (mounted && _groupPanelHasFocus != focused) {
+                            setState(() => _groupPanelHasFocus = focused);
+                          }
+                        },
                         onKeyEvent: (_, event) => _handleGroupPanelKey(groupOrder, event),
                         child: ListView.builder(
                           controller: _groupsScrollController,
@@ -867,7 +914,7 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
                                 valueListenable: _selectedGroupNotifier,
                                 builder: (context, selectedGroup, _) => _vodGroupTile(
                                   groupTitle, groupKey, count,
-                                  selected: selectedGroup == groupKey,
+                                  selected: selectedGroup == groupKey && _groupPanelHasFocus,
                                 ),
                               ),
                             );
@@ -1025,7 +1072,15 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
                                                         color: Theme.of(context).colorScheme.surfaceContainerHighest,
                                                         child: const Center(child: Icon(Icons.movie, size: 34)),
                                                       )
-                                                    : CachedNetworkImage(
+                                                    : (_posterLocalFiles[item.posterUrl!] != null
+                                                        ? Image.file(
+                                                            _posterLocalFiles[item.posterUrl!]!,
+                                                            fit: BoxFit.cover,
+                                                            width: double.infinity,
+                                                            height: double.infinity,
+                                                            errorBuilder: (_, __, ___) => const Center(child: Icon(Icons.broken_image)),
+                                                          )
+                                                        : CachedNetworkImage(
                                                         imageUrl: item.posterUrl!,
                                                         fit: BoxFit.cover,
                                                         width: double.infinity,
@@ -1037,8 +1092,7 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
                                                         errorWidget: (_, __, ___) => Container(
                                                           color: Theme.of(context).colorScheme.surfaceContainerHighest,
                                                           child: const Center(child: Icon(Icons.broken_image)),
-                                                        ),
-                                                      ),
+                                                        )),
                                               ),
                                             ),
                                             SizedBox(
