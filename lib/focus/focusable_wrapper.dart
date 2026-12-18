@@ -174,6 +174,9 @@ class FocusableWrapper extends StatefulWidget {
   /// Whether to draw a glow around the focused widget.
   final bool useFocusGlow;
 
+  /// Whether to draw the crisp focus border (independent of the glow).
+  final bool showFocusBorder;
+
   /// Skip drawing the focus border here and expose the focus state through a
   /// [CardFocusScope] instead, so the child places the border on the exact
   /// rect it wants highlighted (e.g. MediaCard's poster image).
@@ -220,6 +223,7 @@ class FocusableWrapper extends StatefulWidget {
     this.disableScale = false,
     this.focusScale = FocusTheme.focusScale,
     this.useFocusGlow = false,
+    this.showFocusBorder = true,
     this.delegateFocusBorder = false,
     this.descendantsAreFocusable = true,
     this.includeFocusSemantics = true,
