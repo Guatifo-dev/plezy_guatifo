@@ -619,17 +619,17 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
                                       height: posterHeight + 27,
                                       child: Center(
                                         child: SizedBox(
-                                          width: posterWidth - 2,
-                                          height: posterHeight + 25,
+                                          width: posterWidth,
+                                          height: posterHeight + 27,
                                           child: FocusableButton(
                                       focusNode: _posterNode(item, index),
                                       autofocus: false,
                                       autoScroll: false,
-                                      focusBorderRadius: 8,
-                                      focusScale: 1.04,
-                                      focusColor: Colors.white,
-                                      useFocusGlow: true,
-                                      enableFocusScale: true,
+                                      focusBorderRadius: 0,
+                                      focusScale: 1.0,
+                                      focusColor: Colors.transparent,
+                                      useFocusGlow: false,
+                                      enableFocusScale: false,
                                       keepUnfocusedOpacity: true,
                                       onNavigateLeft: index % 7 == 0
                                           ? _revealGroups
@@ -671,8 +671,8 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
                                         }
                                       },
                                       child: Container(
-                                        width: posterWidth - 2,
-                                        height: posterHeight + 25,
+                                        width: posterWidth,
+                                        height: posterHeight + 27,
                                         decoration: BoxDecoration(
                                           color: _focusedPosterKey == item.stableKey
                                               ? Colors.white
@@ -1217,11 +1217,14 @@ class _VodPosterTitleState extends State<_VodPosterTitle> {
               child: Baseline(
                 baseline: baseline,
                 baselineType: TextBaseline.alphabetic,
-                child: Text(
-                  widget.title,
-                  maxLines: 1,
-                  softWrap: false,
-                  style: widget.style,
+                child: Transform.translate(
+                  offset: const Offset(0, -10),
+                  child: Text(
+                    widget.title,
+                    maxLines: 1,
+                    softWrap: false,
+                    style: widget.style,
+                  ),
                 ),
               ),
             ),
