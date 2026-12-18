@@ -130,9 +130,9 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
     final targetItems = _itemsForGroup(targetGroup);
     if (targetItems.isEmpty) return;
     final targetRow = next ? 0 : (targetItems.length - 1) ~/ 7;
-    final targetIndex = next
+    final targetIndex = (next
         ? column.clamp(0, targetItems.length - 1)
-        : (targetRow * 7 + column).clamp(targetRow * 7, targetItems.length - 1);
+        : (targetRow * 7 + column).clamp(targetRow * 7, targetItems.length - 1)).toInt();
     final item = targetItems[targetIndex];
     setState(() {
       _selectedGroup = targetGroup;
@@ -548,7 +548,11 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
               if (value == '__toggle_all_group__') {
                 _toggleShowAllGroup();
               } else {
-                setState(() => _sortMode = value);
+                setState(() {
+                  _sortMode = value;
+                  _sortedGroupItems.clear();
+                  _visibleCacheKey = null;
+                });
               }
             },
             itemBuilder: (_) => [
