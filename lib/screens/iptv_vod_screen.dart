@@ -61,7 +61,6 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
   bool _showGroups = true;
   Timer? _detailsDebounce;
   Timer? _posterPrecacheDebounce;
-  final Set<String> _posterPrecacheCompleted = <String>{};
   final Map<String, Future<void>> _posterPrecacheInFlight = <String, Future<void>>{};
   final Map<String, IptvVodItem> _detailsCache = {};
   final Set<String> _detailsRequested = {};
@@ -439,7 +438,6 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
       }
       if (!mounted) return;
       setState(() => _posterLocalFiles[url] = file);
-      _posterPrecacheCompleted.add(url);
     }();
     _posterPrecacheInFlight[url] = future;
     try {
@@ -893,6 +891,7 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
                           if (mounted && _groupPanelHasFocus != focused) {
                             setState(() => _groupPanelHasFocus = focused);
                           }
+                          if (focused) _scheduleGroupPosterPrecache(_selectedGroup);
                         },
                         onKeyEvent: (_, event) => _handleGroupPanelKey(groupOrder, event),
                         child: ListView.builder(
@@ -1016,7 +1015,7 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
                                       onNavigateUp: index >= 7
                                           ? () => _posterNode(visibleItems[index - 7], index - 7).requestFocus()
                                           : (_selectedGroup == groupOrder.firstOrNull
-                                              ? () => _searchFocusNode.requestFocus()
+                                              ? () => _sortFocusNode.requestFocus()
                                               : () => _focusPosterInAdjacentGroup(groups, allItems, next: false, column: index % 7)),
                                       onNavigateDown: index + 7 < visibleItems.length
                                           ? () => _posterNode(visibleItems[index + 7], index + 7).requestFocus()
