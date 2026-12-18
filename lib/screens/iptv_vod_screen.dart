@@ -114,18 +114,13 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
       final index = order.indexOf(_selectedGroup);
       if (index < 0) return;
       final position = _groupsScrollController.position;
-      // ListView's leading padding is part of the scroll content. Include it
-      // when calculating the selected row's actual on-screen bounds.
+      // Match the Live TV group panel: keep the selected row near the
+      // vertical centre so it remains visible and clearly highlighted.
       final leadingPadding = MediaQuery.paddingOf(context).top + kToolbarHeight + 8.0;
-      final rowTop = leadingPadding + index * _groupTileExtent;
-      final rowBottom = rowTop + _groupTileExtent;
-      var offset = position.pixels;
-      if (rowTop < position.pixels + leadingPadding) {
-        offset = rowTop - leadingPadding;
-      } else if (rowBottom > position.pixels + position.viewportDimension) {
-        offset = rowBottom - position.viewportDimension;
-      }
-      offset = offset.clamp(position.minScrollExtent, position.maxScrollExtent).toDouble();
+      final rowCenter = leadingPadding + index * _groupTileExtent + _groupTileExtent / 2;
+      final offset = (rowCenter - position.viewportDimension / 2)
+          .clamp(position.minScrollExtent, position.maxScrollExtent)
+          .toDouble();
       if ((position.pixels - offset).abs() > 0.5) {
         _groupsScrollController.jumpTo(offset);
       }
