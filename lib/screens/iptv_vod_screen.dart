@@ -25,6 +25,8 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
   final _service = IptvVodCatalogService();
   final ScrollController _catalogScrollController = ScrollController();
   final ScrollController _groupsScrollController = ScrollController();
+  int _groupFocusRequestGeneration = 0;
+  static const double _groupTileExtent = 58.0;
   List<IptvVodItem>? _derivedSource;
   int? _derivedTab;
   List<IptvVodItem> _derivedAllItems = const [];
@@ -102,21 +104,33 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
   }
 
   void _focusGroupAt(List<String> order, int index) {
-    if (order.isEmpty) return;
-    final targetIndex = index % order.length;
+    if (order.isEmpty || !_showGroups) return;
+    final targetIndex = ((index % order.length) + order.length) % order.length;
     final targetKey = order[targetIndex];
-    // ListView.builder lazily mounts off-screen Focus widgets. Move its viewport
-    // first, then request focus after the target tile has entered the tree.
+    final requestGeneration = ++_groupFocusRequestGeneration;
+
+    // Scroll only enough to expose the destination row. The previous
+    // index*56 jump fought FocusableWrapper's own ensure-visible animation
+    // and caused the entire group panel to jump on every key repeat.
     if (_groupsScrollController.hasClients) {
       final position = _groupsScrollController.position;
-      final estimatedOffset = (targetIndex * 56.0)
+      final rowTop = targetIndex * _groupTileExtent;
+      final rowBottom = rowTop + _groupTileExtent;
+      var targetOffset = position.pixels;
+      if (rowTop < position.pixels) {
+        targetOffset = rowTop;
+      } else if (rowBottom > position.pixels + position.viewportDimension) {
+        targetOffset = rowBottom - position.viewportDimension;
+      }
+      targetOffset = targetOffset
           .clamp(position.minScrollExtent, position.maxScrollExtent).toDouble();
-      if ((position.pixels - estimatedOffset).abs() > 1) {
-        _groupsScrollController.jumpTo(estimatedOffset);
+      if ((position.pixels - targetOffset).abs() > 0.5) {
+        _groupsScrollController.jumpTo(targetOffset);
       }
     }
+
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted) return;
+      if (!mounted || requestGeneration != _groupFocusRequestGeneration || !_showGroups) return;
       _groupNode(targetKey).requestFocus();
     });
   }
@@ -656,6 +670,7 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
                   child: _showGroups
                     ? ListView(
                         controller: _groupsScrollController,
+                        itemExtent: _groupTileExtent,
                         padding: EdgeInsets.only(top: MediaQuery.paddingOf(context).top + kToolbarHeight + 8, bottom: 12),
                         children: [
                           for (var groupIndex = 0; groupIndex < groupOrder.length; groupIndex++)
@@ -929,6 +944,7 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
     }
     return FocusableButton(
       focusNode: _groupNode(key),
+      autoScroll: false,
       autofocus: selected,
       focusBorderRadius: 8,
       focusColor: Colors.transparent,
