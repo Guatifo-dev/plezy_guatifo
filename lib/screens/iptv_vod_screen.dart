@@ -102,7 +102,7 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
 
   void _focusGroupAt(List<String> order, int index) {
     if (order.isEmpty || !_showGroups) return;
-    final targetIndex = index.clamp(0, order.length - 1).toInt();
+    final targetIndex = ((index % order.length) + order.length) % order.length;
     final targetKey = order[targetIndex];
     if (_selectedGroup != targetKey) {
       final item = _itemsForGroup(targetKey).firstOrNull;
@@ -723,7 +723,7 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
                             for (var groupIndex = 0; groupIndex < groupOrder.length; groupIndex++)
                               GestureDetector(
                                 behavior: HitTestBehavior.opaque,
-                                onTap: () => _chooseSelectedGroup(groupOrder),
+                                onTap: () { _focusGroupAt(groupOrder, groupIndex); _chooseSelectedGroup(groupOrder); },
                                 child: _vodGroupTile(
                                   groupOrder[groupIndex] == '__all__'
                                       ? 'Todas las ${_tab == 0 ? 'películas' : 'series'}'
