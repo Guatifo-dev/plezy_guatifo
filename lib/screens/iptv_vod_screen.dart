@@ -25,7 +25,7 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
   final _service = IptvVodCatalogService();
   final ScrollController _catalogScrollController = ScrollController();
   final ScrollController _groupsScrollController = ScrollController();
-  int _groupFocusRequestGeneration = 0;
+  final FocusNode _groupPanelFocusNode = FocusNode(debugLabel: 'VOD panel de grupos');
   static const double _groupTileExtent = 58.0;
   List<IptvVodItem>? _derivedSource;
   int? _derivedTab;
@@ -53,15 +53,12 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
   Timer? _detailsDebounce;
   final Map<String, IptvVodItem> _detailsCache = {};
   final Set<String> _detailsRequested = {};
-  final Map<String, FocusNode> _groupFocusNodes = {};
   final Map<String, FocusNode> _posterFocusNodes = {};
   final Map<String, IptvVodItem> _lastFocusedItemByGroup = {};
   int _lastFocusedPosterIndex = 0;
   int _gridRowBeforeGroups = 0;
   bool _hasGridPositionBeforeGroups = false;
   final FocusNode _searchFocusNode = FocusNode(debugLabel: 'VOD buscar');
-  FocusNode _groupNode(String key) => _groupFocusNodes.putIfAbsent(
-    key, () => FocusNode(debugLabel: 'VOD grupo $key'));
 
   void _prepareDerivedCatalog(List<IptvVodItem> source) {
     if (identical(_derivedSource, source) && _derivedTab == _tab) return;
@@ -105,33 +102,80 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
 
   void _focusGroupAt(List<String> order, int index) {
     if (order.isEmpty || !_showGroups) return;
-    final targetIndex = ((index % order.length) + order.length) % order.length;
+    final targetIndex = index.clamp(0, order.length - 1).toInt();
     final targetKey = order[targetIndex];
-    final requestGeneration = ++_groupFocusRequestGeneration;
-
-    // Scroll only enough to expose the destination row. The previous
-    // index*56 jump fought FocusableWrapper's own ensure-visible animation
-    // and caused the entire group panel to jump on every key repeat.
-    if (_groupsScrollController.hasClients) {
+    if (_selectedGroup != targetKey) {
+      final item = _itemsForGroup(targetKey).firstOrNull;
+      setState(() {
+        _selectedGroup = targetKey;
+        _visibleCacheKey = null;
+        _visibleGridRow = 0;
+        _focusedItem = item == null ? null : (_detailsCache[item.stableKey] ?? item);
+      });
+      if (item != null) _scheduleDetails(item);
+    }
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || !_showGroups || !_groupsScrollController.hasClients) return;
       final position = _groupsScrollController.position;
       final rowTop = targetIndex * _groupTileExtent;
       final rowBottom = rowTop + _groupTileExtent;
-      var targetOffset = position.pixels;
+      var offset = position.pixels;
       if (rowTop < position.pixels) {
-        targetOffset = rowTop;
+        offset = rowTop;
       } else if (rowBottom > position.pixels + position.viewportDimension) {
-        targetOffset = rowBottom - position.viewportDimension;
+        offset = rowBottom - position.viewportDimension;
       }
-      targetOffset = targetOffset
-          .clamp(position.minScrollExtent, position.maxScrollExtent).toDouble();
-      if ((position.pixels - targetOffset).abs() > 0.5) {
-        _groupsScrollController.jumpTo(targetOffset);
-      }
-    }
+      offset = offset.clamp(position.minScrollExtent, position.maxScrollExtent).toDouble();
+      if ((position.pixels - offset).abs() > 0.5) _groupsScrollController.jumpTo(offset);
+    });
+  }
 
+  KeyEventResult _handleGroupPanelKey(List<String> order, KeyEvent event) {
+    final key = event.logicalKey;
+    if (event is KeyDownEvent || event is KeyRepeatEvent) {
+      if (key == LogicalKeyboardKey.arrowUp || key == LogicalKeyboardKey.arrowDown) {
+        final current = order.indexOf(_selectedGroup);
+        final delta = key == LogicalKeyboardKey.arrowDown ? 1 : -1;
+        _focusGroupAt(order, (current < 0 ? 0 : current) + delta);
+        return KeyEventResult.handled;
+      }
+      if (key == LogicalKeyboardKey.arrowRight ||
+          key == LogicalKeyboardKey.select ||
+          key == LogicalKeyboardKey.enter ||
+          key == LogicalKeyboardKey.numpadEnter) {
+        _chooseSelectedGroup(order);
+        return KeyEventResult.handled;
+      }
+      if (key == LogicalKeyboardKey.arrowLeft) return KeyEventResult.handled;
+    }
+    return KeyEventResult.ignored;
+  }
+
+  void _chooseSelectedGroup(List<String> order) {
+    final key = order.contains(_selectedGroup) ? _selectedGroup : order.firstOrNull;
+    if (key == null) return;
+    final items = _itemsForGroup(key);
+    if (items.isEmpty) return;
+    final remembered = _lastFocusedItemByGroup[key];
+    final restoreItem = remembered == null
+        ? items.first
+        : items.where((entry) => entry.stableKey == remembered.stableKey).firstOrNull ?? items.first;
+    setState(() {
+      _selectedGroup = key;
+      _visibleCacheKey = null;
+      _visibleGridRow = 0;
+      _focusedItem = _detailsCache[restoreItem.stableKey] ?? restoreItem;
+      _showGroups = false;
+    });
+    _scheduleDetails(restoreItem);
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted || requestGeneration != _groupFocusRequestGeneration || !_showGroups) return;
-      _groupNode(targetKey).requestFocus();
+      if (!mounted) return;
+      if (_catalogScrollController.hasClients) _catalogScrollController.jumpTo(0);
+      final index = items.indexWhere((entry) => entry.stableKey == restoreItem.stableKey);
+      final safeIndex = index < 0 ? 0 : index;
+      _lastFocusedPosterIndex = safeIndex;
+      _posterNode(restoreItem, safeIndex).requestFocus();
+      _hasGridPositionBeforeGroups = false;
     });
   }
 
@@ -265,7 +309,7 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
     _catalogScrollController.dispose();
     _groupsScrollController.dispose();
     _searchFocusNode.dispose();
-    for (final node in _groupFocusNodes.values) { node.dispose(); }
+    _groupPanelFocusNode.dispose();
     for (final node in _posterFocusNodes.values) { if (!identical(node, _firstPosterFocus)) node.dispose(); }
     _firstPosterFocus.dispose();
     super.dispose();
@@ -352,7 +396,7 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
         _catalogScrollController.jumpTo(target);
         _visibleGridRow = _gridRowBeforeGroups;
       }
-      _groupNode(_selectedGroup).requestFocus();
+      _groupPanelFocusNode.requestFocus();
     });
   }
 
@@ -668,27 +712,31 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
                   clipBehavior: Clip.hardEdge,
                   decoration: const BoxDecoration(color: Colors.transparent),
                   child: _showGroups
-                    ? ListView(
-                        controller: _groupsScrollController,
-                        itemExtent: _groupTileExtent,
-                        padding: EdgeInsets.only(top: MediaQuery.paddingOf(context).top + kToolbarHeight + 8, bottom: 12),
-                        children: [
-                          for (var groupIndex = 0; groupIndex < groupOrder.length; groupIndex++)
-                            _vodGroupTile(
-                              groupOrder[groupIndex] == '__all__'
-                                  ? 'Todas las ${_tab == 0 ? 'películas' : 'series'}'
-                                  : _displayVodName(groupOrder[groupIndex]),
-                              groupOrder[groupIndex],
-                              groupOrder[groupIndex] == '__all__'
-                                  ? allItems.length
-                                  : allItems.where((item) => (item.categoryName?.trim().isNotEmpty == true
-                                      ? item.categoryName!.trim() : 'Sin categoría') == groupOrder[groupIndex]).length,
-                              groupItems: _itemsForGroup(groupOrder[groupIndex]),
-                              firstItem: _itemsForGroup(groupOrder[groupIndex]).firstOrNull,
-                              onNavigateUp: () => _focusGroupAt(groupOrder, groupIndex - 1 + groupOrder.length),
-                              onNavigateDown: () => _focusGroupAt(groupOrder, groupIndex + 1),
-                            ),
-                        ],
+                    ? Focus(
+                        focusNode: _groupPanelFocusNode,
+                        onKeyEvent: (_, event) => _handleGroupPanelKey(groupOrder, event),
+                        child: ListView(
+                          controller: _groupsScrollController,
+                          itemExtent: _groupTileExtent,
+                          padding: EdgeInsets.only(top: MediaQuery.paddingOf(context).top + kToolbarHeight + 8, bottom: 12),
+                          children: [
+                            for (var groupIndex = 0; groupIndex < groupOrder.length; groupIndex++)
+                              GestureDetector(
+                                behavior: HitTestBehavior.opaque,
+                                onTap: () => _chooseSelectedGroup(groupOrder),
+                                child: _vodGroupTile(
+                                  groupOrder[groupIndex] == '__all__'
+                                      ? 'Todas las ${_tab == 0 ? 'películas' : 'series'}'
+                                      : _displayVodName(groupOrder[groupIndex]),
+                                  groupOrder[groupIndex],
+                                  groupOrder[groupIndex] == '__all__'
+                                      ? allItems.length
+                                      : allItems.where((item) => (item.categoryName?.trim().isNotEmpty == true
+                                          ? item.categoryName!.trim() : 'Sin categoría') == groupOrder[groupIndex]).length,
+                                ),
+                              ),
+                          ],
+                        ),
                       )
                     : const SizedBox.shrink(),
                 ),
@@ -893,84 +941,23 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
     );
   }
 
-  Widget _vodGroupTile(String title, String key, int count, {
-    required List<IptvVodItem> groupItems,
-    IptvVodItem? firstItem,
-    VoidCallback? onNavigateUp,
-    VoidCallback? onNavigateDown,
-  }) {
+  Widget _vodGroupTile(String title, String key, int count) {
     final selected = _selectedGroup == key;
-    void choose({required bool hidePanel}) {
-      final changedGroup = _selectedGroup != key;
-      final remembered = _lastFocusedItemByGroup[key];
-      final restoreItem = remembered == null
-          ? firstItem
-          : groupItems.where((entry) => entry.stableKey == remembered.stableKey).firstOrNull ?? firstItem;
-      setState(() {
-        _selectedGroup = key;
-        _visibleCacheKey = null;
-        _visibleGridRow = 0;
-        _focusedItem = restoreItem == null ? null : (_detailsCache[restoreItem.stableKey] ?? restoreItem);
-        if (hidePanel) _showGroups = false;
-      });
-      if (changedGroup) {
-        _visibleGridRow = 0;
-        _hasGridPositionBeforeGroups = false;
-        if (_catalogScrollController.hasClients) {
-          _catalogScrollController.jumpTo(0);
-        }
-      }
-      if (restoreItem != null) _scheduleDetails(restoreItem);
-      if (hidePanel) {
-        WidgetsBinding.instance.addPostFrameCallback((_) {
-          if (!mounted) return;
-          if (_catalogScrollController.hasClients) {
-            final position = _catalogScrollController.position;
-            final targetRow = changedGroup ? 0 : (_hasGridPositionBeforeGroups ? _gridRowBeforeGroups : _visibleGridRow);
-            final target = (targetRow * _gridRowStride)
-                .clamp(position.minScrollExtent, position.maxScrollExtent).toDouble();
-            _catalogScrollController.jumpTo(target);
-            _visibleGridRow = targetRow;
-          }
-          if (restoreItem != null) {
-            final restoreIndex = groupItems.indexWhere((entry) => entry.stableKey == restoreItem.stableKey);
-            final safeIndex = restoreIndex < 0 ? 0 : restoreIndex;
-            _lastFocusedPosterIndex = safeIndex;
-            _posterNode(restoreItem, safeIndex).requestFocus();
-          }
-          _hasGridPositionBeforeGroups = false;
-        });
-      }
-    }
-    return FocusableButton(
-      focusNode: _groupNode(key),
-      autoScroll: false,
-      autofocus: selected,
-      focusBorderRadius: 8,
-      focusColor: Colors.transparent,
-      onFocusChange: (focused) {
-        if (focused && _selectedGroup != key) choose(hidePanel: false);
-      },
-      onNavigateUp: onNavigateUp,
-      onNavigateDown: onNavigateDown,
-      onNavigateRight: () => choose(hidePanel: true),
-      onPressed: () => choose(hidePanel: true),
-      child: Container(
-        margin: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
-        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
-        decoration: BoxDecoration(
-          color: selected ? (_vodPalette?.focus ?? Theme.of(context).colorScheme.secondaryContainer) : (_vodPalette?.button.withValues(alpha: .72) ?? Colors.black.withValues(alpha: .42)),
-          borderRadius: BorderRadius.circular(8),
-          border: Border.all(color: selected
-            ? (_vodPalette?.accent ?? Theme.of(context).colorScheme.primary).withValues(alpha: .8) : Colors.transparent),
-        ),
-        child: Row(children: [
-          Expanded(child: Text(title, maxLines: 2, overflow: TextOverflow.ellipsis,
-            style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-              color: selected ? (_vodPalette?.focusedText ?? Theme.of(context).colorScheme.onSecondaryContainer) : (_vodPalette?.text ?? Theme.of(context).colorScheme.onSurface),
-              fontWeight: selected ? FontWeight.w700 : FontWeight.w500))),
-        ]),
+    return Container(
+      margin: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
+      decoration: BoxDecoration(
+        color: selected ? (_vodPalette?.focus ?? Theme.of(context).colorScheme.secondaryContainer) : (_vodPalette?.button.withValues(alpha: .72) ?? Colors.black.withValues(alpha: .42)),
+        borderRadius: BorderRadius.circular(8),
+        border: Border.all(color: selected
+          ? (_vodPalette?.accent ?? Theme.of(context).colorScheme.primary).withValues(alpha: .8) : Colors.transparent),
       ),
+      child: Row(children: [
+        Expanded(child: Text(title, maxLines: 2, overflow: TextOverflow.ellipsis,
+          style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+            color: selected ? (_vodPalette?.focusedText ?? Theme.of(context).colorScheme.onSecondaryContainer) : (_vodPalette?.text ?? Theme.of(context).colorScheme.onSurface),
+            fontWeight: selected ? FontWeight.w700 : FontWeight.w500))),
+      ]),
     );
   }
 
