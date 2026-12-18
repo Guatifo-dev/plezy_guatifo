@@ -141,14 +141,16 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
     final targetKey = order[targetIndex];
     if (_selectedGroup != targetKey) {
       final item = _itemsForGroup(targetKey).firstOrNull;
-      // Group browsing updates only the lightweight list selection. Avoid
-      // rebuilding the poster grid (and its image/focus subtree) on every
-      // 150 ms key-repeat tick. The full screen rebuild happens on OK.
-      _selectedGroup = targetKey;
+      // Keep the poster catalogue and spotlight synchronized with the
+      // selected group while browsing. The group list itself remains lazy,
+      // and its selected-row paint is driven by the notifier.
+      setState(() {
+        _selectedGroup = targetKey;
+        _visibleCacheKey = null;
+        _visibleGridRow = 0;
+        _focusedItem = item == null ? null : (_detailsCache[item.stableKey] ?? item);
+      });
       _selectedGroupNotifier.value = targetKey;
-      _visibleCacheKey = null;
-      _visibleGridRow = 0;
-      _focusedItem = item == null ? null : (_detailsCache[item.stableKey] ?? item);
       if (item != null) _scheduleDetails(item);
     }
     _scheduleGroupPanelScroll(order);
