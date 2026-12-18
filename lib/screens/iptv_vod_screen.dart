@@ -1218,7 +1218,7 @@ class _VodPosterTitleState extends State<_VodPosterTitle> {
                 baseline: baseline,
                 baselineType: TextBaseline.alphabetic,
                 child: Transform.translate(
-                  offset: const Offset(0, -10),
+                  offset: const Offset(0, -5),
                   child: Text(
                     widget.title,
                     maxLines: 1,
