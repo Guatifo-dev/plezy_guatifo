@@ -761,7 +761,9 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
             onPressed: _openSearch,
             icon: const Icon(Icons.search),
           ),
-          AnimatedContainer(
+          Focus(
+            focusNode: _sortFocusNode,
+            child: AnimatedContainer(
             duration: const Duration(milliseconds: 100),
             decoration: BoxDecoration(
               border: _sortHasFocus ? Border.all(color: Colors.white, width: 2) : null,
@@ -771,7 +773,6 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
               ] : null,
             ),
             child: PopupMenuButton<String>(
-            focusNode: _sortFocusNode,
             tooltip: 'Ajustes y orden del catálogo',
             icon: const Icon(Icons.sort),
             initialValue: _sortMode,
@@ -802,6 +803,7 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
               _sortMenuItem('date', 'Por fecha de incorporación'),
             ],
           )),
+          ),
           IconButton(
             tooltip: 'Elegir grupos VOD',
             onPressed: _configureGroups,
@@ -1080,18 +1082,19 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
                                                             errorBuilder: (_, __, ___) => const Center(child: Icon(Icons.broken_image)),
                                                           )
                                                         : CachedNetworkImage(
-                                                        imageUrl: item.posterUrl!,
-                                                        fit: BoxFit.cover,
-                                                        width: double.infinity,
-                                                        height: double.infinity,
-                                                        placeholder: (_, __) => Container(
-                                                          color: Theme.of(context).colorScheme.surfaceContainerHighest,
-                                                          child: const Center(child: Icon(Icons.movie, size: 34)),
-                                                        ),
-                                                        errorWidget: (_, __, ___) => Container(
-                                                          color: Theme.of(context).colorScheme.surfaceContainerHighest,
-                                                          child: const Center(child: Icon(Icons.broken_image)),
-                                                        )),
+                                                            imageUrl: item.posterUrl!,
+                                                            fit: BoxFit.cover,
+                                                            width: double.infinity,
+                                                            height: double.infinity,
+                                                            placeholder: (_, __) => Container(
+                                                              color: Theme.of(context).colorScheme.surfaceContainerHighest,
+                                                              child: const Center(child: Icon(Icons.movie, size: 34)),
+                                                            ),
+                                                            errorWidget: (_, __, ___) => Container(
+                                                              color: Theme.of(context).colorScheme.surfaceContainerHighest,
+                                                              child: const Center(child: Icon(Icons.broken_image)),
+                                                            ),
+                                                          )),
                                               ),
                                             ),
                                             SizedBox(
