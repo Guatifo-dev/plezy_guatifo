@@ -1097,7 +1097,7 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
                                       onNavigateUp: index >= 7
                                           ? () => _posterNode(visibleItems[index - 7], index - 7).requestFocus()
                                           : (_selectedGroup == groupOrder.firstOrNull
-                                              ? () => _sortFocusNode.requestFocus()
+                                              ? null
                                               : () => _focusPosterInAdjacentGroup(groups, allItems, next: false, column: index % 7)),
                                       onNavigateDown: index + 7 < visibleItems.length
                                           ? () => _posterNode(visibleItems[index + 7], index + 7).requestFocus()
