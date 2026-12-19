@@ -27,6 +27,7 @@ class FocusableButton extends StatefulWidget {
   final double focusScale;
   final Color? focusColor;
   final bool useFocusGlow;
+  final bool allowFocusGlowOnReducedPerformance;
   final bool showFocusBorder;
   final bool enableFocusScale;
   /// Keep child artwork fully opaque while this control is not focused.
@@ -50,6 +51,7 @@ class FocusableButton extends StatefulWidget {
     this.focusScale = 1.02,
     this.focusColor,
     this.useFocusGlow = false,
+    this.allowFocusGlowOnReducedPerformance = false,
     this.showFocusBorder = true,
     this.enableFocusScale = false,
     this.keepUnfocusedOpacity = false,
@@ -80,6 +82,7 @@ class _FocusableButtonState extends State<FocusableButton> {
       focusColor: widget.focusColor,
       focusScale: widget.focusScale,
       useFocusGlow: widget.useFocusGlow,
+      allowFocusGlowOnReducedPerformance: widget.allowFocusGlowOnReducedPerformance,
       showFocusBorder: widget.showFocusBorder,
       descendantsAreFocusable: false,
       onFocusChange: (f) { setState(() => _isFocused = f); widget.onFocusChange?.call(f); },
