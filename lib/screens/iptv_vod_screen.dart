@@ -88,11 +88,15 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
     _derivedTab = _tab;
     final kind = _tab == 0 ? IptvVodKind.movie : IptvVodKind.series;
     _derivedAllItems = source.where((item) => item.kind == kind).toList(growable: false);
-    _derivedGroups = <String>{
+    final discoveredGroups = <String>{
       for (final item in _derivedAllItems)
         (item.categoryName?.trim().isNotEmpty == true
             ? item.categoryName!.trim() : 'Sin categoría'),
     }.toList()..sort((a, b) => a.toLowerCase().compareTo(b.toLowerCase()));
+    _derivedGroups = <String>[
+      ..._customGroupOrder.where(discoveredGroups.contains),
+      ...discoveredGroups.where((key) => !_customGroupOrder.contains(key)),
+    ].where((key) => !_hiddenGroups.contains(key)).toList();
     _sortedGroupItems.clear();
     _groupCounts.clear();
     for (final item in _derivedAllItems) {
@@ -327,6 +331,7 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
     };
     _loadVodPalette();
     _loadShowAllGroupPreference();
+    _loadGroupPanelPreferences();
     unawaited(_refreshCatalogInBackgroundIfDue());
   }
 
@@ -385,6 +390,71 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
       _showAllGroup = showAll;
       _showAllGroupPreferenceLoaded = true;
     });
+  }
+
+  Future<void> _loadGroupPanelPreferences() async {
+    final prefs = await SharedPreferences.getInstance();
+    if (!mounted) return;
+    setState(() {
+      _customGroupOrder = prefs.getStringList(_groupOrderPreferenceKey) ?? <String>[];
+      _hiddenGroups..clear()..addAll(prefs.getStringList(_hiddenGroupsPreferenceKey) ?? <String>[]);
+      _derivedSource = null;
+    });
+  }
+
+  Future<void> _saveGroupPanelPreferences() async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setStringList(_groupOrderPreferenceKey, _customGroupOrder);
+    await prefs.setStringList(_hiddenGroupsPreferenceKey, _hiddenGroups.toList());
+  }
+
+  Future<void> _hideVodGroup(String key) async {
+    if (key == '__all__') return;
+    setState(() {
+      _hiddenGroups.add(key);
+      _derivedSource = null;
+      if (_selectedGroup == key) {
+        final next = _showAllGroup ? '__all__' : '';
+        _selectedGroup = next;
+        _selectedGroupNotifier.value = next;
+        _visibleCacheKey = null;
+        _focusedItem = next.isEmpty ? null : _itemsForGroup(next).firstOrNull;
+      }
+    });
+    await _saveGroupPanelPreferences();
+  }
+
+  Future<void> _showVodGroupActions(String key, String title) async {
+    final palette = _vodPalette ?? await vision_theme.loadVisionIptvMenuColors();
+    if (!mounted) return;
+    final action = await showDialog<String>(
+      context: context,
+      barrierColor: Colors.black54,
+      builder: (dialogContext) => Dialog(
+        backgroundColor: palette.panel,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+        child: SizedBox(width: 360, child: Padding(
+          padding: const EdgeInsets.all(18),
+          child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+            Text(title, style: TextStyle(color: palette.text, fontSize: 18, fontWeight: FontWeight.w700)),
+            const SizedBox(height: 12),
+            FocusableButton(autofocus: true, useBackgroundFocus: true, focusColor: palette.focus,
+              onPressed: () => Navigator.pop(dialogContext, 'reorder'),
+              child: Padding(padding: const EdgeInsets.all(12), child: Text('Ordenar grupos', style: TextStyle(color: palette.text)))),
+            FocusableButton(useBackgroundFocus: true, focusColor: palette.focus,
+              onPressed: () => Navigator.pop(dialogContext, 'hide'),
+              child: Padding(padding: const EdgeInsets.all(12), child: Text('Ocultar grupo', style: TextStyle(color: palette.text)))),
+          ]),
+        )),
+      ),
+    );
+    if (!mounted) return;
+    if (action == 'hide') {
+      await _hideVodGroup(key);
+    } else if (action == 'reorder') {
+      setState(() { _reorderingGroups = true; _movingGroup = key; _groupPanelHasFocus = true; });
+      _groupPanelFocusNode.requestFocus();
+    }
   }
 
   Future<void> _toggleShowAllGroup() async {
