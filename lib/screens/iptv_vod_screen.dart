@@ -33,6 +33,7 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
   final ScrollController _catalogScrollController = ScrollController();
   final ScrollController _groupsScrollController = ScrollController();
   final FocusNode _groupPanelFocusNode = FocusNode(debugLabel: 'VOD panel de grupos');
+  final Map<String, FocusNode> _groupTileFocusNodes = <String, FocusNode>{};
   static const double _groupTileExtent = 58.0;
   List<IptvVodItem>? _derivedSource;
   int? _derivedTab;
@@ -422,7 +423,11 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
     await _catalog;
     if (!mounted) return;
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted && _showGroups) _groupPanelFocusNode.requestFocus();
+      if (!mounted || !_showGroups) return;
+      // Give SELECT ownership to a group tile, not the panel ancestor.
+      // This lets the tile detect long press and the remote Menu key.
+      final firstTile = _groupTileFocusNodes.values.firstOrNull;
+      (firstTile ?? _groupPanelFocusNode).requestFocus();
     });
   }
 
@@ -487,7 +492,7 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
       await _hideVodGroup(key);
     } else if (action == 'reorder') {
       setState(() { _reorderingGroups = true; _movingGroup = key; _groupPanelHasFocus = true; });
-      _groupPanelFocusNode.requestFocus();
+      (_groupTileFocusNodes[key] ?? _groupPanelFocusNode).requestFocus();
     }
   }
 
@@ -514,6 +519,8 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
     _sortFocusNode.removeListener(_onSortFocusChanged);
     _sortFocusNode.dispose();
     _groupPanelFocusNode.dispose();
+    for (final node in _groupTileFocusNodes.values) { node.dispose(); }
+    _groupTileFocusNodes.clear();
     _selectedGroupNotifier.dispose();
     for (final node in _posterFocusNodes.values) { if (!identical(node, _firstPosterFocus)) node.dispose(); }
     _firstPosterFocus.dispose();
@@ -1029,6 +1036,8 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
                               behavior: HitTestBehavior.opaque,
                               onTap: () { _focusGroupAt(groupOrder, groupIndex); _chooseSelectedGroup(groupOrder); },
                               child: FocusableButton(
+                                focusNode: _groupTileFocusNodes.putIfAbsent(
+                                  groupKey, () => FocusNode(debugLabel: 'VOD grupo $groupKey')),
                                 enableLongPress: true,
                                 focusScale: 1.0,
                                 onPressed: () {
