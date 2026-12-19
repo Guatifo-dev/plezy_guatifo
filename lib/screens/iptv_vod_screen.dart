@@ -203,6 +203,33 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
 
   KeyEventResult _handleGroupPanelKey(List<String> order, KeyEvent event) {
     final key = event.logicalKey;
+    if (_reorderingGroups) {
+      if (event is KeyDownEvent || event is KeyRepeatEvent) {
+        final current = order.indexOf(_movingGroup ?? _selectedGroup);
+        if (key == LogicalKeyboardKey.arrowUp || key == LogicalKeyboardKey.arrowDown) {
+          if (current >= 0) {
+            final target = (current + (key == LogicalKeyboardKey.arrowUp ? -1 : 1)).clamp(0, order.length - 1);
+            if (target != current) {
+              final updated = List<String>.from(order);
+              final moving = updated.removeAt(current);
+              updated.insert(target, moving);
+              setState(() { _customGroupOrder = updated.where((entry) => entry != '__all__').toList(); _derivedSource = null; });
+            }
+          }
+          return KeyEventResult.handled;
+        }
+        if (key == LogicalKeyboardKey.select || key == LogicalKeyboardKey.enter || key == LogicalKeyboardKey.numpadEnter || key == LogicalKeyboardKey.arrowRight) {
+          if (current >= 0 && current + 1 < order.length) setState(() => _movingGroup = order[current + 1]);
+          return KeyEventResult.handled;
+        }
+        if (key == LogicalKeyboardKey.escape || key == LogicalKeyboardKey.goBack) {
+          setState(() { _reorderingGroups = false; _movingGroup = null; });
+          unawaited(_saveGroupPanelPreferences());
+          return KeyEventResult.handled;
+        }
+      }
+      return KeyEventResult.handled;
+    }
     // The first group is the top edge of this panel: Up returns to the
     // AppBar controls instead of wrapping around and trapping the user.
     if (key == LogicalKeyboardKey.arrowUp &&
