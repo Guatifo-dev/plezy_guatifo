@@ -320,14 +320,21 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
       _visibleCacheKey = null;
     });
     _scheduleDetails(item);
-    WidgetsBinding.instance.addPostFrameCallback((_) {
+    WidgetsBinding.instance.addPostFrameCallback((_) async {
       if (!mounted) return;
       if (_catalogScrollController.hasClients) {
         final position = _catalogScrollController.position;
         final target = (targetRow * _gridRowStride)
             .clamp(position.minScrollExtent, position.maxScrollExtent).toDouble();
-        _catalogScrollController.jumpTo(target);
+        if ((position.pixels - target).abs() > 0.5) {
+          await _catalogScrollController.animateTo(
+            target,
+            duration: const Duration(milliseconds: 280),
+            curve: Curves.easeInOutCubic,
+          );
+        }
       }
+      if (!mounted) return;
       _posterNode(item, targetIndex).requestFocus();
     });
   }
@@ -657,7 +664,11 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
           .clamp(position.minScrollExtent, position.maxScrollExtent)
           .toDouble();
       if ((position.pixels - target).abs() > 0.5) {
-        _catalogScrollController.jumpTo(target);
+        _catalogScrollController.animateTo(
+          target,
+          duration: const Duration(milliseconds: 280),
+          curve: Curves.easeInOutCubic,
+        );
       }
     });
   }
@@ -956,6 +967,7 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
                   child: _showGroups
                     ? Focus(
                         focusNode: _groupPanelFocusNode,
+                         autofocus: true,
                         onFocusChange: (focused) {
                           if (mounted && _groupPanelHasFocus != focused) {
                             setState(() => _groupPanelHasFocus = focused);
