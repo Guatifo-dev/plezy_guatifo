@@ -437,7 +437,10 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
         await temporary.rename(file.path);
       }
       if (!mounted) return;
-      setState(() => _posterLocalFiles[url] = file);
+      // Register the durable file without rebuilding the whole VOD screen
+      // for every individual poster download. The group loader publishes
+      // the completed set in one UI update.
+      _posterLocalFiles[url] = file;
     }();
     _posterPrecacheInFlight[url] = future;
     try {
@@ -456,11 +459,12 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
     setState(() => _sortHasFocus = _sortFocusNode.hasFocus);
   }
 
-  /// Warm the first two poster rows of the currently highlighted group.
-  /// Small batches avoid flooding the Fire TV's network and image decoder.
+  /// Warm both visible poster rows together. Downloads share the per-URL
+  /// in-flight map, so revisiting a group reuses its durable files and rapid
+  /// group navigation cannot start duplicate requests for the same artwork.
   void _scheduleGroupPosterPrecache(String groupKey) {
     _posterPrecacheDebounce?.cancel();
-    _posterPrecacheDebounce = Timer(const Duration(milliseconds: 120), () async {
+    _posterPrecacheDebounce = Timer(const Duration(milliseconds: 90), () async {
       if (!mounted || !_showGroups || _selectedGroup != groupKey) return;
       final urls = _itemsForGroup(groupKey)
           .take(14)
@@ -468,11 +472,11 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
           .where((url) => url.isNotEmpty)
           .toSet()
           .toList(growable: false);
-      for (var i = 0; i < urls.length; i += 3) {
-        if (!mounted) return;
-        final batch = urls.skip(i).take(3);
-        await Future.wait(batch.map(_precacheGroupPoster));
-      }
+      await Future.wait(urls.map(_precacheGroupPoster));
+      if (!mounted || !_showGroups || _selectedGroup != groupKey) return;
+      // One rebuild after the complete first-two-row cache is ready, rather
+      // than one expensive full-screen rebuild for every downloaded image.
+      setState(() {});
     });
   }
 
