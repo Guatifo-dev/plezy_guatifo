@@ -27,6 +27,7 @@ Widget buildFocusChrome(
   bool delegateFocusBorder = false,
   bool? showGlow,
   Size? glowSize,
+  bool allowReducedPerformance = false,
   required Widget child,
 }) {
   Widget card;
@@ -63,6 +64,7 @@ Widget buildFocusChrome(
       borderRadius: borderRadius,
       color: focusColor ?? FocusTheme.getFocusBorderColor(context),
       glowSize: glowSize,
+      allowReducedPerformance: allowReducedPerformance,
       child: card,
     );
   }
