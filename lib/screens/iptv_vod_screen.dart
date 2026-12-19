@@ -1103,13 +1103,10 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
                                       // Short OK releases the group at its new position.
                                       setState(() => _movingGroup = null);
                                       unawaited(_saveGroupPanelPreferences());
-                                    } else if (groupKey != '__all__') {
-                                      // As in the IPTV manager, short OK toggles visibility.
-                                      setState(() {
-                                        if (!_hiddenGroups.remove(groupKey)) _hiddenGroups.add(groupKey);
-                                        _derivedSource = null;
-                                      });
-                                      unawaited(_saveGroupPanelPreferences());
+                                    } else {
+                                      // In VOD reorder mode, short OK must never
+                                      // change visibility. Only a long press starts
+                                      // moving; short OK without a moving item is inert.
                                     }
                                   } else {
                                     _focusGroupAt(groupOrder, groupIndex);
