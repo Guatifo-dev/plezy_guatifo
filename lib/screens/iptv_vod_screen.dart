@@ -205,13 +205,9 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
   KeyEventResult _handleGroupPanelKey(List<String> order, KeyEvent event) {
     final key = event.logicalKey;
     if (_reorderingGroups) {
-      final current = order.indexOf(_movingGroup ?? _selectedGroup);
       final isBack = key == LogicalKeyboardKey.escape ||
           key == LogicalKeyboardKey.goBack ||
           key == LogicalKeyboardKey.browserBack;
-      final isOk = key == LogicalKeyboardKey.select ||
-          key == LogicalKeyboardKey.enter ||
-          key == LogicalKeyboardKey.numpadEnter;
       if (isBack) {
         if (event is KeyDownEvent) {
           _stopGroupRepeat();
@@ -226,29 +222,36 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
         }
         return KeyEventResult.handled;
       }
+      // Match the IPTV group manager: arrows reorder only after a long OK
+      // press has explicitly entered move mode. Before that, normal focus
+      // navigation remains available and short OK is handled by the tile.
+      final movingKey = _movingGroup;
+      if (movingKey == null) return KeyEventResult.ignored;
+      final current = order.indexOf(movingKey);
+      if (current < 0) return KeyEventResult.handled;
       if (key == LogicalKeyboardKey.arrowUp || key == LogicalKeyboardKey.arrowDown) {
         if (event is KeyDownEvent || event is KeyRepeatEvent) {
-          if (current >= 0) {
-            final target = (current + (key == LogicalKeyboardKey.arrowUp ? -1 : 1)).clamp(0, order.length - 1);
-            if (target != current) {
-              final updated = List<String>.from(order);
-              final moving = updated.removeAt(current);
-              updated.insert(target, moving);
-              setState(() {
-                _customGroupOrder = updated.where((entry) => entry != '__all__').toList();
-                _derivedSource = null;
-                _movingGroup = moving;
-              });
-              WidgetsBinding.instance.addPostFrameCallback((_) {
-                if (mounted) _groupTileFocusNodes[moving]?.requestFocus();
-              });
-            }
+          final target = (current + (key == LogicalKeyboardKey.arrowUp ? -1 : 1)).clamp(0, order.length - 1);
+          if (target != current) {
+            final updated = List<String>.from(order);
+            final moving = updated.removeAt(current);
+            updated.insert(target, moving);
+            setState(() {
+              _customGroupOrder = updated.where((entry) => entry != '__all__').toList();
+              _derivedSource = null;
+              _movingGroup = moving;
+              _selectedGroup = moving;
+              _selectedGroupNotifier.value = moving;
+            });
+            WidgetsBinding.instance.addPostFrameCallback((_) {
+              if (mounted) _groupTileFocusNodes[moving]?.requestFocus();
+            });
           }
         }
         return KeyEventResult.handled;
       }
       if (key == LogicalKeyboardKey.arrowLeft || key == LogicalKeyboardKey.arrowRight) {
-        if ((event is KeyDownEvent || event is KeyRepeatEvent) && current >= 0) {
+        if ((event is KeyDownEvent || event is KeyRepeatEvent)) {
           final target = key == LogicalKeyboardKey.arrowLeft ? 0 : order.length - 1;
           if (target != current) {
             final updated = List<String>.from(order);
@@ -258,19 +261,13 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
               _customGroupOrder = updated.where((entry) => entry != '__all__').toList();
               _derivedSource = null;
               _movingGroup = moving;
+              _selectedGroup = moving;
+              _selectedGroupNotifier.value = moving;
             });
             WidgetsBinding.instance.addPostFrameCallback((_) {
               if (mounted) _groupTileFocusNodes[moving]?.requestFocus();
             });
           }
-        }
-        return KeyEventResult.handled;
-      }
-      if (isOk) {
-        if (event is KeyDownEvent && current >= 0) {
-          // Confirm this position; remain in edit mode so another group can be chosen.
-          setState(() => _movingGroup = null);
-          unawaited(_saveGroupPanelPreferences());
         }
         return KeyEventResult.handled;
       }
@@ -544,7 +541,7 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
             : _groupTileFocusNodes['__all__'] ?? _groupPanelFocusNode).requestFocus();
       });
     } else if (action == 'reorder') {
-      setState(() { _reorderingGroups = true; _movingGroup = key; _groupPanelHasFocus = true; });
+      setState(() { _reorderingGroups = true; _movingGroup = null; _selectedGroup = key; _selectedGroupNotifier.value = key; _groupPanelHasFocus = true; });
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted && _showGroups) _groupTileFocusNodes[key]?.requestFocus();
       });
@@ -1102,15 +1099,40 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
                                 focusScale: 1.0,
                                 onPressed: () {
                                   if (_reorderingGroups) {
-                                    setState(() => _movingGroup = groupKey);
+                                    if (_movingGroup != null) {
+                                      // Short OK releases the group at its new position.
+                                      setState(() => _movingGroup = null);
+                                      unawaited(_saveGroupPanelPreferences());
+                                    } else if (groupKey != '__all__') {
+                                      // As in the IPTV manager, short OK toggles visibility.
+                                      setState(() {
+                                        if (!_hiddenGroups.remove(groupKey)) _hiddenGroups.add(groupKey);
+                                        _derivedSource = null;
+                                      });
+                                      unawaited(_saveGroupPanelPreferences());
+                                    }
                                   } else {
                                     _focusGroupAt(groupOrder, groupIndex);
                                     _chooseSelectedGroup(groupOrder);
                                   }
                                 },
-                                onLongPress: groupKey == '__all__' ? null : () => _showVodGroupActions(groupKey, groupTitle),
+                                onLongPress: groupKey == '__all__'
+                                    ? null
+                                    : () {
+                                        if (_reorderingGroups) {
+                                          setState(() {
+                                            _selectedGroup = groupKey;
+                                            _selectedGroupNotifier.value = groupKey;
+                                            _movingGroup = groupKey;
+                                          });
+                                        } else {
+                                          _showVodGroupActions(groupKey, groupTitle);
+                                        }
+                                      },
                                 onFocusChange: (focused) {
-                                  if (focused && _reorderingGroups) setState(() => _movingGroup ??= groupKey);
+                                  if (focused && _reorderingGroups && _movingGroup == null) {
+                                    _focusGroupAt(groupOrder, groupIndex);
+                                  }
                                 },
                                 child: ValueListenableBuilder<String>(
                                   valueListenable: _selectedGroupNotifier,
