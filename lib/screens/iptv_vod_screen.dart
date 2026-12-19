@@ -464,6 +464,7 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
     setState(() => _sortHasFocus = _sortFocusNode.hasFocus);
   }
 
+  // Open the catalogue sort menu from the dedicated remote-focus control.
   Future<void> _openCatalogSortMenu() async {
     final anchorContext = _sortMenuAnchorKey.currentContext;
     if (anchorContext == null) return;
