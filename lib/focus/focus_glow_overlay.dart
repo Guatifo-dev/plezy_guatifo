@@ -27,6 +27,7 @@ class FocusGlowOverlay extends StatefulWidget {
     required this.color,
     required this.child,
     this.glowSize,
+    this.allowReducedPerformance = false,
   });
 
   /// Whether the wrapped card currently shows focus. Drives the glow.
@@ -42,6 +43,9 @@ class FocusGlowOverlay extends StatefulWidget {
   /// Explicit card size. When null, falls back to [LayerLink.leaderSize] (one
   /// frame late on first show, hidden under the opacity-0 fade-in).
   final Size? glowSize;
+
+  /// Keep this specific glow visible on reduced-performance devices.
+  final bool allowReducedPerformance;
 
   final Widget child;
 
@@ -66,7 +70,9 @@ class _FocusGlowOverlayState extends State<FocusGlowOverlay> {
   /// Glow is skipped on the reduced effects tier (blurred shadows + fade
   /// saveLayer are too expensive on weak GPUs) and when the user turned the
   /// Focus Glow setting off (#1278). The crisp focus border remains.
-  static bool get _disabled => DevicePerformance.isReduced || !SettingsService.instance.read(SettingsService.focusGlow);
+  bool get _disabled =>
+      (DevicePerformance.isReduced && !widget.allowReducedPerformance) ||
+      !SettingsService.instance.read(SettingsService.focusGlow);
 
   @override
   void initState() {
