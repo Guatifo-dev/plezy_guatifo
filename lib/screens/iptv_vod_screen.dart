@@ -71,6 +71,9 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
   bool _hasGridPositionBeforeGroups = false;
   final FocusNode _searchFocusNode = FocusNode(debugLabel: 'VOD buscar');
   final FocusNode _sortFocusNode = FocusNode(debugLabel: 'VOD ajustes y orden');
+  final FocusNode _groupsConfigFocusNode = FocusNode(debugLabel: 'VOD elegir grupos');
+  final FocusNode _refreshFocusNode = FocusNode(debugLabel: 'VOD actualizar catálogo');
+  final GlobalKey _sortMenuAnchorKey = GlobalKey(debugLabel: 'VOD menú de ordenación');
   bool _groupPanelHasFocus = false;
   bool _sortHasFocus = false;
   final Map<String, File> _posterLocalFiles = <String, File>{};
@@ -403,6 +406,8 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
     _searchFocusNode.dispose();
     _sortFocusNode.removeListener(_onSortFocusChanged);
     _sortFocusNode.dispose();
+    _groupsConfigFocusNode.dispose();
+    _refreshFocusNode.dispose();
     _groupPanelFocusNode.dispose();
     _selectedGroupNotifier.dispose();
     for (final node in _posterFocusNodes.values) { if (!identical(node, _firstPosterFocus)) node.dispose(); }
@@ -457,6 +462,50 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
   void _onSortFocusChanged() {
     if (!mounted) return;
     setState(() => _sortHasFocus = _sortFocusNode.hasFocus);
+  }
+
+  Future<void> _openCatalogSortMenu() async {
+    final anchorContext = _sortMenuAnchorKey.currentContext;
+    if (anchorContext == null) return;
+    final button = anchorContext.findRenderObject() as RenderBox?;
+    final overlay = Overlay.of(context).context.findRenderObject() as RenderBox?;
+    if (button == null || overlay == null || !button.hasSize || !overlay.hasSize) return;
+    final topLeft = button.localToGlobal(Offset.zero, ancestor: overlay);
+    final bottomRight = button.localToGlobal(button.size.bottomRight(Offset.zero), ancestor: overlay);
+    final selected = await showMenu<String>(
+      context: context,
+      position: RelativeRect.fromRect(
+        Rect.fromPoints(topLeft, bottomRight),
+        Offset.zero & overlay.size,
+      ),
+      initialValue: _sortMode,
+      items: [
+        PopupMenuItem(
+          value: '__toggle_all_group__',
+          child: Row(children: [
+            Icon(_showAllGroup ? Icons.check_box : Icons.check_box_outline_blank, size: 20),
+            const SizedBox(width: 10),
+            Text('Mostrar Todas las ${_tab == 0 ? 'películas' : 'series'}'),
+          ]),
+        ),
+        const PopupMenuDivider(),
+        _sortMenuItem('original', 'Orden de la lista'),
+        _sortMenuItem('name', 'Por nombre'),
+        _sortMenuItem('rating', 'Por calificación'),
+        _sortMenuItem('date', 'Por fecha de incorporación'),
+      ],
+    );
+    if (!mounted || selected == null) return;
+    if (selected == '__toggle_all_group__') {
+      await _toggleShowAllGroup();
+    } else {
+      setState(() {
+        _sortMode = selected;
+        _sortedGroupItems.clear();
+        _visibleCacheKey = null;
+      });
+    }
+    _sortFocusNode.requestFocus();
   }
 
   /// Warm both visible poster rows together. Downloads share the per-URL
@@ -759,64 +808,45 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
         scrolledUnderElevation: 0,
         title: const SizedBox.shrink(),
         actions: [
-          IconButton(
+          FocusableButton(
             focusNode: _searchFocusNode,
-            tooltip: 'Buscar en todo el catálogo',
             onPressed: _openSearch,
-            icon: const Icon(Icons.search),
-          ),
-          Focus(
-            focusNode: _sortFocusNode,
-            child: AnimatedContainer(
-            duration: const Duration(milliseconds: 100),
-            decoration: BoxDecoration(
-              border: _sortHasFocus ? Border.all(color: Colors.white, width: 2) : null,
-              borderRadius: BorderRadius.circular(10),
-              boxShadow: _sortHasFocus ? [
-                BoxShadow(color: Colors.white.withValues(alpha: 0.35), blurRadius: 12, spreadRadius: 2),
-              ] : null,
+            focusBorderRadius: 10,
+            child: const Padding(
+              padding: EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+              child: Icon(Icons.search),
             ),
-            child: PopupMenuButton<String>(
-            tooltip: 'Ajustes y orden del catálogo',
-            icon: const Icon(Icons.sort),
-            initialValue: _sortMode,
-            onSelected: (value) {
-              if (value == '__toggle_all_group__') {
-                _toggleShowAllGroup();
-              } else {
-                setState(() {
-                  _sortMode = value;
-                  _sortedGroupItems.clear();
-                  _visibleCacheKey = null;
-                });
-              }
+          ),
+          FocusableButton(
+            focusNode: _sortFocusNode,
+            onPressed: _openCatalogSortMenu,
+            focusBorderRadius: 10,
+            onFocusChange: (focused) {
+              if (mounted) setState(() => _sortHasFocus = focused);
             },
-            itemBuilder: (_) => [
-              PopupMenuItem(
-                value: '__toggle_all_group__',
-                child: Row(children: [
-                  Icon(_showAllGroup ? Icons.check_box : Icons.check_box_outline_blank, size: 20),
-                  const SizedBox(width: 10),
-                  Text('Mostrar Todas las ${_tab == 0 ? 'películas' : 'series'}'),
-                ]),
-              ),
-              const PopupMenuDivider(),
-              _sortMenuItem('original', 'Orden de la lista'),
-              _sortMenuItem('name', 'Por nombre'),
-              _sortMenuItem('rating', 'Por calificación'),
-              _sortMenuItem('date', 'Por fecha de incorporación'),
-            ],
-          )),
+            child: Container(
+              key: _sortMenuAnchorKey,
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+              child: const Icon(Icons.sort),
+            ),
           ),
-          IconButton(
-            tooltip: 'Elegir grupos VOD',
+          FocusableButton(
+            focusNode: _groupsConfigFocusNode,
             onPressed: _configureGroups,
-            icon: const Icon(Icons.filter_list),
+            focusBorderRadius: 10,
+            child: const Padding(
+              padding: EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+              child: Icon(Icons.filter_list),
+            ),
           ),
-          IconButton(
-            tooltip: 'Actualizar catálogo',
+          FocusableButton(
+            focusNode: _refreshFocusNode,
             onPressed: _refresh,
-            icon: const Icon(Icons.refresh),
+            focusBorderRadius: 10,
+            child: const Padding(
+              padding: EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+              child: Icon(Icons.refresh),
+            ),
           ),
         ],
       ),
