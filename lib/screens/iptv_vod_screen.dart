@@ -1004,7 +1004,7 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
                                       autofocus: false,
                                       autoScroll: false,
                                       focusBorderRadius: 8,
-                                      focusScale: 1.04,
+                                      focusScale: 1.10,
                                       focusColor: Colors.white,
                                       useFocusGlow: true,
                                        showFocusBorder: false,
