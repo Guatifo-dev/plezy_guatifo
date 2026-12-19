@@ -31,6 +31,7 @@ class FocusableButton extends StatefulWidget {
   final bool enableFocusScale;
   /// Keep child artwork fully opaque while this control is not focused.
   final bool keepUnfocusedOpacity;
+  final bool enableLongPress;
 
   const FocusableButton({
     super.key,
@@ -53,6 +54,7 @@ class FocusableButton extends StatefulWidget {
     this.showFocusBorder = true,
     this.enableFocusScale = false,
     this.keepUnfocusedOpacity = false,
+    this.enableLongPress = false,
   });
 
   @override
@@ -81,6 +83,7 @@ class _FocusableButtonState extends State<FocusableButton> {
       focusScale: widget.focusScale,
       useFocusGlow: widget.useFocusGlow,
       showFocusBorder: widget.showFocusBorder,
+      enableLongPress: widget.enableLongPress,
       descendantsAreFocusable: false,
       onFocusChange: (f) { setState(() => _isFocused = f); widget.onFocusChange?.call(f); },
       autoScroll: widget.autoScroll,
