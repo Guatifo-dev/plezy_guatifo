@@ -73,6 +73,12 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
   final FocusNode _sortFocusNode = FocusNode(debugLabel: 'VOD ajustes y orden');
   bool _groupPanelHasFocus = false;
   bool _sortHasFocus = false;
+  bool _reorderingGroups = false;
+  String? _movingGroup;
+  final Set<String> _hiddenGroups = <String>{};
+  List<String> _customGroupOrder = <String>[];
+  static const String _groupOrderPreferenceKey = 'iptv_vod_group_order_v1';
+  static const String _hiddenGroupsPreferenceKey = 'iptv_vod_hidden_groups_v1';
   final Map<String, File> _posterLocalFiles = <String, File>{};
   Future<Directory>? _posterCacheDirectoryFuture;
 
