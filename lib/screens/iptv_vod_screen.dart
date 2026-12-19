@@ -536,10 +536,7 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
     if (action == 'hide') {
       await _hideVodGroup(key);
       if (!mounted) return;
-      final returnKey = _hiddenGroups.contains(key)
-          ? (orderForFocusFallback: _selectedGroup)
-          : (orderForFocusFallback: key);
-      final focusKey = returnKey.orderForFocusFallback;
+      final focusKey = _selectedGroup.isNotEmpty ? _selectedGroup : '__all__';
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (!mounted || !_showGroups) return;
         (_groupTileFocusNodes[focusKey]?.canRequestFocus == true
