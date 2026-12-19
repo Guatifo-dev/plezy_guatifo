@@ -174,6 +174,9 @@ class FocusableWrapper extends StatefulWidget {
   /// Whether to draw a glow around the focused widget.
   final bool useFocusGlow;
 
+  /// Keep this glow visible even on the reduced-performance tier.
+  final bool allowFocusGlowOnReducedPerformance;
+
   /// Whether to draw the crisp focus border (independent of the glow).
   final bool showFocusBorder;
 
@@ -223,6 +226,7 @@ class FocusableWrapper extends StatefulWidget {
     this.disableScale = false,
     this.focusScale = FocusTheme.focusScale,
     this.useFocusGlow = false,
+    this.allowFocusGlowOnReducedPerformance = false,
     this.showFocusBorder = true,
     this.delegateFocusBorder = false,
     this.descendantsAreFocusable = true,
@@ -552,6 +556,7 @@ class _FocusableWrapperState extends State<FocusableWrapper> with SingleTickerPr
           focusColor: widget.focusColor,
           useBackgroundFocus: widget.useBackgroundFocus,
           useFocusGlow: widget.useFocusGlow,
+          allowReducedPerformance: widget.allowFocusGlowOnReducedPerformance,
            showFocusBorder: widget.showFocusBorder,
           delegateFocusBorder: widget.delegateFocusBorder,
           child: widget.child,
