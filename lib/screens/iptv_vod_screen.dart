@@ -10,6 +10,7 @@ import 'package:path_provider/path_provider.dart';
 import 'package:flutter/material.dart';
 import 'package:cached_network_image_ce/cached_network_image.dart';
 import 'package:flutter/services.dart';
+import '../focus/key_event_utils.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../focus/focusable_button.dart';
@@ -195,6 +196,8 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
   }
 
   KeyEventResult _handleGroupPanelKey(List<String> order, KeyEvent event) {
+    final backResult = handleBackKeyAction(event, _confirmExitVod);
+    if (backResult != KeyEventResult.ignored) return backResult;
     final key = event.logicalKey;
     // The first group is the top edge of this panel: Up returns to the
     // AppBar controls instead of wrapping around and trapping the user.
@@ -238,6 +241,31 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
       if (key == LogicalKeyboardKey.arrowLeft) return KeyEventResult.handled;
     }
     return KeyEventResult.ignored;
+  }
+
+  Future<void> _confirmExitVod() async {
+    if (!mounted || ModalRoute.of(context)?.isCurrent != true) return;
+    final confirmed = await showDialog<bool>(
+      context: context,
+      barrierDismissible: false,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('Salir del catálogo VOD'),
+        content: const Text('¿Quieres volver a Discover?'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(false),
+            child: const Text('Cancelar'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(dialogContext).pop(true),
+            child: const Text('Salir'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed == true && mounted && Navigator.of(context).canPop()) {
+      Navigator.of(context).pop();
+    }
   }
 
   void _chooseSelectedGroup(List<String> order) {
@@ -811,6 +839,7 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
         actions: [
           FocusableButton(
             focusNode: _searchFocusNode,
+            onBack: () {},
             onPressed: _openSearch,
             focusBorderRadius: 10,
             child: const Padding(
@@ -820,6 +849,7 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
           ),
           FocusableButton(
             focusNode: _sortFocusNode,
+            onBack: () {},
             onPressed: _openCatalogSortMenu,
             focusBorderRadius: 10,
             onFocusChange: (focused) {
@@ -833,6 +863,7 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
           ),
           FocusableButton(
             focusNode: _groupsConfigFocusNode,
+            onBack: () {},
             onPressed: _configureGroups,
             focusBorderRadius: 10,
             child: const Padding(
@@ -842,6 +873,7 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
           ),
           FocusableButton(
             focusNode: _refreshFocusNode,
+            onBack: () {},
             onPressed: _refresh,
             focusBorderRadius: 10,
             child: const Padding(
