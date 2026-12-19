@@ -417,6 +417,13 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
       _showAllGroup = showAll;
       _showAllGroupPreferenceLoaded = true;
     });
+    // Entering VOD from Discover must land on the first group, not leave
+    // keyboard focus floating outside the panel.
+    await _catalog;
+    if (!mounted) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && _showGroups) _groupPanelFocusNode.requestFocus();
+    });
   }
 
   Future<void> _loadGroupPanelPreferences() async {
@@ -844,6 +851,9 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
     );
     if (saved == true) {
       await _service.saveSelections(draft);
+      // The filter is the recovery point for groups hidden from the panel.
+      _hiddenGroups.clear();
+      await _saveGroupPanelPreferences();
       await _refresh();
     }
   }
