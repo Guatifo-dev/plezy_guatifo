@@ -1018,11 +1018,27 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
                             return GestureDetector(
                               behavior: HitTestBehavior.opaque,
                               onTap: () { _focusGroupAt(groupOrder, groupIndex); _chooseSelectedGroup(groupOrder); },
-                              child: ValueListenableBuilder<String>(
-                                valueListenable: _selectedGroupNotifier,
-                                builder: (context, selectedGroup, _) => _vodGroupTile(
-                                  groupTitle, groupKey, count,
-                                  selected: selectedGroup == groupKey && _groupPanelHasFocus,
+                              child: FocusableButton(
+                                enableLongPress: true,
+                                focusScale: 1.0,
+                                onPressed: () {
+                                  if (_reorderingGroups) {
+                                    setState(() => _movingGroup = groupKey);
+                                  } else {
+                                    _focusGroupAt(groupOrder, groupIndex);
+                                    _chooseSelectedGroup(groupOrder);
+                                  }
+                                },
+                                onLongPress: groupKey == '__all__' ? null : () => _showVodGroupActions(groupKey, groupTitle),
+                                onFocusChange: (focused) {
+                                  if (focused && _reorderingGroups) setState(() => _movingGroup ??= groupKey);
+                                },
+                                child: ValueListenableBuilder<String>(
+                                  valueListenable: _selectedGroupNotifier,
+                                  builder: (context, selectedGroup, _) => _vodGroupTile(
+                                    groupTitle, groupKey, count,
+                                    selected: _reorderingGroups ? _movingGroup == groupKey : selectedGroup == groupKey && _groupPanelHasFocus,
+                                  ),
                                 ),
                               ),
                             );
