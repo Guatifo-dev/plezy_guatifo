@@ -205,29 +205,74 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
   KeyEventResult _handleGroupPanelKey(List<String> order, KeyEvent event) {
     final key = event.logicalKey;
     if (_reorderingGroups) {
-      if (event is KeyDownEvent || event is KeyRepeatEvent) {
-        final current = order.indexOf(_movingGroup ?? _selectedGroup);
-        if (key == LogicalKeyboardKey.arrowUp || key == LogicalKeyboardKey.arrowDown) {
+      final current = order.indexOf(_movingGroup ?? _selectedGroup);
+      final isBack = key == LogicalKeyboardKey.escape ||
+          key == LogicalKeyboardKey.goBack ||
+          key == LogicalKeyboardKey.browserBack;
+      final isOk = key == LogicalKeyboardKey.select ||
+          key == LogicalKeyboardKey.enter ||
+          key == LogicalKeyboardKey.numpadEnter;
+      if (isBack) {
+        if (event is KeyDownEvent) {
+          _stopGroupRepeat();
+          setState(() { _reorderingGroups = false; _movingGroup = null; });
+          unawaited(_saveGroupPanelPreferences());
+          final focusKey = order.contains(_selectedGroup) ? _selectedGroup : (order.isNotEmpty ? order.first : null);
+          if (focusKey != null) {
+            WidgetsBinding.instance.addPostFrameCallback((_) {
+              if (mounted && _showGroups) _groupTileFocusNodes[focusKey]?.requestFocus();
+            });
+          }
+        }
+        return KeyEventResult.handled;
+      }
+      if (key == LogicalKeyboardKey.arrowUp || key == LogicalKeyboardKey.arrowDown) {
+        if (event is KeyDownEvent || event is KeyRepeatEvent) {
           if (current >= 0) {
             final target = (current + (key == LogicalKeyboardKey.arrowUp ? -1 : 1)).clamp(0, order.length - 1);
             if (target != current) {
               final updated = List<String>.from(order);
               final moving = updated.removeAt(current);
               updated.insert(target, moving);
-              setState(() { _customGroupOrder = updated.where((entry) => entry != '__all__').toList(); _derivedSource = null; });
+              setState(() {
+                _customGroupOrder = updated.where((entry) => entry != '__all__').toList();
+                _derivedSource = null;
+                _movingGroup = moving;
+              });
+              WidgetsBinding.instance.addPostFrameCallback((_) {
+                if (mounted) _groupTileFocusNodes[moving]?.requestFocus();
+              });
             }
           }
-          return KeyEventResult.handled;
         }
-        if (key == LogicalKeyboardKey.select || key == LogicalKeyboardKey.enter || key == LogicalKeyboardKey.numpadEnter || key == LogicalKeyboardKey.arrowRight) {
-          if (current >= 0 && current + 1 < order.length) setState(() => _movingGroup = order[current + 1]);
-          return KeyEventResult.handled;
+        return KeyEventResult.handled;
+      }
+      if (key == LogicalKeyboardKey.arrowLeft || key == LogicalKeyboardKey.arrowRight) {
+        if ((event is KeyDownEvent || event is KeyRepeatEvent) && current >= 0) {
+          final target = key == LogicalKeyboardKey.arrowLeft ? 0 : order.length - 1;
+          if (target != current) {
+            final updated = List<String>.from(order);
+            final moving = updated.removeAt(current);
+            updated.insert(target, moving);
+            setState(() {
+              _customGroupOrder = updated.where((entry) => entry != '__all__').toList();
+              _derivedSource = null;
+              _movingGroup = moving;
+            });
+            WidgetsBinding.instance.addPostFrameCallback((_) {
+              if (mounted) _groupTileFocusNodes[moving]?.requestFocus();
+            });
+          }
         }
-        if (key == LogicalKeyboardKey.escape || key == LogicalKeyboardKey.goBack) {
-          setState(() { _reorderingGroups = false; _movingGroup = null; });
+        return KeyEventResult.handled;
+      }
+      if (isOk) {
+        if (event is KeyDownEvent && current >= 0) {
+          // Confirm this position; remain in edit mode so another group can be chosen.
+          setState(() => _movingGroup = null);
           unawaited(_saveGroupPanelPreferences());
-          return KeyEventResult.handled;
         }
+        return KeyEventResult.handled;
       }
       return KeyEventResult.handled;
     }
@@ -490,9 +535,27 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
     if (!mounted) return;
     if (action == 'hide') {
       await _hideVodGroup(key);
+      if (!mounted) return;
+      final returnKey = _hiddenGroups.contains(key)
+          ? (orderForFocusFallback: _selectedGroup)
+          : (orderForFocusFallback: key);
+      final focusKey = returnKey.orderForFocusFallback;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted || !_showGroups) return;
+        (_groupTileFocusNodes[focusKey]?.canRequestFocus == true
+            ? _groupTileFocusNodes[focusKey]!
+            : _groupTileFocusNodes['__all__'] ?? _groupPanelFocusNode).requestFocus();
+      });
     } else if (action == 'reorder') {
       setState(() { _reorderingGroups = true; _movingGroup = key; _groupPanelHasFocus = true; });
-      (_groupTileFocusNodes[key] ?? _groupPanelFocusNode).requestFocus();
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && _showGroups) _groupTileFocusNodes[key]?.requestFocus();
+      });
+    } else {
+      // Cancel/back closes only this dialog and restores focus to its origin tile.
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && _showGroups) _groupTileFocusNodes[key]?.requestFocus();
+      });
     }
   }
 
