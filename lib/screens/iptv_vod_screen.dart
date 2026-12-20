@@ -1206,9 +1206,17 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
                                                           )),
                                               ),
                                             ),
-                                            SizedBox(
+                                            Container(
                                               width: posterWidth,
                                               height: 27,
+                                              decoration: BoxDecoration(
+                                                color: _focusedPosterKey == item.stableKey
+                                                    ? Colors.white
+                                                    : const Color(0xFF555555),
+                                                borderRadius: const BorderRadius.vertical(
+                                                  bottom: Radius.circular(8),
+                                                ),
+                                              ),
                                               child: _VodPosterTitle(
                                                 title: _displayVodName(item.title),
                                                 style: Theme.of(context).textTheme.bodySmall?.copyWith(
