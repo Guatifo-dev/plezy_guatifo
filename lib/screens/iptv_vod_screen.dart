@@ -267,15 +267,19 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
     final palette = _vodPalette ?? await vision_theme.loadVisionIptvMenuColors();
     if (!mounted) return;
     final cancelFocusNode = FocusNode(debugLabel: 'VOD confirmar salida - Cancelar');
+    var initialFocusRequested = false;
     final confirmed = await showDialog<bool>(
       context: context,
       barrierDismissible: false,
       builder: (dialogContext) {
-        WidgetsBinding.instance.addPostFrameCallback((_) {
-          if (cancelFocusNode.canRequestFocus) {
-            cancelFocusNode.requestFocus();
-          }
-        });
+        if (!initialFocusRequested) {
+          initialFocusRequested = true;
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (cancelFocusNode.canRequestFocus) {
+              cancelFocusNode.requestFocus();
+            }
+          });
+        }
         final background = palette.button;
         final accent = palette.accent;
         final focusedBackground = palette.focus;
