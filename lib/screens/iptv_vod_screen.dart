@@ -317,9 +317,8 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
       _gridRowScrolling = true;
       _selectedGroup = targetGroup;
       _selectedGroupNotifier.value = targetGroup;
-      _visibleGridRow = targetRow;
+      _visibleGridRow = 0;
       _focusedItem = _detailsCache[item.stableKey] ?? item;
-      _focusedPosterKey = item.stableKey;
       _lastFocusedItemByGroup[targetGroup] = item;
       _lastFocusedPosterIndex = targetIndex;
       _visibleCacheKey = null;
@@ -327,10 +326,6 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
     _scheduleDetails(item);
     WidgetsBinding.instance.addPostFrameCallback((_) async {
       if (!mounted) return;
-      if (!mounted || generation != _gridRowScrollGeneration) return;
-      // Focus immediately after the new group's poster has been built.
-      // Zoom and glow now start together with the row scroll.
-      _posterNode(item, targetIndex).requestFocus();
       if (_catalogScrollController.hasClients) {
         final position = _catalogScrollController.position;
         final target = (targetRow * _gridRowStride)
@@ -344,6 +339,9 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
         }
       }
       if (!mounted || generation != _gridRowScrollGeneration) return;
+      _visibleGridRow = targetRow;
+      _focusedPosterKey = item.stableKey;
+      _posterNode(item, targetIndex).requestFocus();
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted && generation == _gridRowScrollGeneration && _gridRowScrolling) {
           setState(() => _gridRowScrolling = false);
