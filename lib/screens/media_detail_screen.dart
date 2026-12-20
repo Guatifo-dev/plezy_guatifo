@@ -324,6 +324,8 @@ class MediaDetailScreen extends StatefulWidget {
   final ValueChanged<MediaItem>? onMovieSelectionChanged;
   /// IPTV-only provider metadata loader; Plex continues using its native client.
   final Future<MediaItem> Function(MediaItem)? iptvMetadataLoader;
+  /// Resolve the stream URL for the currently selected item in an IPTV browse rail.
+  final Future<String?> Function(MediaItem)? iptvStreamUrlLoader;
   final MovieDetailNavigationSession? movieNavigationSession;
   final String? movieOriginLabel;
 
@@ -342,6 +344,7 @@ class MediaDetailScreen extends StatefulWidget {
     this.movieBrowseItems,
     this.onMovieSelectionChanged,
     this.iptvMetadataLoader,
+    this.iptvStreamUrlLoader,
     this.movieNavigationSession,
     this.movieOriginLabel,
     this.initialSeasonIndex,
@@ -361,6 +364,7 @@ PageRoute<bool> mediaDetailRoute({
   List<MediaItem>? movieBrowseItems,
   ValueChanged<MediaItem>? onMovieSelectionChanged,
   Future<MediaItem> Function(MediaItem)? iptvMetadataLoader,
+  Future<String?> Function(MediaItem)? iptvStreamUrlLoader,
   MovieDetailNavigationSession? movieNavigationSession,
   String? movieOriginLabel,
   int movieSlideDirection = 0,
@@ -376,6 +380,7 @@ PageRoute<bool> mediaDetailRoute({
     movieBrowseItems: movieBrowseItems,
     onMovieSelectionChanged: onMovieSelectionChanged,
     iptvMetadataLoader: iptvMetadataLoader,
+    iptvStreamUrlLoader: iptvStreamUrlLoader,
     movieNavigationSession: movieNavigationSession,
     movieOriginLabel: movieOriginLabel,
     initialSeasonIndex: initialSeasonIndex,
@@ -1168,6 +1173,16 @@ class _MediaDetailScreenState extends State<MediaDetailScreen>
     _movieTransitioning = true;
     await PlexTrailerPreview.stop();
     if (!_canUseDetail) return;
+    String? nextIptvStreamUrl = widget.iptvStreamUrl;
+    if (widget.isIptv && widget.iptvStreamUrlLoader != null) {
+      nextIptvStreamUrl = await widget.iptvStreamUrlLoader!(movies[nextIndex]);
+      if (!_canUseDetail) return;
+      if (nextIptvStreamUrl == null || nextIptvStreamUrl.trim().isEmpty) {
+        _movieTransitioning = false;
+        showGlobalErrorSnackBar('No hay una URL de reproducción disponible para esta película.');
+        return;
+      }
+    }
     widget.onMovieSelectionChanged?.call(movies[nextIndex]);
     setState(() => _movieExitDirection = -direction);
     final nextRoute = Navigator.pushReplacement<bool, bool>(
@@ -1176,10 +1191,11 @@ class _MediaDetailScreenState extends State<MediaDetailScreen>
         metadata: movies[nextIndex],
         isOffline: widget.isOffline,
         isIptv: widget.isIptv,
-        iptvStreamUrl: widget.iptvStreamUrl,
+        iptvStreamUrl: nextIptvStreamUrl,
         movieBrowseItems: movies,
         onMovieSelectionChanged: widget.onMovieSelectionChanged,
         iptvMetadataLoader: widget.iptvMetadataLoader,
+        iptvStreamUrlLoader: widget.iptvStreamUrlLoader,
         movieNavigationSession: widget.movieNavigationSession,
         movieOriginLabel: widget.movieOriginLabel,
         movieSlideDirection: direction,
