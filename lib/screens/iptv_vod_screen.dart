@@ -1148,11 +1148,12 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
                                       child: Container(
                                         width: posterWidth,
                                         height: posterHeight + 27,
-                                        decoration: BoxDecoration(
-                                          color: _focusedPosterKey == item.stableKey
-                                              ? Colors.white
-                                              : const Color(0xFF555555),
-                                          borderRadius: BorderRadius.circular(8),
+                                        decoration: const BoxDecoration(
+                                          // Keep the poster backing dark while its image is
+                                          // being decoded; focus is indicated by glow and zoom,
+                                          // never by a white flash behind the artwork.
+                                          color: Color(0xFF252525),
+                                          borderRadius: BorderRadius.all(Radius.circular(8)),
                                         ),
                                         clipBehavior: Clip.antiAlias,
                                         child: Column(
