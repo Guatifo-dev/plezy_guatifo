@@ -1365,7 +1365,6 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
                       ],
                     );
                   }),
-                  ),
                 ),
                 AnimatedPositioned(
                   duration: const Duration(milliseconds: 180),
