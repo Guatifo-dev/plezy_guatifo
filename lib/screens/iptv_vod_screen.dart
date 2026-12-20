@@ -757,8 +757,10 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
 
   Future<void> _openMovieDetails(IptvVodItem item, List<IptvVodItem> browseItems) async {
     final metadata = _mediaMetadataFor(_detailsCache[item.stableKey] ?? item);
-    // Keep the return target synchronized with left/right navigation in detail.
+    // Keep the return target synchronized with left/right navigation across
+    // every replace-in-place detail route, not just the first screen.
     var returnItem = item;
+    final navigationSession = MovieDetailNavigationSession();
     Future<MediaItem> loadIptvMetadata(MediaItem candidate) async {
       final sourceItem = browseItems.where((entry) => 'iptv:${entry.stableKey}' == candidate.id).firstOrNull;
       if (sourceItem == null) return candidate;
@@ -776,7 +778,7 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
         .where((entry) => entry.kind == IptvVodKind.movie)
         .map(_mediaMetadataFor)
         .toList();
-    await Navigator.of(context).push(
+    final detailRoute = Navigator.of(context).push<bool>(
       mediaDetailRoute(
         metadata: metadata,
         isIptv: true,
@@ -785,6 +787,7 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
         movieBrowseItems: browseMetadata,
         iptvMetadataLoader: loadIptvMetadata,
         iptvStreamUrlLoader: loadIptvStreamUrl,
+        movieNavigationSession: navigationSession,
         onMovieSelectionChanged: (selected) {
           final selectedItem = browseItems
               .where((entry) => 'iptv:${entry.stableKey}' == selected.id)
@@ -793,6 +796,10 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
         },
       ),
     );
+    // The first route may be replaced as the user browses adjacent movies.
+    // MovieDetailNavigationSession follows the final replacement until Back.
+    navigationSession.track(detailRoute);
+    await navigationSession.completed;
     if (mounted) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (!mounted) return;
@@ -835,6 +842,24 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
         _selectedGroup = '__all__';
         _selectedGroupNotifier.value = '__all__';
         _showGroups = false;
+        _visibleGridRow = 0;
+        _gridRowScrolling = false;
+        _focusedPosterKey = null;
+        _visibleCacheKey = null;
+      });
+      // A search is a new grid, not a continuation of the previous scroll.
+      // Reset the controller after layout, then focus the first matching poster.
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        if (_catalogScrollController.hasClients) {
+          _catalogScrollController.jumpTo(0);
+        }
+        final results = _currentVisibleItems;
+        if (results.isEmpty) return;
+        _lastFocusedPosterIndex = 0;
+        _focusedItem = _detailsCache[results.first.stableKey] ?? results.first;
+        _scheduleDetails(results.first);
+        _posterNode(results.first, 0).requestFocus();
       });
     }
   }
@@ -1184,7 +1209,9 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
                                       focusScale: 1.10,
                                       focusColor: Colors.white,
                                       useFocusGlow: true,
-                                      showFocusGlow: !_gridRowScrolling || _focusedPosterKey == item.stableKey,
+                                      // Keep the zoom immediate, but suppress the portal glow
+                                      // while rows move so it cannot paint into the synopsis area.
+                                      showFocusGlow: !_gridRowScrolling,
                                       allowFocusGlowOnReducedPerformance: true,
                                        showFocusBorder: false,
                                       enableFocusScale: true,
@@ -1239,7 +1266,8 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
                                         ),
                                         clipBehavior: Clip.antiAlias,
                                         child: Opacity(
-                                          opacity: index ~/ 7 == _visibleGridRow + 1 ? 0.5 : 1.0,
+                                          // The clipped row remains at 75% brightness (25% dimming).
+                                          opacity: index ~/ 7 == _visibleGridRow + 1 ? 0.75 : 1.0,
                                           child: Column(
                                           crossAxisAlignment: CrossAxisAlignment.start,
                                           children: [
