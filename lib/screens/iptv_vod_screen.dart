@@ -607,7 +607,18 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
     final items = _currentVisibleItems;
     if (items.isEmpty) return;
     final safeIndex = index.clamp(0, items.length - 1);
-    _posterNode(items[safeIndex], safeIndex).requestFocus();
+    unawaited(_moveFocusToPoster(items[safeIndex], safeIndex));
+  }
+
+  Future<void> _moveFocusToPoster(IptvVodItem item, int index) async {
+    await _scrollGridToRow(index);
+    if (!mounted) return;
+    _posterNode(item, index).requestFocus();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && _gridRowScrolling) {
+        setState(() => _gridRowScrolling = false);
+      }
+    });
   }
 
   void _focusFirstPosterOfGroup(String groupKey, List<IptvVodItem> allItems) {
@@ -649,6 +660,8 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
         _catalogScrollController.jumpTo(target);
         _visibleGridRow = _gridRowBeforeGroups;
       }
+      final order = <String>[if (_showAllGroup) '__all__', ..._derivedGroups];
+      _scheduleGroupPanelScroll(order);
       _groupPanelFocusNode.requestFocus();
     });
   }
@@ -658,43 +671,53 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
   void _focusFirstGroupPanel() {
     final order = <String>[if (_showAllGroup) '__all__', ..._derivedGroups];
     if (order.isEmpty) return;
-    if (!_showGroups) setState(() => _showGroups = true);
-    _focusGroupAt(order, 0);
+    final firstKey = order.first;
+    final firstItem = _itemsForGroup(firstKey).firstOrNull;
+    setState(() {
+      _showGroups = true;
+      _selectedGroup = firstKey;
+      _selectedGroupNotifier.value = firstKey;
+      _visibleCacheKey = null;
+      _visibleGridRow = 0;
+      _focusedItem = firstItem == null
+          ? null
+          : (_detailsCache[firstItem.stableKey] ?? firstItem);
+    });
+    if (firstItem != null) {
+      _scheduleDetails(firstItem);
+      _scheduleGroupPosterPrecache(firstKey);
+    }
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted) _groupPanelFocusNode.requestFocus();
+      if (!mounted) return;
+      _scheduleGroupPanelScroll(order);
+      _groupPanelFocusNode.requestFocus();
     });
   }
 
   // Keep the VOD viewport locked to row boundaries. Only a row change moves
   // the grid; horizontal focus movement never changes the scroll position.
-  void _scrollGridToRow(int itemIndex) {
+  Future<void> _scrollGridToRow(int itemIndex) async {
     final row = itemIndex ~/ 7;
     if (row == _visibleGridRow) return;
     _visibleGridRow = row;
     final generation = ++_gridRowScrollGeneration;
-    setState(() => _gridRowScrolling = true);
-    WidgetsBinding.instance.addPostFrameCallback((_) async {
-      if (!mounted || !_catalogScrollController.hasClients) {
-        if (mounted && generation == _gridRowScrollGeneration) {
-          setState(() => _gridRowScrolling = false);
-        }
-        return;
-      }
-      final position = _catalogScrollController.position;
-      final target = (row * _gridRowStride)
-          .clamp(position.minScrollExtent, position.maxScrollExtent)
-          .toDouble();
-      if ((position.pixels - target).abs() > 0.5) {
-        await _catalogScrollController.animateTo(
-          target,
-          duration: const Duration(milliseconds: 280),
-          curve: Curves.easeInOutCubic,
-        );
-      }
-      if (mounted && generation == _gridRowScrollGeneration) {
-        setState(() => _gridRowScrolling = false);
-      }
-    });
+    if (mounted) setState(() => _gridRowScrolling = true);
+    await WidgetsBinding.instance.endOfFrame;
+    if (!mounted || !_catalogScrollController.hasClients) return;
+    final position = _catalogScrollController.position;
+    final target = (row * _gridRowStride)
+        .clamp(position.minScrollExtent, position.maxScrollExtent)
+        .toDouble();
+    if ((position.pixels - target).abs() > 0.5) {
+      await _catalogScrollController.animateTo(
+        target,
+        duration: const Duration(milliseconds: 280),
+        curve: Curves.easeInOutCubic,
+      );
+    }
+    // The caller moves focus only after the row has settled. Keep the glow
+    // suppressed until that new focus has had a frame to attach its overlay.
+    if (!mounted || generation != _gridRowScrollGeneration) return;
   }
 
   MediaItem _mediaMetadataFor(IptvVodItem item) => MediaItem.plex(
@@ -1124,19 +1147,19 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
                                       keepUnfocusedOpacity: true,
                                       onNavigateLeft: index % 7 == 0
                                           ? _revealGroups
-                                          : () => _posterNode(visibleItems[index - 1], index - 1).requestFocus(),
+                                          : () => unawaited(_moveFocusToPoster(visibleItems[index - 1], index - 1)),
                                       onNavigateRight: index % 7 == 6 && index + 1 < visibleItems.length
-                                          ? () => _posterNode(visibleItems[index + 1], index + 1).requestFocus()
+                                          ? () => unawaited(_moveFocusToPoster(visibleItems[index + 1], index + 1))
                                           : null,
                                       // The remote's Back key returns to this poster's selected group.
                                       onBack: _revealGroups,
                                       onNavigateUp: index >= 7
-                                          ? () => _posterNode(visibleItems[index - 7], index - 7).requestFocus()
+                                          ? () => unawaited(_moveFocusToPoster(visibleItems[index - 7], index - 7))
                                           : (_selectedGroup == groupOrder.firstOrNull
                                               ? _revealGroups
                                               : () => _focusPosterInAdjacentGroup(groups, allItems, next: false, column: index % 7)),
                                       onNavigateDown: index + 7 < visibleItems.length
-                                          ? () => _posterNode(visibleItems[index + 7], index + 7).requestFocus()
+                                          ? () => unawaited(_moveFocusToPoster(visibleItems[index + 7], index + 7))
                                           : (_selectedGroup != '__all__' && groups.length > 1
                                               ? () => _focusPosterInAdjacentGroup(groups, allItems, next: true, column: index % 7)
                                               : null),
@@ -1154,7 +1177,6 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
                                           }
                                           _lastFocusedItemByGroup[_selectedGroup] = item;
                                           _lastFocusedPosterIndex = index;
-                                          _scrollGridToRow(index);
                                           _scheduleDetails(item);
                                         } else if (!focused && _focusedPosterKey == item.stableKey && mounted) {
                                           setState(() => _focusedPosterKey = null);
