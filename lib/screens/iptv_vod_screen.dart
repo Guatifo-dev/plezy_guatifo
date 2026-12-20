@@ -201,6 +201,21 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
     final backResult = handleBackKeyAction(event, _confirmExitVod);
     if (backResult != KeyEventResult.ignored) return backResult;
     final key = event.logicalKey;
+    // Keep the hidden group-panel focus node as a transition guard. If the
+    // poster target is still being laid out, never let Right/Select bubble
+    // into the AppBar and land on Search or another top action.
+    if (!_showGroups) {
+      if (key == LogicalKeyboardKey.arrowLeft ||
+          key == LogicalKeyboardKey.arrowRight ||
+          key == LogicalKeyboardKey.arrowUp ||
+          key == LogicalKeyboardKey.arrowDown ||
+          key == LogicalKeyboardKey.select ||
+          key == LogicalKeyboardKey.enter ||
+          key == LogicalKeyboardKey.numpadEnter) {
+        return KeyEventResult.handled;
+      }
+      return KeyEventResult.ignored;
+    }
     // The first group is the top edge of this panel: Up returns to the
     // AppBar controls instead of wrapping around and trapping the user.
     if (key == LogicalKeyboardKey.arrowUp &&
@@ -853,17 +868,35 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
       });
       // A search is a new grid, not a continuation of the previous scroll.
       // Reset the controller after layout, then focus the first matching poster.
-      WidgetsBinding.instance.addPostFrameCallback((_) {
+      WidgetsBinding.instance.addPostFrameCallback((_) async {
         if (!mounted) return;
         if (_catalogScrollController.hasClients) {
           _catalogScrollController.jumpTo(0);
         }
+        // Wait for the filtered grid to rebuild before reading its items.
+        // This guarantees that index zero is the first result of this query,
+        // not the first poster from the previous catalogue state.
+        await WidgetsBinding.instance.endOfFrame;
+        if (!mounted) return;
         final results = _currentVisibleItems;
-        if (results.isEmpty) return;
-        _lastFocusedPosterIndex = 0;
-        _focusedItem = _detailsCache[results.first.stableKey] ?? results.first;
-        _scheduleDetails(results.first);
-        _posterNode(results.first, 0).requestFocus();
+        if (results.isEmpty) {
+          setState(() {
+            _focusedItem = null;
+            _lastFocusedPosterIndex = 0;
+          });
+          return;
+        }
+        final firstResult = results.first;
+        setState(() {
+          _lastFocusedPosterIndex = 0;
+          _focusedItem = _detailsCache[firstResult.stableKey] ?? firstResult;
+          _lastFocusedItemByGroup['__all__'] = firstResult;
+        });
+        _scheduleDetails(firstResult);
+        // Let the first result's FocusableButton attach before requesting it.
+        await WidgetsBinding.instance.endOfFrame;
+        if (!mounted) return;
+        await _moveFocusToPoster(firstResult, 0);
       });
     }
   }
@@ -1093,18 +1126,23 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
                   width: _showGroups ? 210 : 0,
                   clipBehavior: Clip.hardEdge,
                   decoration: const BoxDecoration(color: Colors.transparent),
-                  child: _showGroups
-                    ? Focus(
-                        focusNode: _groupPanelFocusNode,
-                         autofocus: true,
-                        onFocusChange: (focused) {
-                          if (mounted && _groupPanelHasFocus != focused) {
-                            setState(() => _groupPanelHasFocus = focused);
-                          }
-                          if (focused) _scheduleGroupPosterPrecache(_selectedGroup);
-                        },
-                        onKeyEvent: (_, event) => _handleGroupPanelKey(groupOrder, event),
-                        child: ListView.builder(
+                  child: Focus(
+                    // Keep this Focus node mounted when the panel is hidden.
+                    // Detaching the currently focused node made Flutter fall
+                    // back to the AppBar and intermittently select Search.
+                    focusNode: _groupPanelFocusNode,
+                    autofocus: true,
+                    onFocusChange: (focused) {
+                      if (mounted && _groupPanelHasFocus != focused) {
+                        setState(() => _groupPanelHasFocus = focused);
+                      }
+                      if (focused && _showGroups) {
+                        _scheduleGroupPosterPrecache(_selectedGroup);
+                      }
+                    },
+                    onKeyEvent: (_, event) => _handleGroupPanelKey(groupOrder, event),
+                    child: _showGroups
+                      ? ListView.builder(
                           controller: _groupsScrollController,
                           itemExtent: _groupTileExtent,
                           padding: EdgeInsets.only(top: MediaQuery.paddingOf(context).top + kToolbarHeight + 8, bottom: 12),
@@ -1128,9 +1166,9 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
                               ),
                             );
                           },
-                        ),
-                      )
-                    : const SizedBox.shrink(),
+                        )
+                      : const SizedBox.shrink(),
+                  ),
                 ),
                 Expanded(
                   child: LayoutBuilder(builder: (context, panelConstraints) {
@@ -1270,8 +1308,8 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
                                         ),
                                         clipBehavior: Clip.antiAlias,
                                         child: Opacity(
-                                          // The clipped row remains at 75% brightness (25% dimming).
-                                          opacity: index ~/ 7 == _visibleGridRow + 1 ? 0.75 : 1.0,
+                                          // Dim the complete row immediately below the row holding focus.
+                                          opacity: index ~/ 7 == (_lastFocusedPosterIndex ~/ 7) + 1 ? 0.50 : 1.0,
                                           child: Column(
                                           crossAxisAlignment: CrossAxisAlignment.start,
                                           children: [
