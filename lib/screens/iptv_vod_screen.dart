@@ -1149,10 +1149,6 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
                                         width: posterWidth,
                                         height: posterHeight + 27,
                                         decoration: const BoxDecoration(
-                                          // Keep the poster backing dark while its image is
-                                          // being decoded; focus is indicated by glow and zoom,
-                                          // never by a white flash behind the artwork.
-                                          color: Color(0xFF252525),
                                           borderRadius: BorderRadius.all(Radius.circular(8)),
                                         ),
                                         clipBehavior: Clip.antiAlias,
@@ -1183,10 +1179,6 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
                                                             fit: BoxFit.cover,
                                                             width: double.infinity,
                                                             height: double.infinity,
-                                                            placeholder: (_, __) => Container(
-                                                              color: Theme.of(context).colorScheme.surfaceContainerHighest,
-                                                              child: const Center(child: Icon(Icons.movie, size: 34)),
-                                                            ),
                                                             errorWidget: (_, __, ___) => Container(
                                                               color: Theme.of(context).colorScheme.surfaceContainerHighest,
                                                               child: const Center(child: Icon(Icons.broken_image)),
