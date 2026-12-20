@@ -294,8 +294,8 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
       final index = items.indexWhere((entry) => entry.stableKey == restoreItem.stableKey);
       final safeIndex = index < 0 ? 0 : index;
       _lastFocusedPosterIndex = safeIndex;
-      _posterNode(restoreItem, safeIndex).requestFocus();
       _hasGridPositionBeforeGroups = false;
+      unawaited(_moveFocusToPoster(restoreItem, safeIndex));
     });
   }
 
@@ -312,10 +312,12 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
         ? column.clamp(0, targetItems.length - 1)
         : (targetRow * 7 + column).clamp(targetRow * 7, targetItems.length - 1)).toInt();
     final item = targetItems[targetIndex];
+    final generation = ++_gridRowScrollGeneration;
     setState(() {
+      _gridRowScrolling = true;
       _selectedGroup = targetGroup;
       _selectedGroupNotifier.value = targetGroup;
-      _visibleGridRow = targetRow;
+      _visibleGridRow = 0;
       _focusedItem = _detailsCache[item.stableKey] ?? item;
       _lastFocusedItemByGroup[targetGroup] = item;
       _lastFocusedPosterIndex = targetIndex;
@@ -336,8 +338,14 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
           );
         }
       }
-      if (!mounted) return;
+      if (!mounted || generation != _gridRowScrollGeneration) return;
+      _visibleGridRow = targetRow;
       _posterNode(item, targetIndex).requestFocus();
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && generation == _gridRowScrollGeneration && _gridRowScrolling) {
+          setState(() => _gridRowScrolling = false);
+        }
+      });
     });
   }
   FocusNode _posterNode(IptvVodItem item, int index) => _posterFocusNodes.putIfAbsent(
