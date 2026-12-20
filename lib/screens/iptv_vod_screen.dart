@@ -750,6 +750,12 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
       _detailsCache[sourceItem.stableKey] = enriched;
       return _mediaMetadataFor(enriched);
     }
+    Future<String?> loadIptvStreamUrl(MediaItem candidate) async {
+      final sourceItem = browseItems
+          .where((entry) => 'iptv:${entry.stableKey}' == candidate.id)
+          .firstOrNull;
+      return sourceItem?.streamUrl;
+    }
     final browseMetadata = browseItems
         .where((entry) => entry.kind == IptvVodKind.movie)
         .map(_mediaMetadataFor)
@@ -762,6 +768,7 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
         iptvStreamUrl: item.streamUrl,
         movieBrowseItems: browseMetadata,
         iptvMetadataLoader: loadIptvMetadata,
+        iptvStreamUrlLoader: loadIptvStreamUrl,
       ),
     );
     if (mounted) {
