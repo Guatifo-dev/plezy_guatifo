@@ -651,6 +651,18 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
     });
   }
 
+  // The AppBar is only reachable from the first row of the group panel.
+  // Its Down edge always returns to the first group, never to the poster grid.
+  void _focusFirstGroupPanel() {
+    final order = <String>[if (_showAllGroup) '__all__', ..._derivedGroups];
+    if (order.isEmpty) return;
+    if (!_showGroups) setState(() => _showGroups = true);
+    _focusGroupAt(order, 0);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _groupPanelFocusNode.requestFocus();
+    });
+  }
+
   // Keep the VOD viewport locked to row boundaries. Only a row change moves
   // the grid; horizontal focus movement never changes the scroll position.
   void _scrollGridToRow(int itemIndex) {
@@ -851,6 +863,7 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
           FocusableButton(
             focusNode: _searchFocusNode,
             onBack: () {},
+            onNavigateDown: _focusFirstGroupPanel,
             onPressed: _openSearch,
             focusBorderRadius: 10,
             child: const Padding(
@@ -861,6 +874,7 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
           FocusableButton(
             focusNode: _sortFocusNode,
             onBack: () {},
+            onNavigateDown: _focusFirstGroupPanel,
             onPressed: _openCatalogSortMenu,
             focusBorderRadius: 10,
             onFocusChange: (focused) {
@@ -875,6 +889,7 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
           FocusableButton(
             focusNode: _groupsConfigFocusNode,
             onBack: () {},
+            onNavigateDown: _focusFirstGroupPanel,
             onPressed: _configureGroups,
             focusBorderRadius: 10,
             child: const Padding(
@@ -885,6 +900,7 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
           FocusableButton(
             focusNode: _refreshFocusNode,
             onBack: () {},
+            onNavigateDown: _focusFirstGroupPanel,
             onPressed: _refresh,
             focusBorderRadius: 10,
             child: const Padding(
@@ -1097,7 +1113,7 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
                                       onNavigateUp: index >= 7
                                           ? () => _posterNode(visibleItems[index - 7], index - 7).requestFocus()
                                           : (_selectedGroup == groupOrder.firstOrNull
-                                              ? null
+                                              ? _revealGroups
                                               : () => _focusPosterInAdjacentGroup(groups, allItems, next: false, column: index % 7)),
                                       onNavigateDown: index + 7 < visibleItems.length
                                           ? () => _posterNode(visibleItems[index + 7], index + 7).requestFocus()
