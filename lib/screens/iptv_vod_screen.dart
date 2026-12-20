@@ -69,6 +69,7 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
   final Map<String, IptvVodItem> _lastFocusedItemByGroup = {};
   int _lastFocusedPosterIndex = 0;
   int _gridRowBeforeGroups = 0;
+  double _gridOffsetBeforeGroups = 0;
   bool _hasGridPositionBeforeGroups = false;
   final FocusNode _searchFocusNode = FocusNode(debugLabel: 'VOD buscar');
   final FocusNode _sortFocusNode = FocusNode(debugLabel: 'VOD ajustes y orden');
@@ -300,8 +301,48 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
         ? matchingItems.first
         : matchingItems.where((entry) => entry.stableKey == remembered.stableKey).firstOrNull
             ?? matchingItems.first;
-    // Transfer focus before hiding the group panel so Flutter never falls
-    // back to an AppBar action during the grid's width/layout transition.
+
+    // Returning to the group we just left is not a new catalogue selection.
+    // Keep its exact scroll offset and mounted poster grid; only close the
+    // overlay and restore focus to the poster that opened the group panel.
+    final returningToSameGroup = key == _selectedGroup && _hasGridPositionBeforeGroups;
+    if (returningToSameGroup) {
+      _selectedGroupNotifier.value = key;
+      setState(() {
+        _focusedItem = _detailsCache[restoreItem.stableKey] ?? restoreItem;
+        _focusedPosterKey = restoreItem.stableKey;
+        _showGroups = false;
+      });
+      _scheduleDetails(restoreItem);
+      WidgetsBinding.instance.addPostFrameCallback((_) async {
+        await WidgetsBinding.instance.endOfFrame;
+        if (!mounted) return;
+        final visible = _currentVisibleItems;
+        final resolvedIndex = visible.indexWhere((entry) => entry.stableKey == restoreItem.stableKey);
+        if (resolvedIndex < 0) return;
+        final position = _catalogScrollController.hasClients
+            ? _catalogScrollController.position
+            : null;
+        if (position != null) {
+          final target = _gridOffsetBeforeGroups
+              .clamp(position.minScrollExtent, position.maxScrollExtent).toDouble();
+          if ((position.pixels - target).abs() > 0.5) {
+            _catalogScrollController.jumpTo(target);
+          }
+        }
+        _visibleGridRow = _gridRowBeforeGroups;
+        _lastFocusedPosterIndex = resolvedIndex;
+        _focusedPosterKey = visible[resolvedIndex].stableKey;
+        await WidgetsBinding.instance.endOfFrame;
+        if (!mounted) return;
+        await _moveFocusToPoster(visible[resolvedIndex], resolvedIndex);
+        _hasGridPositionBeforeGroups = false;
+      });
+      return;
+    }
+
+    // Selecting a different group is a new grid: start at its first row and
+    // restore that group's remembered poster using the normal layout handoff.
     _posterNode(restoreItem, matchingItems.indexOf(restoreItem)).requestFocus();
     _selectedGroup = key;
     _selectedGroupNotifier.value = key;
@@ -315,9 +356,6 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
     _scheduleDetails(restoreItem);
     WidgetsBinding.instance.addPostFrameCallback((_) async {
       if (!mounted) return;
-      // The panel width changes the grid's layout and row metrics. Wait for
-      // the filtered grid to be rebuilt at its final width before resetting
-      // its scroll position or attaching focus to a poster.
       await WidgetsBinding.instance.endOfFrame;
       if (!mounted) return;
       final visible = _currentVisibleItems;
@@ -332,8 +370,6 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
         _catalogScrollController.jumpTo(0);
       }
       _hasGridPositionBeforeGroups = false;
-      // A second frame ensures the scroll reset is applied to the new grid,
-      // not the old viewport retained during the panel's width animation.
       await WidgetsBinding.instance.endOfFrame;
       if (!mounted) return;
       await _moveFocusToPoster(targetItem, targetIndex);
@@ -706,16 +742,21 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
   void _revealGroups() {
     if (_catalogScrollController.hasClients) {
       _gridRowBeforeGroups = _visibleGridRow;
+      _gridOffsetBeforeGroups = _catalogScrollController.position.pixels;
       _hasGridPositionBeforeGroups = true;
     }
+    // The grid now lives at a fixed width beneath the overlay. Opening the
+    // group panel must not rebuild, reset, or reposition the poster viewport.
     setState(() => _showGroups = true);
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
       if (_catalogScrollController.hasClients && _hasGridPositionBeforeGroups) {
         final position = _catalogScrollController.position;
-        final target = (_gridRowBeforeGroups * _gridRowStride)
+        final target = _gridOffsetBeforeGroups
             .clamp(position.minScrollExtent, position.maxScrollExtent).toDouble();
-        _catalogScrollController.jumpTo(target);
+        if ((position.pixels - target).abs() > 0.5) {
+          _catalogScrollController.jumpTo(target);
+        }
         _visibleGridRow = _gridRowBeforeGroups;
       }
       final order = <String>[if (_showAllGroup) '__all__', ..._derivedGroups];
