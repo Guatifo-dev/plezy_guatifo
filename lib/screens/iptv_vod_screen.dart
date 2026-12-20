@@ -290,31 +290,52 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
     if (key == null) return;
     final items = _itemsForGroup(key);
     if (items.isEmpty) return;
+    final query = _searchQuery.toLowerCase();
+    final matchingItems = query.isEmpty
+        ? items
+        : items.where((entry) => entry.title.toLowerCase().contains(query)).toList(growable: false);
+    if (matchingItems.isEmpty) return;
     final remembered = _lastFocusedItemByGroup[key];
     final restoreItem = remembered == null
-        ? items.first
-        : items.where((entry) => entry.stableKey == remembered.stableKey).firstOrNull ?? items.first;
-    final index = items.indexWhere((entry) => entry.stableKey == restoreItem.stableKey);
-    final safeIndex = index < 0 ? 0 : index;
+        ? matchingItems.first
+        : matchingItems.where((entry) => entry.stableKey == remembered.stableKey).firstOrNull
+            ?? matchingItems.first;
     // Transfer focus to the destination poster before removing the group
-    // panel. Otherwise Flutter briefly falls back to the first AppBar action
-    // (Search) while the focused group-panel node is being detached.
-    _posterNode(restoreItem, safeIndex).requestFocus();
+    // panel. Otherwise Flutter briefly falls back to the first AppBar action.
     _selectedGroup = key;
     _selectedGroupNotifier.value = key;
     setState(() {
       _visibleCacheKey = null;
       _visibleGridRow = 0;
+      _focusedPosterKey = null;
       _focusedItem = _detailsCache[restoreItem.stableKey] ?? restoreItem;
       _showGroups = false;
     });
     _scheduleDetails(restoreItem);
-    WidgetsBinding.instance.addPostFrameCallback((_) {
+    WidgetsBinding.instance.addPostFrameCallback((_) async {
       if (!mounted) return;
-      if (_catalogScrollController.hasClients) _catalogScrollController.jumpTo(0);
-      _lastFocusedPosterIndex = safeIndex;
+      // The panel width changes the grid's layout and row metrics. Wait for
+      // the filtered grid to be rebuilt at its final width before resetting
+      // its scroll position or attaching focus to a poster.
+      await WidgetsBinding.instance.endOfFrame;
+      if (!mounted) return;
+      final visible = _currentVisibleItems;
+      if (visible.isEmpty) return;
+      final resolvedIndex = visible.indexWhere((entry) => entry.stableKey == restoreItem.stableKey);
+      final targetIndex = resolvedIndex < 0 ? 0 : resolvedIndex;
+      final targetItem = visible[targetIndex];
+      _visibleGridRow = 0;
+      _lastFocusedPosterIndex = targetIndex;
+      _focusedPosterKey = targetItem.stableKey;
+      if (_catalogScrollController.hasClients) {
+        _catalogScrollController.jumpTo(0);
+      }
       _hasGridPositionBeforeGroups = false;
-      unawaited(_moveFocusToPoster(restoreItem, safeIndex));
+      // A second frame ensures the scroll reset is applied to the new grid,
+      // not the old viewport retained during the panel's width animation.
+      await WidgetsBinding.instance.endOfFrame;
+      if (!mounted) return;
+      await _moveFocusToPoster(targetItem, targetIndex);
     });
   }
 
@@ -1309,7 +1330,7 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
                                         clipBehavior: Clip.antiAlias,
                                         child: Opacity(
                                           // Dim the complete row immediately below the row holding focus.
-                                          opacity: index ~/ 7 == (_lastFocusedPosterIndex ~/ 7) + 1 ? 0.50 : 1.0,
+                                          opacity: index ~/ 7 == (_lastFocusedPosterIndex ~/ 7) + 1 ? 0.10 : 1.0,
                                           child: Column(
                                           crossAxisAlignment: CrossAxisAlignment.start,
                                           children: [
