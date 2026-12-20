@@ -264,24 +264,82 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
 
   Future<void> _confirmExitVod() async {
     if (!mounted || ModalRoute.of(context)?.isCurrent != true) return;
+    final palette = _vodPalette ?? await vision_theme.loadVisionIptvMenuColors();
+    if (!mounted) return;
+    final cancelFocusNode = FocusNode(debugLabel: 'VOD confirmar salida - Cancelar');
     final confirmed = await showDialog<bool>(
       context: context,
       barrierDismissible: false,
-      builder: (dialogContext) => AlertDialog(
-        title: const Text('Salir del catálogo VOD'),
-        content: const Text('¿Quieres volver a Discover?'),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(dialogContext).pop(false),
-            child: const Text('Cancelar'),
+      builder: (dialogContext) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (cancelFocusNode.canRequestFocus) {
+            cancelFocusNode.requestFocus();
+          }
+        });
+        final background = palette.button;
+        final accent = palette.accent;
+        final focusedBackground = palette.focus;
+        final foreground = palette.text;
+        final focusedForeground = palette.focusedText;
+        final buttonShape = RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(9),
+          side: BorderSide(color: accent.withValues(alpha: .72), width: 1),
+        );
+        ButtonStyle actionStyle({required bool primary}) => ButtonStyle(
+          padding: const WidgetStatePropertyAll(
+            EdgeInsets.symmetric(horizontal: 22, vertical: 13),
           ),
-          FilledButton(
-            onPressed: () => Navigator.of(dialogContext).pop(true),
-            child: const Text('Salir'),
+          shape: WidgetStatePropertyAll(buttonShape),
+          side: WidgetStateProperty.resolveWith((states) => BorderSide(
+            color: states.contains(WidgetState.focused) ? accent : accent.withValues(alpha: .45),
+            width: states.contains(WidgetState.focused) ? 2 : 1,
+          )),
+          backgroundColor: WidgetStateProperty.resolveWith((states) {
+            if (states.contains(WidgetState.focused)) return focusedBackground;
+            return primary ? accent.withValues(alpha: .22) : background.withValues(alpha: .72);
+          }),
+          foregroundColor: WidgetStateProperty.resolveWith((states) =>
+            states.contains(WidgetState.focused) ? focusedForeground : foreground),
+          overlayColor: WidgetStatePropertyAll(accent.withValues(alpha: .16)),
+          textStyle: const WidgetStatePropertyAll(
+            TextStyle(fontSize: 15, fontWeight: FontWeight.w600),
           ),
-        ],
-      ),
+        );
+        return AlertDialog(
+          backgroundColor: background,
+          surfaceTintColor: Colors.transparent,
+          elevation: 18,
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(16),
+            side: BorderSide(color: accent.withValues(alpha: .65), width: 1.2),
+          ),
+          title: Text(
+            'Salir del catálogo VOD',
+            style: TextStyle(color: foreground, fontWeight: FontWeight.w700),
+          ),
+          content: Text(
+            '¿Quieres volver a Discover?',
+            style: TextStyle(color: foreground.withValues(alpha: .92)),
+          ),
+          actionsPadding: const EdgeInsets.fromLTRB(20, 4, 20, 18),
+          actions: [
+            TextButton(
+              focusNode: cancelFocusNode,
+              autofocus: true,
+              style: actionStyle(primary: false),
+              onPressed: () => Navigator.of(dialogContext).pop(false),
+              child: const Text('Cancelar'),
+            ),
+            FilledButton(
+              style: actionStyle(primary: true),
+              onPressed: () => Navigator.of(dialogContext).pop(true),
+              child: const Text('Salir'),
+            ),
+          ],
+        );
+      },
     );
+    cancelFocusNode.dispose();
     if (confirmed == true && mounted && Navigator.of(context).canPop()) {
       Navigator.of(context).pop();
     }
