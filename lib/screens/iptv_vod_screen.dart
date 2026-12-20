@@ -1374,8 +1374,6 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
                   top: 0,
                   bottom: 0,
                   width: _showGroups ? 210 : 0,
-                  clipBehavior: Clip.hardEdge,
-                  decoration: const BoxDecoration(color: Colors.transparent),
                   child: ClipRect(
                     child: Focus(
                     // Keep this Focus node mounted when the panel is hidden.
