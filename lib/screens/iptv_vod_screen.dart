@@ -130,6 +130,8 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
   Timer? _groupRepeatTimer;
   LogicalKeyboardKey? _groupHeldKey;
   bool _groupScrollScheduled = false;
+  bool _gridRowScrolling = false;
+  int _gridRowScrollGeneration = 0;
 
   void _scheduleGroupPanelScroll(List<String> order) {
     if (_groupScrollScheduled) return;
@@ -669,18 +671,28 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
     final row = itemIndex ~/ 7;
     if (row == _visibleGridRow) return;
     _visibleGridRow = row;
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted || !_catalogScrollController.hasClients) return;
+    final generation = ++_gridRowScrollGeneration;
+    setState(() => _gridRowScrolling = true);
+    WidgetsBinding.instance.addPostFrameCallback((_) async {
+      if (!mounted || !_catalogScrollController.hasClients) {
+        if (mounted && generation == _gridRowScrollGeneration) {
+          setState(() => _gridRowScrolling = false);
+        }
+        return;
+      }
       final position = _catalogScrollController.position;
       final target = (row * _gridRowStride)
           .clamp(position.minScrollExtent, position.maxScrollExtent)
           .toDouble();
       if ((position.pixels - target).abs() > 0.5) {
-        _catalogScrollController.animateTo(
+        await _catalogScrollController.animateTo(
           target,
           duration: const Duration(milliseconds: 280),
           curve: Curves.easeInOutCubic,
         );
+      }
+      if (mounted && generation == _gridRowScrollGeneration) {
+        setState(() => _gridRowScrolling = false);
       }
     });
   }
@@ -863,6 +875,8 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
           FocusableButton(
             focusNode: _searchFocusNode,
             onBack: () {},
+            onNavigateLeft: () {},
+            onNavigateRight: _sortFocusNode.requestFocus,
             onNavigateDown: _focusFirstGroupPanel,
             onPressed: _openSearch,
             focusBorderRadius: 10,
@@ -874,6 +888,8 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
           FocusableButton(
             focusNode: _sortFocusNode,
             onBack: () {},
+            onNavigateLeft: _searchFocusNode.requestFocus,
+            onNavigateRight: _groupsConfigFocusNode.requestFocus,
             onNavigateDown: _focusFirstGroupPanel,
             onPressed: _openCatalogSortMenu,
             focusBorderRadius: 10,
@@ -889,6 +905,8 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
           FocusableButton(
             focusNode: _groupsConfigFocusNode,
             onBack: () {},
+            onNavigateLeft: _sortFocusNode.requestFocus,
+            onNavigateRight: _refreshFocusNode.requestFocus,
             onNavigateDown: _focusFirstGroupPanel,
             onPressed: _configureGroups,
             focusBorderRadius: 10,
@@ -900,6 +918,8 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
           FocusableButton(
             focusNode: _refreshFocusNode,
             onBack: () {},
+            onNavigateLeft: _groupsConfigFocusNode.requestFocus,
+            onNavigateRight: () {},
             onNavigateDown: _focusFirstGroupPanel,
             onPressed: _refresh,
             focusBorderRadius: 10,
@@ -1097,7 +1117,7 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
                                       focusBorderRadius: 8,
                                       focusScale: 1.10,
                                       focusColor: Colors.white,
-                                      useFocusGlow: true,
+                                      useFocusGlow: !_gridRowScrolling,
                                       allowFocusGlowOnReducedPerformance: true,
                                        showFocusBorder: false,
                                       enableFocusScale: true,
