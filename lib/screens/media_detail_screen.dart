@@ -80,6 +80,7 @@ import '../utils/snackbar_helper.dart';
 import '../utils/video_player_navigation.dart';
 import 'video_player_screen.dart';
 import '../services/iptv_vod_progress_store.dart';
+import '../services/iptv_vod_catalog_service.dart';
 import '../widgets/app_bar_back_button.dart';
 import '../utils/desktop_window_padding.dart';
 import '../widgets/horizontal_scroll_with_arrows.dart';
@@ -324,6 +325,8 @@ class MediaDetailScreen extends StatefulWidget {
   final ValueChanged<MediaItem>? onMovieSelectionChanged;
   /// IPTV-only provider metadata loader; Plex continues using its native client.
   final Future<MediaItem> Function(MediaItem)? iptvMetadataLoader;
+  /// Loads provider-native seasons and episodes for an IPTV series.
+  final Future<IptvVodSeriesDetails> Function(MediaItem)? iptvSeriesDetailsLoader;
   /// Resolve the stream URL for the currently selected item in an IPTV browse rail.
   final Future<String?> Function(MediaItem)? iptvStreamUrlLoader;
   final MovieDetailNavigationSession? movieNavigationSession;
@@ -344,6 +347,7 @@ class MediaDetailScreen extends StatefulWidget {
     this.movieBrowseItems,
     this.onMovieSelectionChanged,
     this.iptvMetadataLoader,
+    this.iptvSeriesDetailsLoader,
     this.iptvStreamUrlLoader,
     this.movieNavigationSession,
     this.movieOriginLabel,
@@ -364,6 +368,7 @@ PageRoute<bool> mediaDetailRoute({
   List<MediaItem>? movieBrowseItems,
   ValueChanged<MediaItem>? onMovieSelectionChanged,
   Future<MediaItem> Function(MediaItem)? iptvMetadataLoader,
+  Future<IptvVodSeriesDetails> Function(MediaItem)? iptvSeriesDetailsLoader,
   Future<String?> Function(MediaItem)? iptvStreamUrlLoader,
   MovieDetailNavigationSession? movieNavigationSession,
   String? movieOriginLabel,
@@ -380,6 +385,7 @@ PageRoute<bool> mediaDetailRoute({
     movieBrowseItems: movieBrowseItems,
     onMovieSelectionChanged: onMovieSelectionChanged,
     iptvMetadataLoader: iptvMetadataLoader,
+    iptvSeriesDetailsLoader: iptvSeriesDetailsLoader,
     iptvStreamUrlLoader: iptvStreamUrlLoader,
     movieNavigationSession: movieNavigationSession,
     movieOriginLabel: movieOriginLabel,
@@ -1005,8 +1011,13 @@ class _MediaDetailScreenState extends State<MediaDetailScreen>
       _fullMetadata = widget.metadata;
       _hasLoadedExtras = true;
       _hasLoadedRelatedHubs = true;
-      final loader = widget.iptvMetadataLoader;
-      if (loader != null) unawaited(_loadIptvFullMetadata(loader));
+      final seriesLoader = widget.iptvSeriesDetailsLoader;
+      if (_metadata.isShow && seriesLoader != null) {
+        unawaited(_loadIptvSeriesDetails(seriesLoader));
+      } else {
+        final loader = widget.iptvMetadataLoader;
+        if (loader != null) unawaited(_loadIptvFullMetadata(loader));
+      }
     } else {
       _loadFullMetadata();
     }
@@ -1034,6 +1045,68 @@ class _MediaDetailScreenState extends State<MediaDetailScreen>
     } catch (error) {
       appLogger.d('IPTV detail metadata load failed', error: error);
       setStateIfMounted(() => _isLoadingMetadata = false);
+    }
+  }
+
+
+  Future<void> _loadIptvSeriesDetails(
+    Future<IptvVodSeriesDetails> Function(MediaItem) loader,
+  ) async {
+    if (!widget.isIptv || !_metadata.isShow) return;
+    _seasonsCompleter = Completer<void>();
+    setStateIfMounted(() {
+      _isLoadingMetadata = true;
+      _isLoadingSeasons = true;
+      _seasonsLoadFailed = false;
+      _hasLoadedSeasons = false;
+      _hasLoadedEpisodes = false;
+    });
+    try {
+      final details = await loader(_metadata);
+      if (!_canUseDetail) return;
+      final seasons = details.seasons;
+      _updateSeasonTabFocusNodes(seasons.length);
+      for (final season in seasons) {
+        final episodes = details.episodesBySeason[season.id] ?? const <MediaItem>[];
+        _seasonEpisodePager.completeFirstPage(season.id, episodes, episodes.length);
+      }
+      final selectedIndex = _findOnDeckSeasonIndex(seasons);
+      final selectedEpisodes = seasons.isEmpty
+          ? const <MediaItem>[]
+          : details.episodesBySeason[seasons[selectedIndex].id] ?? const <MediaItem>[];
+      final showEpisodesDirectly = seasons.length <= 1;
+      setStateIfMounted(() {
+        _fullMetadata = details.metadata;
+        _isLoadingMetadata = false;
+        _seasons = seasons;
+        _selectedSeasonIndex = selectedIndex;
+        _showEpisodesDirectly = showEpisodesDirectly;
+        _isLoadingSeasons = false;
+        _seasonsLoadFailed = false;
+        _hasLoadedSeasons = true;
+        _hasLoadedEpisodes = true;
+        if (showEpisodesDirectly) {
+          _allEpisodes = const PagedMediaListState<MediaItem>()
+              .completeInitialLoad(selectedEpisodes, selectedEpisodes.length);
+          _episodes = _allEpisodes.items;
+        } else {
+          _episodes = List<MediaItem>.of(selectedEpisodes);
+        }
+      });
+    } catch (error, stackTrace) {
+      appLogger.w('IPTV series detail load failed', error: error, stackTrace: stackTrace);
+      if (!_canUseDetail) return;
+      setStateIfMounted(() {
+        _isLoadingMetadata = false;
+        _isLoadingSeasons = false;
+        _seasonsLoadFailed = true;
+        _hasLoadedSeasons = true;
+        _hasLoadedEpisodes = true;
+      });
+    } finally {
+      if (!(_seasonsCompleter?.isCompleted ?? true)) {
+        _seasonsCompleter?.complete();
+      }
     }
   }
 
@@ -2098,6 +2171,10 @@ class _MediaDetailScreenState extends State<MediaDetailScreen>
 
   Future<void> _loadSeasons() async {
     if (!_canUseDetail) return;
+    if (widget.isIptv && widget.iptvSeriesDetailsLoader != null) {
+      await _loadIptvSeriesDetails(widget.iptvSeriesDetailsLoader!);
+      return;
+    }
     _seasonsCompleter = Completer<void>();
     setStateIfMounted(() {
       _isLoadingSeasons = true;
@@ -3251,16 +3328,20 @@ class _MediaDetailScreenState extends State<MediaDetailScreen>
               : null,
           localPosterPath: localPosterPath,
           onTap: () async {
-            await navigateToVideoPlayerWithRefresh(
-              context,
-              metadata: episode,
-              isOffline: widget.isOffline,
-              onRefresh: () => unawaited(_refreshItemInPlace(episode)),
-              isLaunchCurrent: () => _canUseDetail,
-            );
+            if (widget.isIptv) {
+              await _playIptvVodEpisode(episode);
+            } else {
+              await navigateToVideoPlayerWithRefresh(
+                context,
+                metadata: episode,
+                isOffline: widget.isOffline,
+                onRefresh: () => unawaited(_refreshItemInPlace(episode)),
+                isLaunchCurrent: () => _canUseDetail,
+              );
+            }
           },
-          onRefresh: widget.isOffline ? null : _refreshItemInPlace,
-          onListRefresh: widget.isOffline ? null : _refreshCurrentEpisodes,
+          onRefresh: widget.isOffline || widget.isIptv ? null : _refreshItemInPlace,
+          onListRefresh: widget.isOffline || widget.isIptv ? null : _refreshCurrentEpisodes,
         );
       },
     );
@@ -4514,6 +4595,27 @@ class _MediaDetailScreenState extends State<MediaDetailScreen>
             : Duration.zero,
       ),
     )).then((_) => _loadIptvVodProgress());
+  }
+
+
+  Future<void> _playIptvVodEpisode(MediaItem episode) async {
+    final rawUrl = episode.raw?['iptvStreamUrl'];
+    final url = rawUrl is String ? rawUrl.trim() : '';
+    if (url.isEmpty) {
+      showGlobalErrorSnackBar('No hay una URL de reproducción disponible para este episodio.');
+      return;
+    }
+    final offset = await IptvVodProgressStore().loadOffset(episode.id);
+    if (!_canUseDetail) return;
+    await Navigator.of(context).push(MaterialPageRoute<bool>(
+      builder: (_) => VideoPlayerScreen(
+        metadata: episode,
+        iptvVodUrl: url,
+        initialPosition: offset > 0
+            ? Duration(milliseconds: offset)
+            : Duration.zero,
+      ),
+    ));
   }
 
   Widget _buildIptvVodPlaceholderActions(MediaItem metadata, double posterWidth) {
