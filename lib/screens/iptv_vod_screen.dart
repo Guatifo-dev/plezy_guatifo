@@ -317,8 +317,9 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
       _gridRowScrolling = true;
       _selectedGroup = targetGroup;
       _selectedGroupNotifier.value = targetGroup;
-      _visibleGridRow = 0;
+      _visibleGridRow = targetRow;
       _focusedItem = _detailsCache[item.stableKey] ?? item;
+      _focusedPosterKey = item.stableKey;
       _lastFocusedItemByGroup[targetGroup] = item;
       _lastFocusedPosterIndex = targetIndex;
       _visibleCacheKey = null;
@@ -326,6 +327,10 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
     _scheduleDetails(item);
     WidgetsBinding.instance.addPostFrameCallback((_) async {
       if (!mounted) return;
+      if (!mounted || generation != _gridRowScrollGeneration) return;
+      // Focus immediately after the new group's poster has been built.
+      // Zoom and glow now start together with the row scroll.
+      _posterNode(item, targetIndex).requestFocus();
       if (_catalogScrollController.hasClients) {
         final position = _catalogScrollController.position;
         final target = (targetRow * _gridRowStride)
@@ -339,8 +344,6 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
         }
       }
       if (!mounted || generation != _gridRowScrollGeneration) return;
-      _visibleGridRow = targetRow;
-      _posterNode(item, targetIndex).requestFocus();
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted && generation == _gridRowScrollGeneration && _gridRowScrolling) {
           setState(() => _gridRowScrolling = false);
@@ -619,9 +622,17 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
   }
 
   Future<void> _moveFocusToPoster(IptvVodItem item, int index) async {
-    await _scrollGridToRow(index);
+    final changesRow = index ~/ 7 != _visibleGridRow;
+    final scroll = _scrollGridToRow(index, focusKey: item.stableKey);
+    if (changesRow) {
+      // Wait for the target grid child to be laid out, not for the scroll
+      // animation to finish. Focus visuals start on the first available frame.
+      await WidgetsBinding.instance.endOfFrame;
+    }
     if (!mounted) return;
     _posterNode(item, index).requestFocus();
+    await scroll;
+    if (!mounted) return;
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted && _gridRowScrolling) {
         setState(() => _gridRowScrolling = false);
@@ -704,12 +715,17 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
 
   // Keep the VOD viewport locked to row boundaries. Only a row change moves
   // the grid; horizontal focus movement never changes the scroll position.
-  Future<void> _scrollGridToRow(int itemIndex) async {
+  Future<void> _scrollGridToRow(int itemIndex, {String? focusKey}) async {
     final row = itemIndex ~/ 7;
     if (row == _visibleGridRow) return;
     _visibleGridRow = row;
     final generation = ++_gridRowScrollGeneration;
-    if (mounted) setState(() => _gridRowScrolling = true);
+    if (mounted) {
+      setState(() {
+        _gridRowScrolling = true;
+        if (focusKey != null) _focusedPosterKey = focusKey;
+      });
+    }
     await WidgetsBinding.instance.endOfFrame;
     if (!mounted || !_catalogScrollController.hasClients) return;
     final position = _catalogScrollController.position;
@@ -723,8 +739,8 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
         curve: Curves.easeInOutCubic,
       );
     }
-    // The caller moves focus only after the row has settled. Keep the glow
-    // suppressed until that new focus has had a frame to attach its overlay.
+    // Only the newly focused poster is allowed to show its glow during the
+    // scroll; other poster glows stay suppressed until the row settles.
     if (!mounted || generation != _gridRowScrollGeneration) return;
   }
 
@@ -743,6 +759,8 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
 
   Future<void> _openMovieDetails(IptvVodItem item, List<IptvVodItem> browseItems) async {
     final metadata = _mediaMetadataFor(_detailsCache[item.stableKey] ?? item);
+    // Keep the return target synchronized with left/right navigation in detail.
+    var returnItem = item;
     Future<MediaItem> loadIptvMetadata(MediaItem candidate) async {
       final sourceItem = browseItems.where((entry) => 'iptv:${entry.stableKey}' == candidate.id).firstOrNull;
       if (sourceItem == null) return candidate;
@@ -769,13 +787,23 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
         movieBrowseItems: browseMetadata,
         iptvMetadataLoader: loadIptvMetadata,
         iptvStreamUrlLoader: loadIptvStreamUrl,
+        onMovieSelectionChanged: (selected) {
+          final selectedItem = browseItems
+              .where((entry) => 'iptv:${entry.stableKey}' == selected.id)
+              .firstOrNull;
+          if (selectedItem != null) returnItem = selectedItem;
+        },
       ),
     );
     if (mounted) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (!mounted) return;
-        final index = browseItems.indexWhere((entry) => entry.stableKey == item.stableKey);
-        if (index >= 0) _posterNode(browseItems[index], index).requestFocus();
+        final index = browseItems.indexWhere((entry) => entry.stableKey == returnItem.stableKey);
+        if (index >= 0) {
+          _lastFocusedItemByGroup[_selectedGroup] = returnItem;
+          _lastFocusedPosterIndex = index;
+          unawaited(_moveFocusToPoster(returnItem, index));
+        }
       });
     }
   }
@@ -1105,7 +1133,9 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
                             padding: const EdgeInsets.fromLTRB(20, 0, 20, 4),
                             child: Row(children: [
                               Expanded(child: Text(
-                                _displayVodName(_selectedGroup == '__all__' ? 'Todas las ${_tab == 0 ? 'películas' : 'series'}' : _selectedGroup),
+                                _searchQuery.isNotEmpty
+                                    ? 'Búsqueda: "$_searchQuery"'
+                                    : _displayVodName(_selectedGroup == '__all__' ? 'Todas las ${_tab == 0 ? 'películas' : 'series'}' : _selectedGroup),
                                 maxLines: 1, overflow: TextOverflow.ellipsis,
                                 style: Theme.of(context).textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w700),
                               )),
@@ -1156,7 +1186,7 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
                                       focusScale: 1.10,
                                       focusColor: Colors.white,
                                       useFocusGlow: true,
-                                      showFocusGlow: !_gridRowScrolling,
+                                      showFocusGlow: !_gridRowScrolling || _focusedPosterKey == item.stableKey,
                                       allowFocusGlowOnReducedPerformance: true,
                                        showFocusBorder: false,
                                       enableFocusScale: true,
@@ -1210,7 +1240,9 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
                                           borderRadius: BorderRadius.all(Radius.circular(8)),
                                         ),
                                         clipBehavior: Clip.antiAlias,
-                                        child: Column(
+                                        child: Opacity(
+                                          opacity: index ~/ 7 == _visibleGridRow + 1 ? 0.5 : 1.0,
+                                          child: Column(
                                           crossAxisAlignment: CrossAxisAlignment.start,
                                           children: [
                                             SizedBox(
@@ -1271,6 +1303,7 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
                                             ),
                                           ],
                                         ),
+                                          ),
                                           ),
                                         ),
                                       ),
