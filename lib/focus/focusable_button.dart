@@ -27,6 +27,8 @@ class FocusableButton extends StatefulWidget {
   final double focusScale;
   final Color? focusColor;
   final bool useFocusGlow;
+  /// Temporarily suppress the glow without unmounting its overlay state.
+  final bool showFocusGlow;
   final bool allowFocusGlowOnReducedPerformance;
   final bool showFocusBorder;
   final bool enableFocusScale;
@@ -51,6 +53,7 @@ class FocusableButton extends StatefulWidget {
     this.focusScale = 1.02,
     this.focusColor,
     this.useFocusGlow = false,
+    this.showFocusGlow = true,
     this.allowFocusGlowOnReducedPerformance = false,
     this.showFocusBorder = true,
     this.enableFocusScale = false,
@@ -82,6 +85,7 @@ class _FocusableButtonState extends State<FocusableButton> {
       focusColor: widget.focusColor,
       focusScale: widget.focusScale,
       useFocusGlow: widget.useFocusGlow,
+      showFocusGlow: widget.showFocusGlow,
       allowFocusGlowOnReducedPerformance: widget.allowFocusGlowOnReducedPerformance,
       showFocusBorder: widget.showFocusBorder,
       descendantsAreFocusable: false,
