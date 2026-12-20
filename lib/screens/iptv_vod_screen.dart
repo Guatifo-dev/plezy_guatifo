@@ -1139,64 +1139,23 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
                     contentLeft: _showGroups ? 258 : 48,
                   ),
                 ),
-                Row(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                // A fixed seven-column catalogue slides beneath a fixed-width
+                // group-panel overlay; only its horizontal position changes.
+                Stack(
+                  fit: StackFit.expand,
                   children: [
-                AnimatedContainer(
+                AnimatedPositioned(
                   duration: const Duration(milliseconds: 180),
                   curve: Curves.easeOut,
-                  width: _showGroups ? 210 : 0,
-                  clipBehavior: Clip.hardEdge,
-                  decoration: const BoxDecoration(color: Colors.transparent),
-                  child: Focus(
-                    // Keep this Focus node mounted when the panel is hidden.
-                    // Detaching the currently focused node made Flutter fall
-                    // back to the AppBar and intermittently select Search.
-                    focusNode: _groupPanelFocusNode,
-                    autofocus: true,
-                    onFocusChange: (focused) {
-                      if (mounted && _groupPanelHasFocus != focused) {
-                        setState(() => _groupPanelHasFocus = focused);
-                      }
-                      if (focused && _showGroups) {
-                        _scheduleGroupPosterPrecache(_selectedGroup);
-                      }
-                    },
-                    onKeyEvent: (_, event) => _handleGroupPanelKey(groupOrder, event),
-                    child: _showGroups
-                      ? ListView.builder(
-                          controller: _groupsScrollController,
-                          itemExtent: _groupTileExtent,
-                          padding: EdgeInsets.only(top: MediaQuery.paddingOf(context).top + kToolbarHeight + 8, bottom: 12),
-                          itemCount: groupOrder.length,
-                          itemBuilder: (context, groupIndex) {
-                            final groupKey = groupOrder[groupIndex];
-                            final groupTitle = groupKey == '__all__'
-                                ? 'Todas las ${_tab == 0 ? 'películas' : 'series'}'
-                                : _displayVodName(groupKey);
-                            final count = groupKey == '__all__'
-                                ? allItems.length : (_groupCounts[groupKey] ?? 0);
-                            return GestureDetector(
-                              behavior: HitTestBehavior.opaque,
-                              onTap: () { _focusGroupAt(groupOrder, groupIndex); _chooseSelectedGroup(groupOrder); },
-                              child: ValueListenableBuilder<String>(
-                                valueListenable: _selectedGroupNotifier,
-                                builder: (context, selectedGroup, _) => _vodGroupTile(
-                                  groupTitle, groupKey, count,
-                                  selected: selectedGroup == groupKey && _groupPanelHasFocus,
-                                ),
-                              ),
-                            );
-                          },
-                        )
-                      : const SizedBox.shrink(),
-                  ),
-                ),
-                Expanded(
+                  left: _showGroups ? 210 : 0,
+                  right: _showGroups ? -210 : 0,
+                  top: 0,
+                  bottom: 0,
                   child: LayoutBuilder(builder: (context, panelConstraints) {
-                    // Reserve a stable hero area, then size the posters so the
-                    // viewport always contains one complete row plus exactly
-                    // one third of the next row's poster image.
+                    // This LayoutBuilder receives the full viewport width even
+                    // when the grid is shifted beneath the group-panel overlay.
+                    // Seven-column geometry and poster dimensions never reflow.
+                    // Keep the viewport to one complete row plus one third of the next.
                     final infoAreaHeight = (panelConstraints.maxHeight * 0.37).clamp(165.0, 280.0).toDouble();
                     const headingHeight = 30.0;
                     final availableGridHeight = panelConstraints.maxHeight - infoAreaHeight - headingHeight;
@@ -1406,6 +1365,62 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
                       ],
                     );
                   }),
+                  ),
+                    ,
+                AnimatedPositioned(
+                  duration: const Duration(milliseconds: 180),
+                  curve: Curves.easeOut,
+                  left: 0,
+                  top: 0,
+                  bottom: 0,
+                  width: _showGroups ? 210 : 0,
+                  clipBehavior: Clip.hardEdge,
+                  decoration: const BoxDecoration(color: Colors.transparent),
+                  child: ClipRect(
+                    child: Focus(
+                    // Keep this Focus node mounted when the panel is hidden.
+                    // Detaching the currently focused node made Flutter fall
+                    // back to the AppBar and intermittently select Search.
+                    focusNode: _groupPanelFocusNode,
+                    autofocus: true,
+                    onFocusChange: (focused) {
+                      if (mounted && _groupPanelHasFocus != focused) {
+                        setState(() => _groupPanelHasFocus = focused);
+                      }
+                      if (focused && _showGroups) {
+                        _scheduleGroupPosterPrecache(_selectedGroup);
+                      }
+                    },
+                    onKeyEvent: (_, event) => _handleGroupPanelKey(groupOrder, event),
+                    child: _showGroups
+                      ? ListView.builder(
+                          controller: _groupsScrollController,
+                          itemExtent: _groupTileExtent,
+                          padding: EdgeInsets.only(top: MediaQuery.paddingOf(context).top + kToolbarHeight + 8, bottom: 12),
+                          itemCount: groupOrder.length,
+                          itemBuilder: (context, groupIndex) {
+                            final groupKey = groupOrder[groupIndex];
+                            final groupTitle = groupKey == '__all__'
+                                ? 'Todas las ${_tab == 0 ? 'películas' : 'series'}'
+                                : _displayVodName(groupKey);
+                            final count = groupKey == '__all__'
+                                ? allItems.length : (_groupCounts[groupKey] ?? 0);
+                            return GestureDetector(
+                              behavior: HitTestBehavior.opaque,
+                              onTap: () { _focusGroupAt(groupOrder, groupIndex); _chooseSelectedGroup(groupOrder); },
+                              child: ValueListenableBuilder<String>(
+                                valueListenable: _selectedGroupNotifier,
+                                builder: (context, selectedGroup, _) => _vodGroupTile(
+                                  groupTitle, groupKey, count,
+                                  selected: selectedGroup == groupKey && _groupPanelHasFocus,
+                                ),
+                              ),
+                            );
+                          },
+                        )
+                      : const SizedBox.shrink(),
+                  ),
+                    ),
                 ),
                   ],
                 ),
