@@ -896,7 +896,7 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
 
   MediaItem _mediaMetadataFor(IptvVodItem item) => MediaItem.plex(
     id: 'iptv:${item.stableKey}',
-    kind: MediaKind.movie,
+    kind: item.kind == IptvVodKind.series ? MediaKind.show : MediaKind.movie,
     title: _displayVodName(item.title),
     summary: item.plot,
     year: item.year,
@@ -906,6 +906,27 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
     durationMs: item.durationSeconds == null ? null : item.durationSeconds! * 1000,
     rating: item.rating,
   );
+
+
+  Future<void> _openSeriesDetails(IptvVodItem item, List<IptvVodItem> browseItems) async {
+    final metadata = _mediaMetadataFor(_detailsCache[item.stableKey] ?? item);
+    Future<IptvVodSeriesDetails> loadSeriesDetails(MediaItem candidate) async {
+      final sourceItem = browseItems
+          .where((entry) => 'iptv:\${entry.stableKey}' == candidate.id)
+          .firstOrNull;
+      if (sourceItem == null) {
+        throw StateError('No se encuentra la serie seleccionada en el catálogo IPTV.');
+      }
+      return _service.loadSeriesDetails(sourceItem);
+    }
+    await Navigator.of(context).push<bool>(
+      mediaDetailRoute(
+        metadata: metadata,
+        isIptv: true,
+        iptvSeriesDetailsLoader: loadSeriesDetails,
+      ),
+    );
+  }
 
   Future<void> _openMovieDetails(IptvVodItem item, List<IptvVodItem> browseItems) async {
     final metadata = _mediaMetadataFor(_detailsCache[item.stableKey] ?? item);
@@ -1388,8 +1409,11 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
                                         }
                                       },
                                       onPressed: () {
+                                        final selectedItem = _detailsCache[item.stableKey] ?? item;
                                         if (item.kind == IptvVodKind.movie) {
-                                          _openMovieDetails(_detailsCache[item.stableKey] ?? item, visibleItems);
+                                          _openMovieDetails(selectedItem, visibleItems);
+                                        } else if (item.kind == IptvVodKind.series) {
+                                          _openSeriesDetails(selectedItem, visibleItems);
                                         }
                                       },
                                       child: Container(
