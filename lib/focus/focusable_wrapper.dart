@@ -174,6 +174,9 @@ class FocusableWrapper extends StatefulWidget {
   /// Whether to draw a glow around the focused widget.
   final bool useFocusGlow;
 
+  /// Whether to temporarily hide the glow without disposing its overlay.
+  final bool showFocusGlow;
+
   /// Keep this glow visible even on the reduced-performance tier.
   final bool allowFocusGlowOnReducedPerformance;
 
