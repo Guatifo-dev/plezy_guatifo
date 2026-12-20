@@ -300,8 +300,9 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
         ? matchingItems.first
         : matchingItems.where((entry) => entry.stableKey == remembered.stableKey).firstOrNull
             ?? matchingItems.first;
-    // Transfer focus to the destination poster before removing the group
-    // panel. Otherwise Flutter briefly falls back to the first AppBar action.
+    // Transfer focus before hiding the group panel so Flutter never falls
+    // back to an AppBar action during the grid's width/layout transition.
+    _posterNode(restoreItem, matchingItems.indexOf(restoreItem)).requestFocus();
     _selectedGroup = key;
     _selectedGroupNotifier.value = key;
     setState(() {
