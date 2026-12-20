@@ -104,7 +104,7 @@ class IptvVodCatalogService {
     }
     double? doubleValue(Object? value) {
       if (value is num) return value.toDouble();
-      return double.tryParse('\${value ?? ''}'.replaceAll(',', '.'));
+      return double.tryParse('${value ?? ''}'.replaceAll(',', '.'));
     }
     String? firstValue(Iterable<Object?> values) {
       for (final value in values) {
@@ -129,9 +129,9 @@ class IptvVodCatalogService {
       return values.isEmpty ? null : values;
     }
 
-    final showId = 'iptv:\${item.stableKey}';
+    final showId = 'iptv:${item.stableKey}';
     if (item.sourceType != IptvVodSourceType.xtream) {
-      final seasonId = '\$showId:season:1';
+      final seasonId = '$showId:season:1';
       final show = MediaItem.plex(
         id: showId, kind: MediaKind.show, title: item.title,
         summary: item.plot, year: item.year, rating: item.rating,
@@ -144,7 +144,7 @@ class IptvVodCatalogService {
         thumbPath: item.posterUrl, leafCount: 1,
       );
       final episode = MediaItem.plex(
-        id: '\$showId:episode:\${item.id}', kind: MediaKind.episode,
+        id: '$showId:episode:${item.id}', kind: MediaKind.episode,
         title: item.title, parentId: seasonId, parentTitle: 'Episodios',
         parentIndex: 1, grandparentId: showId, grandparentTitle: item.title,
         index: 1, thumbPath: item.posterUrl, summary: item.plot,
@@ -397,7 +397,7 @@ class IptvVodCatalogService {
     try {
       final response = await client.get(uri).timeout(const Duration(seconds: 30));
       if (response.statusCode != 200) {
-        throw HttpException('HTTP \${response.statusCode} al cargar la serie IPTV');
+        throw HttpException('HTTP ${response.statusCode} al cargar la serie IPTV');
       }
       final decodedValue = jsonDecode(response.body);
       if (decodedValue is! Map) throw const FormatException('Respuesta de serie IPTV no válida.');
@@ -452,9 +452,9 @@ class IptvVodCatalogService {
       final episodesBySeason = <String, List<MediaItem>>{};
       for (final number in seasonNumbers) {
         final seasonMetadata = seasonInfo[number] ?? const <String, dynamic>{};
-        final seasonId = '\$showId:season:\$number';
+        final seasonId = '$showId:season:$number';
         final seasonTitle = firstValue([seasonMetadata['name'], seasonMetadata['title']]) ??
-            (number == 0 ? 'Especiales' : 'Temporada \$number');
+            (number == 0 ? 'Especiales' : 'Temporada $number');
         final seasonEpisodes = parsedEpisodes
             .where((episode) => (episode.seasonNumber ?? 0) == number)
             .toList()
@@ -474,7 +474,7 @@ class IptvVodCatalogService {
         );
         seasons.add(season);
         episodesBySeason[seasonId] = seasonEpisodes.map((episode) => MediaItem.plex(
-          id: '\$showId:episode:\${episode.id}',
+          id: '$showId:episode:${episode.id}',
           kind: MediaKind.episode,
           title: episode.title,
           summary: episode.plot,
