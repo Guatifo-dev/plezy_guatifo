@@ -912,7 +912,7 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
     final metadata = _mediaMetadataFor(_detailsCache[item.stableKey] ?? item);
     Future<IptvVodSeriesDetails> loadSeriesDetails(MediaItem candidate) async {
       final sourceItem = browseItems
-          .where((entry) => 'iptv:\${entry.stableKey}' == candidate.id)
+          .where((entry) => 'iptv:${entry.stableKey}' == candidate.id)
           .firstOrNull;
       if (sourceItem == null) {
         throw StateError('No se encuentra la serie seleccionada en el catálogo IPTV.');
