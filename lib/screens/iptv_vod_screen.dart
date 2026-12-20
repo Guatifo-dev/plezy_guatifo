@@ -70,6 +70,7 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
   int _lastFocusedPosterIndex = 0;
   int _gridRowBeforeGroups = 0;
   double _gridOffsetBeforeGroups = 0;
+  String? _groupBeforeOpeningPanel;
   bool _hasGridPositionBeforeGroups = false;
   final FocusNode _searchFocusNode = FocusNode(debugLabel: 'VOD buscar');
   final FocusNode _sortFocusNode = FocusNode(debugLabel: 'VOD ajustes y orden');
@@ -296,16 +297,20 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
         ? items
         : items.where((entry) => entry.title.toLowerCase().contains(query)).toList(growable: false);
     if (matchingItems.isEmpty) return;
+    // Only the group from which the overlay was opened may restore its
+    // previous poster. Every genuinely selected group starts at poster 1.
     final remembered = _lastFocusedItemByGroup[key];
-    final restoreItem = remembered == null
-        ? matchingItems.first
-        : matchingItems.where((entry) => entry.stableKey == remembered.stableKey).firstOrNull
-            ?? matchingItems.first;
+    final restoreItem = key == _groupBeforeOpeningPanel && _hasGridPositionBeforeGroups
+        ? (remembered == null
+            ? matchingItems.first
+            : matchingItems.where((entry) => entry.stableKey == remembered.stableKey).firstOrNull
+                ?? matchingItems.first)
+        : matchingItems.first;
 
-    // Returning to the group we just left is not a new catalogue selection.
-    // Keep its exact scroll offset and mounted poster grid; only close the
-    // overlay and restore focus to the poster that opened the group panel.
-    final returningToSameGroup = key == _selectedGroup && _hasGridPositionBeforeGroups;
+    // Returning to the original group is not a new catalogue selection.
+    // Keep its exact scroll offset and restore the poster that opened the panel.
+    final returningToSameGroup =
+        key == _groupBeforeOpeningPanel && _hasGridPositionBeforeGroups;
     if (returningToSameGroup) {
       _selectedGroupNotifier.value = key;
       setState(() {
@@ -740,6 +745,9 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
   }
 
   void _revealGroups() {
+    if (!_showGroups) {
+      _groupBeforeOpeningPanel = _selectedGroup;
+    }
     if (_catalogScrollController.hasClients) {
       _gridRowBeforeGroups = _visibleGridRow;
       _gridOffsetBeforeGroups = _catalogScrollController.position.pixels;
