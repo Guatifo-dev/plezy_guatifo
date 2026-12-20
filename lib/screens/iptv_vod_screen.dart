@@ -279,6 +279,12 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
     final restoreItem = remembered == null
         ? items.first
         : items.where((entry) => entry.stableKey == remembered.stableKey).firstOrNull ?? items.first;
+    final index = items.indexWhere((entry) => entry.stableKey == restoreItem.stableKey);
+    final safeIndex = index < 0 ? 0 : index;
+    // Transfer focus to the destination poster before removing the group
+    // panel. Otherwise Flutter briefly falls back to the first AppBar action
+    // (Search) while the focused group-panel node is being detached.
+    _posterNode(restoreItem, safeIndex).requestFocus();
     _selectedGroup = key;
     _selectedGroupNotifier.value = key;
     setState(() {
@@ -291,8 +297,6 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
       if (_catalogScrollController.hasClients) _catalogScrollController.jumpTo(0);
-      final index = items.indexWhere((entry) => entry.stableKey == restoreItem.stableKey);
-      final safeIndex = index < 0 ? 0 : index;
       _lastFocusedPosterIndex = safeIndex;
       _hasGridPositionBeforeGroups = false;
       unawaited(_moveFocusToPoster(restoreItem, safeIndex));
