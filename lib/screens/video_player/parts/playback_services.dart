@@ -586,7 +586,11 @@ extension _VideoPlayerPlaybackServiceMethods on VideoPlayerScreenState {
     final mediaClient = _playbackContext?.reportingClient ?? _getOnlineMediaServerClient(context);
     // Live never reports progress, so it neither queues offline updates nor
     // needs the provider that owns them.
-    final offlineWatchService = widget.isLive ? null : context.read<OfflineWatchSyncService>();
+    // IPTV VOD is a provider-owned stream: it has local resume tracking, but
+    // must not resolve the active Plex/Jellyfin profile or its offline queue.
+    final offlineWatchService = (widget.isLive || widget.iptvVodUrl != null)
+        ? null
+        : context.read<OfflineWatchSyncService>();
 
     // Initialize media controls manager (must exist before the per-item
     // helper wires its metadata update).
