@@ -917,7 +917,18 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
       if (sourceItem == null) {
         throw StateError('No se encuentra la serie seleccionada en el catálogo IPTV.');
       }
-      return _service.loadSeriesDetails(sourceItem);
+      final details = await _service.loadSeriesDetails(sourceItem);
+      // Preserve the exact poster URL already rendered by the catalogue grid.
+      // Provider detail responses can contain stale alternate cover URLs.
+      final cataloguePoster = sourceItem.posterUrl?.trim();
+      final poster = cataloguePoster != null && cataloguePoster.isNotEmpty
+          ? cataloguePoster
+          : details.metadata.thumbPath;
+      return IptvVodSeriesDetails(
+        metadata: details.metadata.copyWith(thumbPath: poster),
+        seasons: details.seasons,
+        episodesBySeason: details.episodesBySeason,
+      );
     }
     await Navigator.of(context).push<bool>(
       mediaDetailRoute(
