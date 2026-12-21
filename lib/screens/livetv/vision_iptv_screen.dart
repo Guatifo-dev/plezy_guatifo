@@ -9927,9 +9927,8 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
           if (event is KeyUpEvent) { _backHold?.cancel(); _backHold = null; if (!_backLong) _backShort(); }
           return KeyEventResult.handled;
         }
-        if (_verticalGuide && !_settingsOpen) {
-          // Long-press Up opens IPTV movies; long-press Down opens IPTV series.
-        // A short press keeps its existing channel-zapping behaviour.
+        // Long-press Up opens IPTV movies; long-press Down opens IPTV series.
+        // This must run OUTSIDE the vertical-guide handler: it is only for fullscreen TV.
         if (!_preview && !_verticalGuide && !_showChannels && !_settingsOpen &&
             !_menuOpen && !_dialogBusy && !_preparingCatalog &&
             (key == LogicalKeyboardKey.arrowUp || key == LogicalKeyboardKey.arrowDown)) {
@@ -9946,6 +9945,9 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
                 key == LogicalKeyboardKey.arrowUp ? 0 : 1,
               ));
             });
+          } else if (event is KeyRepeatEvent && _vodHeldArrow == key) {
+            // Do not let the remote's repeat events zap channels during a hold.
+            return KeyEventResult.handled;
           } else if (event is KeyUpEvent && _vodHeldArrow == key) {
             _vodLongPressTimer?.cancel();
             _vodLongPressTimer = null;
@@ -9956,6 +9958,7 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
             }
           }
         }
+        if (_verticalGuide && !_settingsOpen) {
         if (key == LogicalKeyboardKey.contextMenu) { if (event is KeyDownEvent) _contextSelectDown = (_verticalColumn==0 && _verticalRows.isNotEmpty)||_programmeHasFocus||_groupHasFocus; if (event is KeyUpEvent && _contextSelectDown) { _contextSelectDown=false; unawaited(_withDialog(_groupHasFocus?_groupContext:_programmeHasFocus?_programmeContext:_channelContext)); } return KeyEventResult.handled; }
           if ((_verticalColumn==-1||_verticalColumn==0||_verticalColumn==1) && (key==LogicalKeyboardKey.select||key==LogicalKeyboardKey.enter)) return _guideOk(event,vertical:true);
           if (_verticalColumn == 2 && (key == LogicalKeyboardKey.select || key == LogicalKeyboardKey.enter)) {
