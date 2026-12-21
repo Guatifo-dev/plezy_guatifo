@@ -5681,6 +5681,12 @@ class _MediaDetailScreenState extends State<MediaDetailScreen>
 
   Future<bool> _handleTvDetailRailItemActivated(MediaHub hub, MediaItem item) async {
     if (_isTvDetailEpisodeHub(hub) && item.isEpisode) {
+      // IPTV episodes carry their provider URL in raw metadata and must use
+      // the direct IPTV VOD player path, never the Plex/Jellyfin resolver.
+      if (widget.isIptv) {
+        await _playIptvVodEpisode(item);
+        return true;
+      }
       await navigateToVideoPlayerWithRefresh(
         context,
         metadata: item,
