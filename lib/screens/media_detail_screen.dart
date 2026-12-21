@@ -484,6 +484,7 @@ class _MediaDetailScreenState extends State<MediaDetailScreen>
   ];
   bool _movieInitialFocusScheduled = false;
   int _iptvVodResumeOffsetMs = 0;
+  final Map<String, Future<({int offsetMs, int durationMs})>> _iptvEpisodeProgressFutures = {};
   bool _movieTransitioning = false;
   int _movieExitDirection = 0;
   final _hubFocusMemory = HubFocusMemory();
@@ -1024,6 +1025,13 @@ class _MediaDetailScreenState extends State<MediaDetailScreen>
     unawaited(_listenForPlaybackVersionChanges());
     _initWatchlistState();
     _initCommunityRatings();
+  }
+
+  Future<({int offsetMs, int durationMs})> _iptvEpisodeProgress(String episodeId) {
+    return _iptvEpisodeProgressFutures.putIfAbsent(
+      episodeId,
+      () => IptvVodProgressStore().loadProgress(episodeId),
+    );
   }
 
   Future<void> _loadIptvVodProgress() async {
@@ -3307,8 +3315,17 @@ class _MediaDetailScreenState extends State<MediaDetailScreen>
           final artworkRef = context.read<DownloadProvider>().getArtworkPaths(episode.globalKey);
           localPosterPath = artworkRef?.getLocalPath(DownloadStorageService.instance, ServerId(episode.serverId!));
         }
-        return EpisodeCard(
-          episode: episode,
+        if (widget.isIptv) {
+          return FutureBuilder<({int offsetMs, int durationMs})>(
+            future: _iptvEpisodeProgress(episode.id),
+            builder: (context, snapshot) {
+              final progress = snapshot.data;
+              final ratio = progress == null || progress.durationMs <= 0
+                  ? null
+                  : progress.offsetMs / progress.durationMs;
+              return EpisodeCard(
+                episode: episode,
+                iptvProgress: ratio != null && ratio > 0 && ratio < 0.9 ? ratio : null,
           client: client,
           isOffline: widget.isOffline,
           autofocus: false,
@@ -3341,7 +3358,40 @@ class _MediaDetailScreenState extends State<MediaDetailScreen>
             }
           },
           onRefresh: widget.isOffline || widget.isIptv ? null : _refreshItemInPlace,
-          onListRefresh: widget.isOffline || widget.isIptv ? null : _refreshCurrentEpisodes,
+                onListRefresh: widget.isOffline || widget.isIptv ? null : _refreshCurrentEpisodes,
+              );
+            },
+          );
+        }
+        return EpisodeCard(
+          episode: episode,
+          client: client,
+          isOffline: widget.isOffline,
+          autofocus: false,
+          focusNode: _episodeListFocusNode(episode: episode, index: index, hasPinnedLastEpisode: hasPinnedLastEpisode),
+          onNavigateUp: index == 0
+              ? () {
+                  if (!_showEpisodesDirectly) {
+                    _focusSelectedSeasonTab();
+                  } else if (!PlatformDetector.isTV() && _metadata.summary?.isNotEmpty == true) {
+                    _overviewFocusNode.requestFocus();
+                    _scrollSectionIntoView(_overviewSectionKey);
+                  } else {
+                    _scrollController.animateTo(0, duration: const Duration(milliseconds: 200), curve: Curves.easeOut);
+                    _playButtonFocusNode.requestFocus();
+                  }
+                }
+              : null,
+          localPosterPath: localPosterPath,
+          onTap: () async => navigateToVideoPlayerWithRefresh(
+            context,
+            metadata: episode,
+            isOffline: widget.isOffline,
+            onRefresh: () => unawaited(_refreshItemInPlace(episode)),
+            isLaunchCurrent: () => _canUseDetail,
+          ),
+          onRefresh: widget.isOffline ? null : _refreshItemInPlace,
+          onListRefresh: widget.isOffline ? null : _refreshCurrentEpisodes,
         );
       },
     );
