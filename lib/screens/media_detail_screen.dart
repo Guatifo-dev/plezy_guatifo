@@ -4684,7 +4684,7 @@ class _MediaDetailScreenState extends State<MediaDetailScreen>
       if (!_canUseDetail) return;
       final cancelFocusNode = FocusNode(debugLabel: 'VOD reanudar episodio - Empezar desde el principio');
       var initialFocusRequested = false;
-      final continueFromOffset = await showDialog<bool>(
+      final continueFromOffset = await showDialog<bool?>(
         context: context,
         barrierDismissible: false,
         builder: (dialogContext) {
@@ -4725,17 +4725,7 @@ class _MediaDetailScreenState extends State<MediaDetailScreen>
               TextStyle(fontSize: 15, fontWeight: FontWeight.w600),
             ),
           );
-          return PopScope<bool>(
-            canPop: false,
-            onPopInvokedWithResult: (didPop, result) {
-              if (!didPop) Navigator.of(dialogContext).pop(false);
-            },
-            child: Focus(
-              onKeyEvent: (_, event) => handleBackKeyAction(
-                event,
-                () => Navigator.of(dialogContext).pop(false),
-              ),
-              child: AlertDialog(
+          return AlertDialog(
             backgroundColor: background,
             surfaceTintColor: Colors.transparent,
             elevation: 18,
@@ -4766,13 +4756,11 @@ class _MediaDetailScreenState extends State<MediaDetailScreen>
                 child: const Text('Continuar viendo'),
               ),
             ],
-          ),
-            ),
           );
         },
       );
       cancelFocusNode.dispose();
-      if (!_canUseDetail) return;
+      if (!_canUseDetail || continueFromOffset == null) return;
       if (continueFromOffset == true) startOffset = offset;
     }
     await Navigator.of(context).push(MaterialPageRoute<bool>(
