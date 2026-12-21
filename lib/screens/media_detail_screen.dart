@@ -4907,7 +4907,11 @@ class _MediaDetailScreenState extends State<MediaDetailScreen>
         final series = metadata.isShow;
         final season = series && _selectedSeasonIndex >= 0 && _selectedSeasonIndex < _seasons.length
             ? _seasons[_selectedSeasonIndex] : null;
-        final posterPath = season?.thumbPath ?? metadata.thumbPath;
+        // For IPTV series, keep the exact show artwork used by the catalogue.
+        // Season artwork is optional and may point to a stale provider URL.
+        final posterPath = widget.isIptv
+            ? (metadata.thumbPath ?? season?.thumbPath)
+            : (season?.thumbPath ?? metadata.thumbPath);
         final poster = posterPath == null
             ? null
             : widget.isIptv
