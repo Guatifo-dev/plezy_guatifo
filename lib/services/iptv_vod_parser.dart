@@ -247,8 +247,9 @@ class IptvVodParser {
           posterUrl: _firstNonEmptyString([
              info['movie_image'], info['cover'], info['cover_big'], info['cover_tmdb'],
              row['movie_image'], row['cover'], row['cover_big'], row['cover_tmdb'],
+             imageUrlFromValue(info['plot']), imageUrlFromValue(row['plot']),
            ]),
-          plot: _nullableString(info['plot']),
+           plot: descriptionText(info['plot']) ?? descriptionText(row['plot']),
           durationSeconds: _duration(info['duration_secs'] ?? info['duration']),
           seriesId: seriesId, seriesTitle: seriesTitle,
           seasonNumber: season, episodeNumber: episodeNumber,
@@ -272,6 +273,29 @@ class IptvVodParser {
     final text = _string(value);
     return text.isEmpty ? null : text;
   }
+  /// Xtream occasionally puts an episode artwork URL in the plot field.
+  /// Expose it as artwork, never as the episode synopsis.
+  static String? imageUrlFromValue(Object? value) {
+    final text = _nullableString(value);
+    if (text == null) return null;
+    final uri = Uri.tryParse(text);
+    if (uri == null || (uri.scheme != 'http' && uri.scheme != 'https') || uri.host.isEmpty) {
+      return null;
+    }
+    const imageExtensions = {'jpg', 'jpeg', 'png', 'webp', 'gif', 'avif'};
+    final extension = uri.pathSegments.isEmpty
+        ? ''
+        : uri.pathSegments.last.split('.').last.toLowerCase();
+    return imageExtensions.contains(extension) ? text : null;
+  }
+
+  /// Reject URL-like values from human-readable plot/description fields.
+  static String? descriptionText(Object? value) {
+    final text = _nullableString(value);
+    if (text == null || Uri.tryParse(text)?.hasScheme == true) return null;
+    return text;
+  }
+
   static String? _firstNonEmptyString(Iterable<Object?> values) {
     for (final value in values) {
       final text = _nullableString(value);
