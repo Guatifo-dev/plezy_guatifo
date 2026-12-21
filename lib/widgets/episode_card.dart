@@ -222,7 +222,7 @@ class _EpisodeCardState extends State<EpisodeCard> with ContextMenuTapMixin<Epis
                           // IPTV progress is loaded from the same local resume
                           // record as the resume dialog. Paint it last so the
                           // generic watched-state overlay cannot cover it.
-                          if (widget.iptvProgress != null && widget.iptvProgress! > 0)
+                          if (widget.iptvProgress != null)
                             Positioned(
                               left: 0,
                               right: 0,
