@@ -4874,18 +4874,25 @@ class _MediaDetailScreenState extends State<MediaDetailScreen>
         final posterPath = season?.thumbPath ?? metadata.thumbPath;
         final poster = posterPath == null
             ? null
-            : (_buildOfflineArtworkIfAvailable(
-                  sheetContext,
-                  artworkPaths: [posterPath],
-                  fit: BoxFit.cover,
-                  imageType: ImageType.poster,
-                ) ??
-                OptimizedMediaImage(
-                  client: _getMediaClientForMetadata(sheetContext),
-                  imagePath: posterPath,
-                  fit: BoxFit.cover,
-                  imageType: ImageType.poster,
-                ));
+            : widget.isIptv
+                ? CachedNetworkImage(
+                    imageUrl: posterPath,
+                    fit: BoxFit.cover,
+                    errorWidget: (_, __, ___) => const PlaceholderContainer(),
+                    placeholder: (_, __) => const PlaceholderContainer(),
+                  )
+                : (_buildOfflineArtworkIfAvailable(
+                      sheetContext,
+                      artworkPaths: [posterPath],
+                      fit: BoxFit.cover,
+                      imageType: ImageType.poster,
+                    ) ??
+                    OptimizedMediaImage(
+                      client: _getMediaClientForMetadata(sheetContext),
+                      imagePath: posterPath,
+                      fit: BoxFit.cover,
+                      imageType: ImageType.poster,
+                    ));
         final logo = _buildDetailLogoOrTitle(
           sheetContext,
           metadata,

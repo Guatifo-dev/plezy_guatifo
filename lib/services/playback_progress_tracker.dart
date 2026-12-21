@@ -434,7 +434,16 @@ class PlaybackProgressTracker {
       final hasRenderedOutput = hasRenderedPlayback?.call() ?? canReport;
       if (state != 'stopped' && !canReport) return;
       final isSuppressedStop = state == 'stopped' && !canReport;
-      final duration = durationOverride ?? player.state.duration;
+      final reportedDuration = durationOverride ?? player.state.duration;
+      // IPTV providers often omit the stream duration from the native player
+      // state even though Xtream supplied it with the episode metadata. Use
+      // that known duration only for the local IPTV resume store; Plex/offline
+      // reporting keeps the native duration semantics unchanged.
+      final duration = reportedDuration.inMilliseconds > 0
+          ? reportedDuration
+          : onLocalProgress != null && (metadata.durationMs ?? 0) > 0
+              ? Duration(milliseconds: metadata.durationMs!)
+              : reportedDuration;
       final positionSource = isSuppressedStop
           ? _lastReportablePosition ?? Duration(milliseconds: metadata.viewOffsetMs ?? 0)
           : positionOverride ?? player.state.position;
