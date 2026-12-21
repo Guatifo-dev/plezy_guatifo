@@ -66,6 +66,30 @@ https://cdn.example/film.mkv
       expect(items.single.rating, 7.5);
     });
 
+    test('keeps episode artwork URLs out of the synopsis and accepts description fields', () {
+      final items = IptvVodParser.parseXtreamEpisodes({
+        'episodes': {'1': [
+          {
+            'id': 100,
+            'name': 'El comienzo',
+            'episode_num': 7,
+            'container_extension': 'mkv',
+            'info': {
+              'plot': 'https://img.example/episode-7.jpg',
+              'description': 'Una sinopsis válida del episodio.',
+              'cover_big': 'https://img.example/episode-cover.jpg',
+            },
+          }
+        ]}
+      }, sourceId: 'xt-1', seriesId: '10', seriesTitle: 'Serie',
+          baseUrl: 'https://iptv.example', username: 'u', password: 'p');
+      expect(items.single.title, 'El comienzo');
+      expect(items.single.seasonNumber, 1);
+      expect(items.single.episodeNumber, 7);
+      expect(items.single.posterUrl, 'https://img.example/episode-cover.jpg');
+      expect(items.single.plot, 'Una sinopsis válida del episodio.');
+    });
+
     test('parses series episodes with season and episode numbers', () {
       final items = IptvVodParser.parseXtreamEpisodes({
         'episodes': {'2': [

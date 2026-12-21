@@ -274,7 +274,7 @@ class IptvVodCatalogService {
         episodesBySeason[seasonId] = seasonEpisodes.map((episode) => MediaItem.plex(
           id: '$showId:episode:${episode.id}',
           kind: MediaKind.episode,
-          title: episode.title,
+          title: 'S$number E${episode.episodeNumber ?? 0} · ${episode.title}',
           summary: episode.plot,
           parentId: seasonId,
           parentTitle: seasonTitle,

@@ -31,6 +31,8 @@ import 'package:qr_flutter/qr_flutter.dart';
 import '../video_player/player_output_format.dart';
 import 'package:provider/provider.dart';
 import 'live_tv_screen.dart';
+import '../iptv_vod_screen.dart';
+
 import '../../widgets/plex_trailer_preview.dart';
 import '../video_player/wakelock_controller.dart';
 
@@ -6377,6 +6379,74 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
     } else if (_highlightIndex == _channelIndex && !_failed) { _previewMode(false); }
     else { await _switchChannel(_highlightIndex); }
   }
+  Timer? _vodLongPressTimer;
+  LogicalKeyboardKey? _vodHeldArrow;
+  bool _vodLongPressTriggered = false;
+  bool _vodCatalogOpening = false;
+  Future<void> _openVodCatalogFromLiveTv(int initialTab) async {
+    if (!mounted || _vodCatalogOpening || _exiting || _closing != null) return;
+    _vodCatalogOpening = true;
+    _vodLongPressTimer?.cancel();
+    _vodLongPressTimer = null;
+    try {
+      // Let an in-flight channel tune finish before retiring its native owner.
+      for (var attempt = 0; attempt < 60 && _switching; attempt++) {
+        await Future<void>.delayed(const Duration(milliseconds: 100));
+        if (!mounted || _exiting) return;
+      }
+      if (!mounted || _exiting || _closing != null) return;
+      if (_tsBuffer != null && !await _tsEndForOtherPlayback()) return;
+      setState(() {
+        _switching = true;
+        _ready = false;
+        _showName = false;
+        _showChannels = false;
+      });
+      // Dispose the real native player before opening the catalogue.
+      await _close();
+      if (!mounted || _exiting) return;
+      await Navigator.of(context).push<void>(
+        MaterialPageRoute<void>(
+          builder: (_) => IptvVodScreen(initialTab: initialTab),
+        ),
+      );
+      if (!mounted || _exiting) return;
+      // Recreate playback on the same logical channel, fullscreen.
+      _closing = null;
+      _backgroundRelease = null;
+      _switching = true;
+      _sourceOpening = false;
+      _sourceFailurePending = false;
+      _sharedTransition = false;
+      _sharedWaiting = false;
+      _attemptedSources.clear();
+      _sourceCycleAfterSuccess = false;
+      _startup..reset()..start();
+      setState(() {
+        _tuned = true;
+        _preview = false;
+        _ready = false;
+        _failed = false;
+        _technical = '';
+        _compactTechnical = '';
+        _statsAttempts = 0;
+        _showName = false;
+      });
+      await _start();
+      if (mounted && !_exiting && _closing == null) {
+        _scheduleResize();
+        _playerFocus.requestFocus();
+      }
+    } finally {
+      _vodLongPressTimer?.cancel();
+      _vodLongPressTimer = null;
+      _vodHeldArrow = null;
+      _vodLongPressTriggered = false;
+      _vodCatalogOpening = false;
+      if (mounted && !_exiting && _closing == null) _playerFocus.requestFocus();
+    }
+  }
+
   final _playerFocus = FocusNode();
   final _previewScroll = ScrollController();
   final _groupScroll = ScrollController();
@@ -9199,7 +9269,7 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
     _visionPalette.removeListener(_pipThemeChanged);
     _signalTimer?.cancel();
     if(Platform.isAndroid&&!widget.settingsOnly)_screenNative.setMethodCallHandler(null);
-    _pipNative.setMethodCallHandler(null);_pipDeadline?.cancel();_pipOkHold?.cancel();_quickAccessOkHold?.cancel();
+    _pipNative.setMethodCallHandler(null);_pipDeadline?.cancel();_pipOkHold?.cancel();_quickAccessOkHold?.cancel();_vodLongPressTimer?.cancel();
     _syncRemoteNativeLive(clear:true);
     if (!widget.settingsOnly) {
       FocusManager.instance.removeEarlyKeyEventHandler(_iptvEarlyKey);
@@ -9858,7 +9928,35 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
           return KeyEventResult.handled;
         }
         if (_verticalGuide && !_settingsOpen) {
-          if (key == LogicalKeyboardKey.contextMenu) { if (event is KeyDownEvent) _contextSelectDown = (_verticalColumn==0 && _verticalRows.isNotEmpty)||_programmeHasFocus||_groupHasFocus; if (event is KeyUpEvent && _contextSelectDown) { _contextSelectDown=false; unawaited(_withDialog(_groupHasFocus?_groupContext:_programmeHasFocus?_programmeContext:_channelContext)); } return KeyEventResult.handled; }
+          // Long-press Up opens IPTV movies; long-press Down opens IPTV series.
+        // A short press keeps its existing channel-zapping behaviour.
+        if (!_preview && !_verticalGuide && !_showChannels && !_settingsOpen &&
+            !_menuOpen && !_dialogBusy && !_preparingCatalog &&
+            (key == LogicalKeyboardKey.arrowUp || key == LogicalKeyboardKey.arrowDown)) {
+          if (event is KeyDownEvent) {
+            _vodLongPressTimer?.cancel();
+            _vodHeldArrow = key;
+            _vodLongPressTriggered = false;
+            _vodLongPressTimer = Timer(const Duration(milliseconds: 700), () {
+              if (!mounted || _vodHeldArrow != key || _preview || _verticalGuide ||
+                  _showChannels || _settingsOpen || _menuOpen || _dialogBusy ||
+                  _vodCatalogOpening || _exiting) return;
+              _vodLongPressTriggered = true;
+              unawaited(_openVodCatalogFromLiveTv(
+                key == LogicalKeyboardKey.arrowUp ? 0 : 1,
+              ));
+            });
+          } else if (event is KeyUpEvent && _vodHeldArrow == key) {
+            _vodLongPressTimer?.cancel();
+            _vodLongPressTimer = null;
+            _vodHeldArrow = null;
+            if (_vodLongPressTriggered) {
+              _vodLongPressTriggered = false;
+              return KeyEventResult.handled;
+            }
+          }
+        }
+        if (key == LogicalKeyboardKey.contextMenu) { if (event is KeyDownEvent) _contextSelectDown = (_verticalColumn==0 && _verticalRows.isNotEmpty)||_programmeHasFocus||_groupHasFocus; if (event is KeyUpEvent && _contextSelectDown) { _contextSelectDown=false; unawaited(_withDialog(_groupHasFocus?_groupContext:_programmeHasFocus?_programmeContext:_channelContext)); } return KeyEventResult.handled; }
           if ((_verticalColumn==-1||_verticalColumn==0||_verticalColumn==1) && (key==LogicalKeyboardKey.select||key==LogicalKeyboardKey.enter)) return _guideOk(event,vertical:true);
           if (_verticalColumn == 2 && (key == LogicalKeyboardKey.select || key == LogicalKeyboardKey.enter)) {
             if (event is KeyDownEvent) _guideSelectDown = true;

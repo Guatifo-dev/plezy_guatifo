@@ -237,8 +237,8 @@ class IptvVodParser {
         if (id.isEmpty) continue;
         final ext = _string(row['container_extension']);
         final info = row['info'] is Map ? row['info'] as Map : const {};
-        final episodeNumber = _int(row['episode_num']);
-        final title = _string(row['title']);
+        final episodeNumber = _int(row['episode_num'] ?? info['episode_num'] ?? row['episode_number']);
+        final title = _string(row['title'] ?? row['name']);
         result.add(IptvVodItem(
           id: id, sourceId: sourceId, sourceType: IptvVodSourceType.xtream,
           kind: IptvVodKind.episode,
@@ -246,10 +246,17 @@ class IptvVodParser {
           streamUrl: '$root/series/$username/$password/$id${ext.isEmpty ? '' : '.$ext'}',
           posterUrl: _firstNonEmptyString([
              info['movie_image'], info['cover'], info['cover_big'], info['cover_tmdb'],
+             info['cover_url'], info['poster'], info['poster_path'],
              row['movie_image'], row['cover'], row['cover_big'], row['cover_tmdb'],
+             row['cover_url'], row['poster'], row['poster_path'],
              imageUrlFromValue(info['plot']), imageUrlFromValue(row['plot']),
            ]),
-           plot: descriptionText(info['plot']) ?? descriptionText(row['plot']),
+           plot: descriptionText(info['plot']) ??
+               descriptionText(info['description']) ??
+               descriptionText(info['overview']) ??
+               descriptionText(row['plot']) ??
+               descriptionText(row['description']) ??
+               descriptionText(row['overview']),
           durationSeconds: _duration(info['duration_secs'] ?? info['duration']),
           seriesId: seriesId, seriesTitle: seriesTitle,
           seasonNumber: season, episodeNumber: episodeNumber,
