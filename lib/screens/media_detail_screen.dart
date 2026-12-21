@@ -4,6 +4,7 @@ import 'dart:math' as math;
 import '../media/ids.dart';
 
 import 'package:flutter/material.dart';
+import 'package:cached_network_image_ce/cached_network_image.dart';
 import '../widgets/vision_goal_alerts.dart';
 
 import '../navigation/profile_navigation_scope.dart';
@@ -4321,13 +4322,12 @@ class _MediaDetailScreenState extends State<MediaDetailScreen>
             height: 264 * detailScale,
             child: ClipRRect(
               borderRadius: BorderRadius.circular(10 * detailScale),
-              child: OptimizedMediaImage(
-                imagePath: metadata.thumbPath,
+              child: CachedNetworkImage(
+                imageUrl: metadata.thumbPath!,
                 width: 176 * detailScale,
                 height: 264 * detailScale,
                 fit: BoxFit.cover,
-                imageType: ImageType.poster,
-                fallbackIcon: Symbols.movie_rounded,
+                errorWidget: (_, __, ___) => const SizedBox.shrink(),
               ),
             ),
           ),
@@ -4675,43 +4675,34 @@ class _MediaDetailScreenState extends State<MediaDetailScreen>
     bool autofocus = false,
   }) {
     final colors = Theme.of(context).colorScheme;
-    return Focus(
+    return FocusableButton(
       focusNode: focusNode,
       autofocus: autofocus,
-      child: Builder(builder: (buttonContext) {
-        final focused = Focus.of(buttonContext).hasFocus;
-        return Material(
-          color: focused
-              ? colors.primary
-              : primary ? colors.primaryContainer : colors.surfaceContainerHighest,
+      onPressed: onPressed,
+      autoScroll: false,
+      enableFocusScale: false,
+      focusBorderRadius: 12,
+      focusColor: colors.primary,
+      useBackgroundFocus: true,
+      keepUnfocusedOpacity: true,
+      child: Container(
+        constraints: const BoxConstraints(minHeight: 54),
+        alignment: Alignment.center,
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 14),
+        decoration: BoxDecoration(
+          color: primary ? colors.primaryContainer : colors.surfaceContainerHighest,
           borderRadius: BorderRadius.circular(12),
-          child: InkWell(
-            borderRadius: BorderRadius.circular(12),
-            onTap: onPressed,
-            child: AnimatedContainer(
-              duration: const Duration(milliseconds: 120),
-              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 15),
-              decoration: BoxDecoration(
-                borderRadius: BorderRadius.circular(12),
-                border: Border.all(
-                  color: focused ? colors.onPrimary : colors.outline,
-                  width: focused ? 3 : 1,
-                ),
-              ),
-              child: Center(
-                child: Text(
-                  label,
-                  textAlign: TextAlign.center,
-                  style: TextStyle(
-                    color: focused ? colors.onPrimary : primary ? colors.onPrimaryContainer : colors.onSurface,
-                    fontWeight: FontWeight.w700,
-                  ),
-                ),
-              ),
-            ),
+          border: Border.all(color: colors.outlineVariant, width: 1),
+        ),
+        child: Text(
+          label,
+          textAlign: TextAlign.center,
+          style: TextStyle(
+            color: primary ? colors.onPrimaryContainer : colors.onSurface,
+            fontWeight: FontWeight.w700,
           ),
-        );
-      }),
+        ),
+      ),
     );
   }
 
