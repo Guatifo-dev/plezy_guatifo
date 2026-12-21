@@ -461,7 +461,12 @@ class PlaybackProgressTracker {
       // Direct IPTV VOD has no Plex/Jellyfin server identity. Persist its
       // resume point through the dedicated local store when real output exists.
       final persistLocalProgress = onLocalProgress;
-      if (persistLocalProgress != null && canCommitStoppedProgress) {
+      // Direct IPTV VOD has no server-side render acknowledgement. A positive
+      // playhead position with a valid duration is itself evidence of consumed
+      // media; do not suppress its local resume save merely because the generic
+      // first-frame/reporting gate has not latched on a TV backend.
+      if (persistLocalProgress != null &&
+          (canCommitStoppedProgress || position.inMilliseconds > 0)) {
         await persistLocalProgress(position, duration);
       }
 
