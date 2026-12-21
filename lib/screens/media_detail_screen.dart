@@ -4271,13 +4271,13 @@ class _MediaDetailScreenState extends State<MediaDetailScreen>
             height: 264 * detailScale,
             child: ClipRRect(
               borderRadius: BorderRadius.circular(10 * detailScale),
-              child: Image.network(
-                metadata.thumbPath!,
+              child: OptimizedMediaImage(
+                imagePath: metadata.thumbPath,
+                width: 176 * detailScale,
+                height: 264 * detailScale,
                 fit: BoxFit.cover,
-                errorBuilder: (_, __, ___) => Container(
-                  color: Theme.of(context).colorScheme.surfaceContainerHighest,
-                  child: const Center(child: Icon(Icons.broken_image_outlined, size: 38)),
-                ),
+                imageType: ImageType.poster,
+                fallbackIcon: Symbols.movie_rounded,
               ),
             ),
           ),
@@ -4616,6 +4616,55 @@ class _MediaDetailScreenState extends State<MediaDetailScreen>
   }
 
 
+  Widget _buildIptvResumeChoice({
+    required BuildContext context,
+    required String label,
+    required FocusNode focusNode,
+    required bool primary,
+    required VoidCallback onPressed,
+    bool autofocus = false,
+  }) {
+    final colors = Theme.of(context).colorScheme;
+    return Focus(
+      focusNode: focusNode,
+      autofocus: autofocus,
+      child: Builder(builder: (buttonContext) {
+        final focused = Focus.of(buttonContext).hasFocus;
+        return Material(
+          color: focused
+              ? colors.primary
+              : primary ? colors.primaryContainer : colors.surfaceContainerHighest,
+          borderRadius: BorderRadius.circular(12),
+          child: InkWell(
+            borderRadius: BorderRadius.circular(12),
+            onTap: onPressed,
+            child: AnimatedContainer(
+              duration: const Duration(milliseconds: 120),
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 15),
+              decoration: BoxDecoration(
+                borderRadius: BorderRadius.circular(12),
+                border: Border.all(
+                  color: focused ? colors.onPrimary : colors.outline,
+                  width: focused ? 3 : 1,
+                ),
+              ),
+              child: Center(
+                child: Text(
+                  label,
+                  textAlign: TextAlign.center,
+                  style: TextStyle(
+                    color: focused ? colors.onPrimary : primary ? colors.onPrimaryContainer : colors.onSurface,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+      }),
+    );
+  }
+
   Future<void> _playIptvVodEpisode(MediaItem episode) async {
     final rawUrl = episode.raw?['iptvStreamUrl'];
     final url = rawUrl is String ? rawUrl.trim() : '';
@@ -4630,21 +4679,57 @@ class _MediaDetailScreenState extends State<MediaDetailScreen>
       final choice = await showDialog<bool>(
         context: context,
         barrierDismissible: false,
-        builder: (dialogContext) => AlertDialog(
-          title: const Text('Continuar viendo'),
-          content: const Text('Este episodio tiene una reproducción anterior. ¿Cómo quieres verlo?'),
-          actions: [
-            TextButton(
-              autofocus: true,
-              onPressed: () => Navigator.of(dialogContext).pop(false),
-              child: const Text('Empezar desde el principio'),
+        builder: (dialogContext) {
+          final colors = Theme.of(dialogContext).colorScheme;
+          final textTheme = Theme.of(dialogContext).textTheme;
+          final startFocus = FocusNode(debugLabel: 'IPTV empezar desde el principio');
+          final resumeFocus = FocusNode(debugLabel: 'IPTV continuar viendo');
+          return Dialog(
+            backgroundColor: colors.surfaceContainerHigh,
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(20),
+              side: BorderSide(color: colors.outlineVariant, width: 1),
             ),
-            FilledButton(
-              onPressed: () => Navigator.of(dialogContext).pop(true),
-              child: const Text('Continuar viendo'),
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(28, 24, 28, 22),
+              child: SizedBox(
+                width: 520,
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(children: [
+                      Icon(Icons.play_circle_outline_rounded, color: colors.primary, size: 28),
+                      const SizedBox(width: 12),
+                      Expanded(child: Text('Continuar viendo', style: textTheme.titleLarge?.copyWith(fontWeight: FontWeight.w800))),
+                    ]),
+                    const SizedBox(height: 14),
+                    Text('Este episodio tiene una reproducción anterior. ¿Cómo quieres verlo?', style: textTheme.bodyLarge),
+                    const SizedBox(height: 26),
+                    Row(children: [
+                      Expanded(child: _buildIptvResumeChoice(
+                        context: dialogContext,
+                        label: 'Empezar desde el principio',
+                        focusNode: startFocus,
+                        primary: false,
+                        onPressed: () => Navigator.of(dialogContext).pop(false),
+                      )),
+                      const SizedBox(width: 12),
+                      Expanded(child: _buildIptvResumeChoice(
+                        context: dialogContext,
+                        label: 'Continuar viendo',
+                        focusNode: resumeFocus,
+                        primary: true,
+                        autofocus: true,
+                        onPressed: () => Navigator.of(dialogContext).pop(true),
+                      )),
+                    ]),
+                  ],
+                ),
+              ),
             ),
-          ],
-        ),
+          );
+        },
       );
       if (!_canUseDetail || choice == null) return;
       if (choice) startOffset = offset;
