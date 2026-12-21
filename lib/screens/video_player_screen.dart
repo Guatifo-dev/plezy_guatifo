@@ -1084,12 +1084,16 @@ class VideoPlayerScreenState extends State<VideoPlayerScreen>
   /// Backend-neutral lookup. Returns whichever client (Plex or Jellyfin)
   /// owns this item. Used by the player initialization path.
   MediaServerClient? _getMediaServerClient(BuildContext context) {
+    // IPTV VOD is already a provider URL and must never resolve through a
+    // Plex/Jellyfin server or the active account profile.
+    if (widget.iptvVodUrl != null) return null;
     final id = _currentMetadata.serverId;
     if (id == null) return null;
     return context.read<MultiServerProvider>().serverManager.getClient(ServerId(id));
   }
 
   MediaServerClient? _getOnlineMediaServerClient(BuildContext context) {
+    if (widget.iptvVodUrl != null) return null;
     final id = _currentMetadata.serverId;
     if (id == null) return null;
     final manager = context.read<MultiServerProvider>().serverManager;
