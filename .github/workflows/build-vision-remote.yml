@@ -1,0 +1,99 @@
+name: PlezyVision Remote Android
+run-name: 'Remote 0.8.1 · ${{ github.event.head_commit.message || github.sha }}'
+on:
+  push:
+    branches:
+      - build/plezyvision-remote-alpha
+    paths:
+      - 'remote_client/**'
+      - '.github/workflows/build-vision-remote.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@03ad4de0992f5dab5e18fcb136590ce7c4a0ac95
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2
+        with:
+          channel: stable
+          flutter-version: '3.47.1'
+          cache: true
+      - name: Generate independent Android application
+        env:
+          PLEZY_KEYSTORE_BASE64: ${{ secrets.PLEZY_KEYSTORE_BASE64 }}
+          PLEZY_KEYSTORE_PASSWORD: ${{ secrets.PLEZY_KEYSTORE_PASSWORD }}
+        run: |
+          set -euo pipefail
+          flutter create --platforms=android --org com.guatifo --project-name plezyremote "$RUNNER_TEMP/plezyremote"
+          cd "$RUNNER_TEMP/plezyremote"
+          cp "$GITHUB_WORKSPACE/remote_client/lib/main.dart" lib/main.dart
+          flutter pub add http crypto shared_preferences flutter_secure_storage mobile_scanner sqflite xml
+          test -n "$PLEZY_KEYSTORE_BASE64" && test -n "$PLEZY_KEYSTORE_PASSWORD"
+          umask 077
+          printf '%s' "$PLEZY_KEYSTORE_BASE64" | base64 --decode > android/app/remote-release.jks
+          cat > android/key.properties <<EOF
+          storePassword=$PLEZY_KEYSTORE_PASSWORD
+          keyPassword=$PLEZY_KEYSTORE_PASSWORD
+          keyAlias=plezy-guatifo
+          storeFile=remote-release.jks
+          EOF
+          python - <<'PY'
+          from pathlib import Path
+          p=Path('android/app/src/main/AndroidManifest.xml')
+          s=p.read_text()
+          s=s.replace('<application','<uses-permission android:name="android.permission.CAMERA"/>\n    <uses-permission android:name="android.permission.INTERNET"/>\n    <application android:usesCleartextTraffic="true"',1)
+          s=s.replace('android:label="plezyremote"','android:label="PlezyVision Remote"')
+          p.write_text(s)
+          p=Path('android/app/build.gradle.kts')
+          s=p.read_text()
+          assert 'signingConfig = signingConfigs.getByName("debug")' in s
+          s='import java.util.Properties\n'+s
+          s=s.replace('    buildTypes {','    signingConfigs {\n        create("remoteRelease") {\n            val props = Properties().apply { rootProject.file("key.properties").inputStream().use { load(it) } }\n            storeFile = file(props.getProperty("storeFile"))\n            storePassword = props.getProperty("storePassword")\n            keyAlias = props.getProperty("keyAlias")\n            keyPassword = props.getProperty("keyPassword")\n        }\n    }\n    buildTypes {',1)
+          s=s.replace('signingConfig = signingConfigs.getByName("debug")','signingConfig = signingConfigs.getByName("remoteRelease")')
+          p.write_text(s)
+          p=Path('android/app/build.gradle.kts')
+          with p.open('a') as f:
+              f.write('\ndependencies {\n'+''.join('    implementation("androidx.media3:'+a+':1.11.0")\n' for a in ['media3-exoplayer','media3-exoplayer-hls','media3-exoplayer-dash','media3-ui'])+'}\n')
+          p=next(Path('android/app/src/main/kotlin').rglob('MainActivity.kt'))
+          pkg=p.read_text().splitlines()[0]
+          p.write_text(pkg+'''\n          import io.flutter.embedding.android.FlutterActivity\n          import io.flutter.embedding.engine.FlutterEngine\n          import io.flutter.plugin.common.MethodChannel\n          class MainActivity: FlutterActivity() {\n              override fun configureFlutterEngine(flutterEngine: FlutterEngine) {\n                  super.configureFlutterEngine(flutterEngine)
+                  flutterEngine.platformViewsController.registry.registerViewFactory("vision-remote-player", RemotePlayerFactory(flutterEngine.dartExecutor.binaryMessenger))\n                  MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "plezyvision.remote/player_ui").setMethodCallHandler { call, result ->
+                      if (call.method != "window") { result.notImplemented(); return@setMethodCallHandler }
+                      when(call.argument<String>("mode")) {
+                          "sensor" -> requestedOrientation = android.content.pm.ActivityInfo.SCREEN_ORIENTATION_FULL_SENSOR
+                          "landscape" -> requestedOrientation = android.content.pm.ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+                          "portrait" -> requestedOrientation = android.content.pm.ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+                      }
+                      val hide=call.argument<Boolean>("immersive")==true
+                      if(android.os.Build.VERSION.SDK_INT>=30) {
+                          window.insetsController?.let { controller ->
+                              controller.systemBarsBehavior=android.view.WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+                              if(hide) controller.hide(android.view.WindowInsets.Type.systemBars()) else controller.show(android.view.WindowInsets.Type.systemBars())
+                          }
+                      } else {
+                          @Suppress("DEPRECATION")
+                          window.decorView.systemUiVisibility=if(hide) (android.view.View.SYSTEM_UI_FLAG_FULLSCREEN or android.view.View.SYSTEM_UI_FLAG_HIDE_NAVIGATION or android.view.View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY or android.view.View.SYSTEM_UI_FLAG_LAYOUT_STABLE or android.view.View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN or android.view.View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION) else android.view.View.SYSTEM_UI_FLAG_LAYOUT_STABLE
+                      }
+                      result.success(null)
+                  }
+                  MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "plezyvision.remote/task").setMethodCallHandler { call, result ->\n                      if (call.method == "background") { moveTaskToBack(true); result.success(null) } else { result.notImplemented() }\n                  }\n              }\n          }\n          ''')
+          import os
+          source=Path(os.environ['GITHUB_WORKSPACE'])/'remote_client/android/RemotePlayer.kt'
+          (p.parent/'RemotePlayer.kt').write_text(source.read_text())
+          PY
+          flutter build apk --release --build-name=0.8.1 --build-number="${GITHUB_RUN_NUMBER}"
+          cp build/app/outputs/flutter-apk/app-release.apk "$GITHUB_WORKSPACE/PlezyVisionRemote.apk"
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: PlezyVisionRemote
+          path: PlezyVisionRemote.apk
+          if-no-files-found: error
+          retention-days: 14
