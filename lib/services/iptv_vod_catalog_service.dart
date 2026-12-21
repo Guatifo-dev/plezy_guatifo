@@ -196,7 +196,11 @@ class IptvVodCatalogService {
       final backdrop = firstValue([
         info['backdrop_path'], info['backdrop'], info['backdrop_url'],
       ]);
+      // Prefer the exact artwork already used by the VOD catalogue. Some
+      // Xtream get_series_info cover fields are stale CDN URLs even when the
+      // catalogue's poster URL is still valid.
       final poster = firstValue([
+        item.posterUrl,
         info['cover'], info['cover_big'], info['cover_tmdb'],
         info['movie_image'], info['stream_icon'], info['poster'], info['poster_path'],
         decoded['cover'], decoded['cover_big'], decoded['cover_tmdb'],
