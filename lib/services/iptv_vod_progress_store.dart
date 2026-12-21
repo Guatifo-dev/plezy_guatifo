@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 /// Durable resume points for direct IPTV VOD streams. Kept separate from
@@ -18,17 +19,26 @@ class IptvVodProgressStore {
     await _waitForPendingWrites();
     final prefs = await SharedPreferences.getInstance();
     final raw = prefs.getString(_key);
-    if (raw == null) return 0;
+    if (raw == null) {
+      debugPrint('[IPTV VOD DIAG] LOAD_OFFSET id=$itemId result=NO_STORE');
+      return 0;
+    }
     try {
       final values = jsonDecode(raw) as Map<String, dynamic>;
       final entry = values[itemId];
-      if (entry is! Map) return 0;
+      if (entry is! Map) {
+        debugPrint('[IPTV VOD DIAG] LOAD_OFFSET id=$itemId result=ID_NOT_FOUND storedIds=${values.keys.toList()}');
+        return 0;
+      }
       final offset = (entry['offsetMs'] as num?)?.toInt() ?? 0;
       final duration = (entry['durationMs'] as num?)?.toInt() ?? 0;
-      if (offset <= 0 || duration < 0 ||
-          (duration > 0 && (offset >= duration || offset / duration >= 0.9))) return 0;
+      final valid = offset > 0 && duration >= 0 &&
+          !(duration > 0 && (offset >= duration || offset / duration >= 0.9));
+      debugPrint('[IPTV VOD DIAG] LOAD_OFFSET id=$itemId offsetMs=$offset durationMs=$duration valid=$valid');
+      if (!valid) return 0;
       return offset;
-    } catch (_) {
+    } catch (error, stack) {
+      debugPrint('[IPTV VOD DIAG] LOAD_OFFSET id=$itemId ERROR=$error $stack');
       return 0;
     }
   }
@@ -37,25 +47,33 @@ class IptvVodProgressStore {
     await _waitForPendingWrites();
     final prefs = await SharedPreferences.getInstance();
     final raw = prefs.getString(_key);
-    if (raw == null) return (offsetMs: 0, durationMs: 0);
+    if (raw == null) {
+      debugPrint('[IPTV VOD DIAG] LOAD_PROGRESS id=$itemId result=NO_STORE');
+      return (offsetMs: 0, durationMs: 0);
+    }
     try {
       final values = jsonDecode(raw) as Map<String, dynamic>;
       final entry = values[itemId];
-      if (entry is! Map) return (offsetMs: 0, durationMs: 0);
+      if (entry is! Map) {
+        debugPrint('[IPTV VOD DIAG] LOAD_PROGRESS id=$itemId result=ID_NOT_FOUND storedIds=${values.keys.toList()}');
+        return (offsetMs: 0, durationMs: 0);
+      }
       final offset = (entry['offsetMs'] as num?)?.toInt() ?? 0;
       final duration = (entry['durationMs'] as num?)?.toInt() ?? 0;
-      if (offset <= 0 || duration < 0 ||
-          (duration > 0 && (offset >= duration || offset / duration >= 0.9))) {
-        return (offsetMs: 0, durationMs: duration);
-      }
+      final valid = offset > 0 && duration >= 0 &&
+          !(duration > 0 && (offset >= duration || offset / duration >= 0.9));
+      debugPrint('[IPTV VOD DIAG] LOAD_PROGRESS id=$itemId offsetMs=$offset durationMs=$duration valid=$valid');
+      if (!valid) return (offsetMs: 0, durationMs: duration);
       return (offsetMs: offset, durationMs: duration);
-    } catch (_) {
+    } catch (error, stack) {
+      debugPrint('[IPTV VOD DIAG] LOAD_PROGRESS id=$itemId ERROR=$error $stack');
       return (offsetMs: 0, durationMs: 0);
     }
   }
 
   Future<void> save(String itemId, int offsetMs, int durationMs) {
     if (itemId.isEmpty || durationMs < 0 || offsetMs <= 0) {
+      debugPrint('[IPTV VOD DIAG] SAVE_SKIPPED id=$itemId offsetMs=$offsetMs durationMs=$durationMs');
       return Future<void>.value();
     }
 
@@ -76,7 +94,8 @@ class IptvVodProgressStore {
           'updatedAt': DateTime.now().millisecondsSinceEpoch,
         };
       }
-      await prefs.setString(_key, jsonEncode(values));
+      final persisted = await prefs.setString(_key, jsonEncode(values));
+      debugPrint('[IPTV VOD DIAG] SAVE id=$itemId offsetMs=$offsetMs durationMs=$durationMs persisted=$persisted storedIds=${values.keys.toList()}');
     });
 
     // Keep the queue usable after an individual storage failure while still

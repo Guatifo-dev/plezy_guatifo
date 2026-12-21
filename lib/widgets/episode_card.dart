@@ -131,6 +131,7 @@ class _EpisodeCardState extends State<EpisodeCard> with ContextMenuTapMixin<Epis
     final episode = _effectiveEpisode(context);
     final shouldBlur = hideSpoilers && episode.shouldHideSpoiler;
     final qualityLabels = [...buildMediaQualityLabels(episode), ?buildMediaSizeLabel(episode)];
+    debugPrint('[IPTV VOD DIAG] EPISODE_CARD id=${episode.id} iptvProgress=${widget.iptvProgress} iptvPlayedMinutes=${widget.iptvPlayedMinutes}');
 
     return Padding(
       padding: const EdgeInsets.symmetric(vertical: 2),

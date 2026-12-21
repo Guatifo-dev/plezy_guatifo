@@ -302,6 +302,7 @@ extension _VideoPlayerPlaybackServiceMethods on VideoPlayerScreenState {
             final savedPositionMs = durationMs > 0
                 ? position.inMilliseconds.clamp(0, durationMs)
                 : position.inMilliseconds;
+            debugPrint('[IPTV VOD DIAG] PLAYER_POSITION currentMetadataId=${_currentMetadata.id} widgetMetadataId=${widget.metadata.id} positionMs=${position.inMilliseconds} savedPositionMs=$savedPositionMs nativeDurationMs=$nativeDurationMs metadataDurationMs=${_currentMetadata.durationMs} widgetDurationMs=${widget.metadata.durationMs} durationMs=$durationMs');
             unawaited(IptvVodProgressStore().save(
               _currentMetadata.id,
               savedPositionMs,

@@ -1030,10 +1030,12 @@ class _MediaDetailScreenState extends State<MediaDetailScreen>
   }
 
   Future<({int offsetMs, int durationMs})> _iptvEpisodeProgress(String episodeId) {
-    return _iptvEpisodeProgressFutures.putIfAbsent(
-      episodeId,
-      () => IptvVodProgressStore().loadProgress(episodeId),
-    );
+    return _iptvEpisodeProgressFutures.putIfAbsent(episodeId, () async {
+      debugPrint('[IPTV VOD DIAG] DETAIL_LOAD_START id=$episodeId');
+      final progress = await IptvVodProgressStore().loadProgress(episodeId);
+      debugPrint('[IPTV VOD DIAG] DETAIL_LOAD_DONE id=$episodeId offsetMs=${progress.offsetMs} durationMs=${progress.durationMs}');
+      return progress;
+    });
   }
 
   Future<void> _loadIptvVodProgress() async {
@@ -3322,6 +3324,9 @@ class _MediaDetailScreenState extends State<MediaDetailScreen>
             future: _iptvEpisodeProgress(episode.id),
             builder: (context, snapshot) {
               final progress = snapshot.data;
+              if (snapshot.connectionState == ConnectionState.done) {
+                debugPrint('[IPTV VOD DIAG] DETAIL_CARD id=${episode.id} state=${snapshot.connectionState} offsetMs=${progress?.offsetMs} durationMs=${progress?.durationMs}');
+              }
               final ratio = progress == null || progress.durationMs <= 0
                   ? null
                   : progress.offsetMs / progress.durationMs;
