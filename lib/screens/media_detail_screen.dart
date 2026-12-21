@@ -77,6 +77,7 @@ import '../utils/app_logger.dart';
 import '../utils/formatters.dart';
 import '../utils/scroll_utils.dart';
 import '../utils/dialogs.dart';
+import 'livetv/vision_iptv_screen.dart' as vision_theme;
 import '../utils/snackbar_helper.dart';
 import '../utils/video_player_navigation.dart';
 import 'video_player_screen.dart';
@@ -4677,17 +4678,90 @@ class _MediaDetailScreenState extends State<MediaDetailScreen>
     if (!_canUseDetail) return;
     var startOffset = 0;
     if (offset > 0) {
-      // Reuse PlezyVision's shared confirmation dialog. It provides the
-      // app-standard DialogActionButton controls and D-pad focus treatment.
-      final continueFromOffset = await showConfirmDialog(
-        context,
-        title: 'Continuar viendo',
-        message: 'Este episodio tiene una reproducción anterior. ¿Cómo quieres verlo?',
-        cancelText: 'Empezar desde el principio',
-        confirmText: 'Continuar viendo',
-      );
+      // Match the IPTV VOD exit dialog exactly: same PlezyVision palette,
+      // button treatment and explicit D-pad focus request.
+      final palette = await vision_theme.loadVisionIptvMenuColors();
       if (!_canUseDetail) return;
-      if (continueFromOffset) startOffset = offset;
+      final cancelFocusNode = FocusNode(debugLabel: 'VOD reanudar episodio - Empezar desde el principio');
+      var initialFocusRequested = false;
+      final continueFromOffset = await showDialog<bool>(
+        context: context,
+        barrierDismissible: false,
+        builder: (dialogContext) {
+          if (!initialFocusRequested) {
+            initialFocusRequested = true;
+            WidgetsBinding.instance.addPostFrameCallback((_) {
+              if (cancelFocusNode.canRequestFocus) {
+                cancelFocusNode.requestFocus();
+              }
+            });
+          }
+          final background = palette.button;
+          final accent = palette.accent;
+          final focusedBackground = palette.focus;
+          final foreground = palette.text;
+          final focusedForeground = palette.focusedText;
+          final buttonShape = RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(9),
+            side: BorderSide(color: accent.withValues(alpha: .72), width: 1),
+          );
+          ButtonStyle actionStyle({required bool primary}) => ButtonStyle(
+            padding: const WidgetStatePropertyAll(
+              EdgeInsets.symmetric(horizontal: 22, vertical: 13),
+            ),
+            shape: WidgetStatePropertyAll(buttonShape),
+            side: WidgetStateProperty.resolveWith((states) => BorderSide(
+              color: states.contains(WidgetState.focused) ? accent : accent.withValues(alpha: .45),
+              width: states.contains(WidgetState.focused) ? 2 : 1,
+            )),
+            backgroundColor: WidgetStateProperty.resolveWith((states) {
+              if (states.contains(WidgetState.focused)) return focusedBackground;
+              return primary ? accent.withValues(alpha: .22) : background.withValues(alpha: .72);
+            }),
+            foregroundColor: WidgetStateProperty.resolveWith((states) =>
+              states.contains(WidgetState.focused) ? focusedForeground : foreground),
+            overlayColor: WidgetStatePropertyAll(accent.withValues(alpha: .16)),
+            textStyle: const WidgetStatePropertyAll(
+              TextStyle(fontSize: 15, fontWeight: FontWeight.w600),
+            ),
+          );
+          return AlertDialog(
+            backgroundColor: background,
+            surfaceTintColor: Colors.transparent,
+            elevation: 18,
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(16),
+              side: BorderSide(color: accent.withValues(alpha: .65), width: 1.2),
+            ),
+            title: Text(
+              'Continuar viendo',
+              style: TextStyle(color: foreground, fontWeight: FontWeight.w700),
+            ),
+            content: Text(
+              'Este episodio tiene una reproducción anterior. ¿Cómo quieres verlo?',
+              style: TextStyle(color: foreground.withValues(alpha: .92)),
+            ),
+            actionsPadding: const EdgeInsets.fromLTRB(20, 4, 20, 18),
+            actions: [
+              TextButton(
+                focusNode: cancelFocusNode,
+                autofocus: true,
+                style: actionStyle(primary: false),
+                onPressed: () => Navigator.of(dialogContext).pop(false),
+                child: const Text('Empezar desde el principio'),
+              ),
+              FilledButton(
+                style: actionStyle(primary: true),
+                onPressed: () => Navigator.of(dialogContext).pop(true),
+                child: const Text('Continuar viendo'),
+              ),
+            ],
+          );
+        },
+      );
+      cancelFocusNode.dispose();
+      if (!_canUseDetail) return;
+      if (continueFromOffset == true) startOffset = offset;
     }
     await Navigator.of(context).push(MaterialPageRoute<bool>(
       builder: (_) => VideoPlayerScreen(
