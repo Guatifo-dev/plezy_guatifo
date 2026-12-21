@@ -39,6 +39,7 @@ class EpisodeCard extends StatefulWidget {
   final String? localPosterPath;
   final FocusNode? focusNode;
   final VoidCallback? onNavigateUp;
+  final double? iptvProgress;
 
   const EpisodeCard({
     super.key,
@@ -52,6 +53,7 @@ class EpisodeCard extends StatefulWidget {
     this.localPosterPath,
     this.focusNode,
     this.onNavigateUp,
+    this.iptvProgress,
   });
 
   @override
@@ -212,6 +214,22 @@ class _EpisodeCardState extends State<EpisodeCard> with ContextMenuTapMixin<Epis
                               ),
                             ),
                           ),
+
+                          if (widget.iptvProgress != null && widget.iptvProgress! > 0)
+                            Positioned(
+                              left: 0,
+                              right: 0,
+                              bottom: 0,
+                              child: ClipRRect(
+                                borderRadius: const BorderRadius.vertical(bottom: Radius.circular(6)),
+                                child: LinearProgressIndicator(
+                                  value: widget.iptvProgress!.clamp(0.0, 1.0),
+                                  minHeight: 4,
+                                  backgroundColor: Colors.white.withValues(alpha: 0.35),
+                                  valueColor: AlwaysStoppedAnimation<Color>(Theme.of(context).colorScheme.primary),
+                                ),
+                              ),
+                            ),
 
                           Positioned.fill(
                             child: WatchedIndicator(item: episode, size: WatchedIndicatorSize.compact),
