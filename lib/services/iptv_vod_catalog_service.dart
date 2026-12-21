@@ -199,7 +199,9 @@ class IptvVodCatalogService {
       final poster = firstValue([
         info['cover'], info['cover_big'], info['cover_tmdb'],
         info['movie_image'], info['stream_icon'], info['poster'], info['poster_path'],
-        decoded['cover'], decoded['cover_big'], decoded['movie_image'], item.posterUrl,
+        decoded['cover'], decoded['cover_big'], decoded['cover_tmdb'],
+        decoded['movie_image'], decoded['stream_icon'], decoded['cover_url'],
+        decoded['poster'], decoded['poster_path'], item.posterUrl,
       ]);
       final plot = firstValue([info['plot'], info['description'], info['overview'], item.plot]);
       final show = MediaItem.plex(
