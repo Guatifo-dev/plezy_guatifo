@@ -4263,6 +4263,24 @@ class _MediaDetailScreenState extends State<MediaDetailScreen>
                 )
               : const SizedBox.shrink(),
         ),
+        if (widget.isIptv && metadata.isShow && (metadata.thumbPath?.trim().isNotEmpty ?? false))
+          Positioned(
+            top: spotlightTop + (12 * detailScale),
+            right: 48 * detailScale,
+            width: 176 * detailScale,
+            height: 264 * detailScale,
+            child: ClipRRect(
+              borderRadius: BorderRadius.circular(10 * detailScale),
+              child: Image.network(
+                metadata.thumbPath!,
+                fit: BoxFit.cover,
+                errorBuilder: (_, __, ___) => Container(
+                  color: Theme.of(context).colorScheme.surfaceContainerHighest,
+                  child: const Center(child: Icon(Icons.broken_image_outlined, size: 38)),
+                ),
+              ),
+            ),
+          ),
         if (!metadata.isMovie)
           Positioned(
             top: 0,
@@ -4607,12 +4625,36 @@ class _MediaDetailScreenState extends State<MediaDetailScreen>
     }
     final offset = await IptvVodProgressStore().loadOffset(episode.id);
     if (!_canUseDetail) return;
+    var startOffset = 0;
+    if (offset > 0) {
+      final choice = await showDialog<bool>(
+        context: context,
+        barrierDismissible: false,
+        builder: (dialogContext) => AlertDialog(
+          title: const Text('Continuar viendo'),
+          content: const Text('Este episodio tiene una reproducción anterior. ¿Cómo quieres verlo?'),
+          actions: [
+            TextButton(
+              autofocus: true,
+              onPressed: () => Navigator.of(dialogContext).pop(false),
+              child: const Text('Empezar desde el principio'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.of(dialogContext).pop(true),
+              child: const Text('Continuar viendo'),
+            ),
+          ],
+        ),
+      );
+      if (!_canUseDetail || choice == null) return;
+      if (choice) startOffset = offset;
+    }
     await Navigator.of(context).push(MaterialPageRoute<bool>(
       builder: (_) => VideoPlayerScreen(
         metadata: episode,
         iptvVodUrl: url,
-        initialPosition: offset > 0
-            ? Duration(milliseconds: offset)
+        initialPosition: startOffset > 0
+            ? Duration(milliseconds: startOffset)
             : Duration.zero,
       ),
     ));
