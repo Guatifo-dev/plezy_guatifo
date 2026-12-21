@@ -233,7 +233,9 @@ class _EpisodeCardState extends State<EpisodeCard> with ContextMenuTapMixin<Epis
                               child: ClipRRect(
                                 borderRadius: const BorderRadius.vertical(bottom: Radius.circular(6)),
                                 child: LinearProgressIndicator(
-                                  value: widget.iptvProgress!.clamp(0.0, 1.0),
+                                  value: widget.iptvProgress! < 0
+                                      ? null
+                                      : widget.iptvProgress!.clamp(0.0, 1.0),
                                   minHeight: 5,
                                   backgroundColor: Colors.white.withValues(alpha: 0.45),
                                   valueColor: AlwaysStoppedAnimation<Color>(Theme.of(context).colorScheme.primary),
