@@ -4784,6 +4784,14 @@ class _MediaDetailScreenState extends State<MediaDetailScreen>
             : Duration.zero,
       ),
     ));
+
+    // The detail screen stays mounted while the player is pushed. Its
+    // FutureBuilder therefore still holds the pre-playback progress snapshot.
+    // Invalidate that episode's cached future when returning so the thumbnail
+    // reads the offset just persisted by the IPTV player.
+    if (!_canUseDetail) return;
+    _iptvEpisodeProgressFutures.remove(episode.id);
+    setState(() {});
   }
 
   Widget _buildIptvVodPlaceholderActions(MediaItem metadata, double posterWidth) {
