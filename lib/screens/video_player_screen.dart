@@ -1015,7 +1015,8 @@ class VideoPlayerScreenState extends State<VideoPlayerScreen>
     shouldSkipForPip: () => _shouldSkipForPip,
     isPlayerInitialized: () => _isPlayerInitialized,
     metadata: () => _currentMetadata,
-    client: () => _isOfflinePlayback ? null : _getMediaServerClient(context),
+    // IPTV VOD is a direct provider stream, not media owned by the active Plex/Jellyfin profile.
+    client: () => (_isOfflinePlayback || widget.iptvVodUrl != null) ? null : _getMediaServerClient(context),
     isPlaylistActive: () => context.read<PlaybackStateProvider>().isPlaylistActive,
     canControlPlayback: () => _canControlPlayback(),
     canNavigateMediaItems: () => _canNavigateMediaItems(),
