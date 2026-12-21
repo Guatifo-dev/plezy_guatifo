@@ -238,7 +238,10 @@ class IptvVodParser {
           kind: IptvVodKind.episode,
           title: title.isEmpty ? 'Episodio ${episodeNumber ?? ''}' : title,
           streamUrl: '$root/series/$username/$password/$id${ext.isEmpty ? '' : '.$ext'}',
-          posterUrl: _nullableString(info['movie_image'] ?? row['cover']),
+          posterUrl: _firstNonEmptyString([
+             info['movie_image'], info['cover'], info['cover_big'], info['cover_tmdb'],
+             row['movie_image'], row['cover'], row['cover_big'], row['cover_tmdb'],
+           ]),
           plot: _nullableString(info['plot']),
           durationSeconds: _duration(info['duration_secs'] ?? info['duration']),
           seriesId: seriesId, seriesTitle: seriesTitle,
