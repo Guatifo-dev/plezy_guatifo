@@ -4677,89 +4677,17 @@ class _MediaDetailScreenState extends State<MediaDetailScreen>
     if (!_canUseDetail) return;
     var startOffset = 0;
     if (offset > 0) {
-      // Match the proven Fire TV focus pattern used by the "Salir de VoD"
-      // confirmation: explicitly focus the first native Material button only
-      // after the dialog route has attached its Focus tree.
-      final startFromBeginningFocus = FocusNode(
-        debugLabel: 'IPTV VOD reanudar - Empezar desde el principio',
+      // Reuse PlezyVision's shared confirmation dialog. It provides the
+      // app-standard DialogActionButton controls and D-pad focus treatment.
+      final continueFromOffset = await showConfirmDialog(
+        context,
+        title: 'Continuar viendo',
+        message: 'Este episodio tiene una reproducción anterior. ¿Cómo quieres verlo?',
+        cancelText: 'Empezar desde el principio',
+        confirmText: 'Continuar viendo',
       );
-      var initialFocusRequested = false;
-      final choice = await showScopedDialog<bool>(
-        context: context,
-        barrierDismissible: false,
-        builder: (dialogContext) {
-          if (!initialFocusRequested) {
-            initialFocusRequested = true;
-            WidgetsBinding.instance.addPostFrameCallback((_) {
-              if (startFromBeginningFocus.canRequestFocus) {
-                startFromBeginningFocus.requestFocus();
-              }
-            });
-          }
-          final colors = Theme.of(dialogContext).colorScheme;
-          final buttonShape = RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(12),
-            side: BorderSide(color: colors.primary.withValues(alpha: .72), width: 1),
-          );
-          ButtonStyle actionStyle({required bool primary}) => ButtonStyle(
-            padding: const WidgetStatePropertyAll(
-              EdgeInsets.symmetric(horizontal: 18, vertical: 14),
-            ),
-            shape: WidgetStatePropertyAll(buttonShape),
-            side: WidgetStateProperty.resolveWith((states) => BorderSide(
-              color: states.contains(WidgetState.focused)
-                  ? colors.primary
-                  : colors.outlineVariant,
-              width: states.contains(WidgetState.focused) ? 2 : 1,
-            )),
-            backgroundColor: WidgetStateProperty.resolveWith((states) {
-              if (states.contains(WidgetState.focused)) return colors.primaryContainer;
-              return primary ? colors.primary.withValues(alpha: .18) : colors.surfaceContainerHighest;
-            }),
-            foregroundColor: WidgetStateProperty.resolveWith((states) =>
-              states.contains(WidgetState.focused) ? colors.onPrimaryContainer : colors.onSurface),
-            overlayColor: WidgetStatePropertyAll(colors.primary.withValues(alpha: .16)),
-            textStyle: const WidgetStatePropertyAll(
-              TextStyle(fontSize: 15, fontWeight: FontWeight.w600),
-            ),
-          );
-          return AlertDialog(
-            backgroundColor: colors.surfaceContainerHigh,
-            shape: RoundedRectangleBorder(
-              borderRadius: BorderRadius.circular(20),
-              side: BorderSide(color: colors.outlineVariant, width: 1),
-            ),
-            title: Row(
-              children: [
-                Icon(Icons.play_circle_outline_rounded, color: colors.primary, size: 28),
-                const SizedBox(width: 12),
-                const Expanded(child: Text('Continuar viendo')),
-              ],
-            ),
-            content: const Text(
-              'Este episodio tiene una reproducción anterior. ¿Cómo quieres verlo?',
-            ),
-            actionsPadding: const EdgeInsets.fromLTRB(20, 4, 20, 18),
-            actions: [
-              TextButton(
-                focusNode: startFromBeginningFocus,
-                autofocus: true,
-                style: actionStyle(primary: false),
-                onPressed: () => Navigator.of(dialogContext).pop(false),
-                child: const Text('Empezar desde el principio'),
-              ),
-              FilledButton(
-                style: actionStyle(primary: true),
-                onPressed: () => Navigator.of(dialogContext).pop(true),
-                child: const Text('Continuar viendo'),
-              ),
-            ],
-          );
-        },
-      );
-      startFromBeginningFocus.dispose();
-      if (!_canUseDetail || choice == null) return;
-      if (choice) startOffset = offset;
+      if (!_canUseDetail) return;
+      if (continueFromOffset) startOffset = offset;
     }
     await Navigator.of(context).push(MaterialPageRoute<bool>(
       builder: (_) => VideoPlayerScreen(

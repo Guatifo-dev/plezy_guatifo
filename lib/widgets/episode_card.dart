@@ -215,6 +215,13 @@ class _EpisodeCardState extends State<EpisodeCard> with ContextMenuTapMixin<Epis
                             ),
                           ),
 
+                          Positioned.fill(
+                            child: WatchedIndicator(item: episode, size: WatchedIndicatorSize.compact),
+                          ),
+
+                          // IPTV progress is loaded from the same local resume
+                          // record as the resume dialog. Paint it last so the
+                          // generic watched-state overlay cannot cover it.
                           if (widget.iptvProgress != null && widget.iptvProgress! > 0)
                             Positioned(
                               left: 0,
@@ -224,16 +231,12 @@ class _EpisodeCardState extends State<EpisodeCard> with ContextMenuTapMixin<Epis
                                 borderRadius: const BorderRadius.vertical(bottom: Radius.circular(6)),
                                 child: LinearProgressIndicator(
                                   value: widget.iptvProgress!.clamp(0.0, 1.0),
-                                  minHeight: 4,
-                                  backgroundColor: Colors.white.withValues(alpha: 0.35),
+                                  minHeight: 5,
+                                  backgroundColor: Colors.white.withValues(alpha: 0.45),
                                   valueColor: AlwaysStoppedAnimation<Color>(Theme.of(context).colorScheme.primary),
                                 ),
                               ),
                             ),
-
-                          Positioned.fill(
-                            child: WatchedIndicator(item: episode, size: WatchedIndicatorSize.compact),
-                          ),
                         ],
                       ),
                     ),
