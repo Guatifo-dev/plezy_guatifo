@@ -2143,7 +2143,7 @@ class TvBrowseRailState extends State<TvBrowseRail> with TickerProviderStateMixi
     );
 
     final progressLoader = widget.iptvProgressForEpisode;
-    if (progressLoader == null || !item.isEpisode) return buildMediaCard(item);
+    if (progressLoader == null || item.kind != MediaKind.episode) return buildMediaCard(item);
     return FutureBuilder<({int offsetMs, int durationMs})>(
       key: ValueKey('iptv-progress-${item.id}'),
       future: progressLoader(item.id),
