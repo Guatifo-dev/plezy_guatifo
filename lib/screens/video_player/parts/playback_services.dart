@@ -135,6 +135,7 @@ extension _VideoPlayerPlaybackServiceMethods on VideoPlayerScreenState {
     await Future.wait<void>(_cancelPlayerStreamSubscriptions(includeMediaControls: false));
     if (!mounted || _shuttingDown || player != currentPlayer) return;
     int? lastObservedPositionMs;
+    int? lastIptvVodProgressSavedMs;
 
     // Anything that moves the playhead behind the accumulator's back retires
     // its pinned target, so the next skip steps from where the viewer
@@ -277,6 +278,30 @@ extension _VideoPlayerPlaybackServiceMethods on VideoPlayerScreenState {
             unawaited(_markFirstFrameReady(currentPlayer, settingsService));
           }
           lastObservedPositionMs = position.inMilliseconds;
+        }
+
+        // Persist direct IPTV VOD progress from the actual playhead stream.
+        // The generic tracker is intentionally periodic and can be stopped
+        // before its next tick; this keeps the local resume record current
+        // while playback advances, using provider duration when the native
+        // player does not expose one.
+        if (widget.iptvVodUrl != null && position.inMilliseconds > 0) {
+          final nativeDurationMs = currentPlayer.state.duration.inMilliseconds;
+          final durationMs = nativeDurationMs > 0
+              ? nativeDurationMs
+              : (_currentMetadata.durationMs ?? widget.metadata.durationMs ?? 0);
+          final previousSavedMs = lastIptvVodProgressSavedMs;
+          final movedEnough = previousSavedMs == null ||
+              position.inMilliseconds >= previousSavedMs + 5000 ||
+              position.inMilliseconds <= previousSavedMs - 5000;
+          if (durationMs > 0 && movedEnough) {
+            lastIptvVodProgressSavedMs = position.inMilliseconds;
+            unawaited(IptvVodProgressStore().save(
+              _currentMetadata.id,
+              position.inMilliseconds.clamp(0, durationMs),
+              durationMs,
+            ));
+          }
         }
 
         // A recovered stream that progressed well past the recovery point

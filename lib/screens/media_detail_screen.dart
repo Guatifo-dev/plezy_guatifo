@@ -4725,7 +4725,17 @@ class _MediaDetailScreenState extends State<MediaDetailScreen>
               TextStyle(fontSize: 15, fontWeight: FontWeight.w600),
             ),
           );
-          return AlertDialog(
+          return PopScope<bool>(
+            canPop: false,
+            onPopInvokedWithResult: (didPop, result) {
+              if (!didPop) Navigator.of(dialogContext).pop(false);
+            },
+            child: Focus(
+              onKeyEvent: (_, event) => handleBackKeyAction(
+                event,
+                () => Navigator.of(dialogContext).pop(false),
+              ),
+              child: AlertDialog(
             backgroundColor: background,
             surfaceTintColor: Colors.transparent,
             elevation: 18,
@@ -4756,6 +4766,8 @@ class _MediaDetailScreenState extends State<MediaDetailScreen>
                 child: const Text('Continuar viendo'),
               ),
             ],
+          ),
+            ),
           );
         },
       );
