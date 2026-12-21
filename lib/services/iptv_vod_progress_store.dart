@@ -25,7 +25,8 @@ class IptvVodProgressStore {
       if (entry is! Map) return 0;
       final offset = (entry['offsetMs'] as num?)?.toInt() ?? 0;
       final duration = (entry['durationMs'] as num?)?.toInt() ?? 0;
-      if (offset <= 0 || duration <= 0 || offset >= duration || offset / duration >= 0.9) return 0;
+      if (offset <= 0 || duration < 0 ||
+          (duration > 0 && (offset >= duration || offset / duration >= 0.9))) return 0;
       return offset;
     } catch (_) {
       return 0;
@@ -43,7 +44,8 @@ class IptvVodProgressStore {
       if (entry is! Map) return (offsetMs: 0, durationMs: 0);
       final offset = (entry['offsetMs'] as num?)?.toInt() ?? 0;
       final duration = (entry['durationMs'] as num?)?.toInt() ?? 0;
-      if (offset <= 0 || duration <= 0 || offset >= duration || offset / duration >= 0.9) {
+      if (offset <= 0 || duration < 0 ||
+          (duration > 0 && (offset >= duration || offset / duration >= 0.9))) {
         return (offsetMs: 0, durationMs: duration);
       }
       return (offsetMs: offset, durationMs: duration);
@@ -53,7 +55,7 @@ class IptvVodProgressStore {
   }
 
   Future<void> save(String itemId, int offsetMs, int durationMs) {
-    if (itemId.isEmpty || durationMs <= 0 || offsetMs <= 0) {
+    if (itemId.isEmpty || durationMs < 0 || offsetMs <= 0) {
       return Future<void>.value();
     }
 
@@ -64,7 +66,8 @@ class IptvVodProgressStore {
         final raw = prefs.getString(_key);
         if (raw != null) values = Map<String, dynamic>.from(jsonDecode(raw) as Map);
       } catch (_) {}
-      if (offsetMs >= durationMs || offsetMs / durationMs >= 0.9) {
+      if (durationMs > 0 &&
+          (offsetMs >= durationMs || offsetMs / durationMs >= 0.9)) {
         values.remove(itemId);
       } else {
         values[itemId] = {

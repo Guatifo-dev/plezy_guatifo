@@ -3327,7 +3327,14 @@ class _MediaDetailScreenState extends State<MediaDetailScreen>
                   : progress.offsetMs / progress.durationMs;
               return EpisodeCard(
                 episode: episode,
-                iptvProgress: ratio != null && ratio > 0 && ratio < 0.9 ? ratio : null,
+                iptvProgress: progress != null && progress.offsetMs > 0
+                    ? (progress.durationMs > 0
+                        ? (ratio != null && ratio < 0.9 ? ratio : null)
+                        : -1)
+                    : null,
+                iptvPlayedMinutes: progress != null && progress.offsetMs > 0
+                    ? progress.offsetMs ~/ 60000
+                    : null,
           client: client,
           isOffline: widget.isOffline,
           autofocus: false,
@@ -4682,7 +4689,7 @@ class _MediaDetailScreenState extends State<MediaDetailScreen>
       // button treatment and explicit D-pad focus request.
       final palette = await vision_theme.loadVisionIptvMenuColors();
       if (!_canUseDetail) return;
-      final cancelFocusNode = FocusNode(debugLabel: 'VOD reanudar episodio - Empezar desde el principio');
+      final continueFocusNode = FocusNode(debugLabel: 'VOD reanudar episodio - Continuar viendo');
       var initialFocusRequested = false;
       final continueFromOffset = await showDialog<bool?>(
         context: context,
@@ -4691,8 +4698,8 @@ class _MediaDetailScreenState extends State<MediaDetailScreen>
           if (!initialFocusRequested) {
             initialFocusRequested = true;
             WidgetsBinding.instance.addPostFrameCallback((_) {
-              if (cancelFocusNode.canRequestFocus) {
-                cancelFocusNode.requestFocus();
+              if (continueFocusNode.canRequestFocus) {
+                continueFocusNode.requestFocus();
               }
             });
           }
@@ -4744,13 +4751,14 @@ class _MediaDetailScreenState extends State<MediaDetailScreen>
             actionsPadding: const EdgeInsets.fromLTRB(20, 4, 20, 18),
             actions: [
               TextButton(
-                focusNode: cancelFocusNode,
-                autofocus: true,
+                autofocus: false,
                 style: actionStyle(primary: false),
                 onPressed: () => Navigator.of(dialogContext).pop(false),
                 child: const Text('Empezar desde el principio'),
               ),
               FilledButton(
+                focusNode: continueFocusNode,
+                autofocus: true,
                 style: actionStyle(primary: true),
                 onPressed: () => Navigator.of(dialogContext).pop(true),
                 child: const Text('Continuar viendo'),
@@ -4759,7 +4767,7 @@ class _MediaDetailScreenState extends State<MediaDetailScreen>
           );
         },
       );
-      cancelFocusNode.dispose();
+      continueFocusNode.dispose();
       if (!_canUseDetail || continueFromOffset == null) return;
       if (continueFromOffset == true) startOffset = offset;
     }

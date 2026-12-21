@@ -6383,7 +6383,8 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
   LogicalKeyboardKey? _vodHeldArrow;
   bool _vodLongPressTriggered = false;
   bool _vodCatalogOpening = false;
-  Future<void> _openVodCatalogFromLiveTv(int initialTab) async {
+  int? _vodOriginChannelIndex;
+  Future<void> _openVodCatalogFromLiveTv(int initialTab, {int? restoreChannelIndex}) async {
     if (!mounted || _vodCatalogOpening || _exiting || _closing != null) return;
     _vodCatalogOpening = true;
     _vodLongPressTimer?.cancel();
@@ -6395,6 +6396,19 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
         if (!mounted || _exiting) return;
       }
       if (!mounted || _exiting || _closing != null) return;
+      // The initial KeyDown zaps immediately. When the hold is recognized,
+      // restore the channel that was active before that provisional zap.
+      if (restoreChannelIndex != null &&
+          restoreChannelIndex >= 0 &&
+          restoreChannelIndex < widget.channels.length &&
+          _channelIndex != restoreChannelIndex) {
+        await _switchChannel(restoreChannelIndex);
+        for (var attempt = 0; attempt < 60 && _switching; attempt++) {
+          await Future<void>.delayed(const Duration(milliseconds: 100));
+          if (!mounted || _exiting) return;
+        }
+      }
+      if (!mounted || _exiting || _closing != null || _switching) return;
       if (_tsBuffer != null && !await _tsEndForOtherPlayback()) return;
       setState(() {
         _switching = true;
@@ -6441,6 +6455,7 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
       _vodLongPressTimer?.cancel();
       _vodLongPressTimer = null;
       _vodHeldArrow = null;
+      _vodOriginChannelIndex = null;
       _vodLongPressTriggered = false;
       _vodCatalogOpening = false;
       if (mounted && !_exiting && _closing == null) _playerFocus.requestFocus();
@@ -9935,6 +9950,7 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
           if (event is KeyDownEvent) {
             _vodLongPressTimer?.cancel();
             _vodHeldArrow = key;
+            _vodOriginChannelIndex = _channelIndex;
             _vodLongPressTriggered = false;
             _vodLongPressTimer = Timer(const Duration(milliseconds: 700), () {
               if (!mounted || _vodHeldArrow != key || _preview || _verticalGuide ||
@@ -9943,6 +9959,7 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
               _vodLongPressTriggered = true;
               unawaited(_openVodCatalogFromLiveTv(
                 key == LogicalKeyboardKey.arrowUp ? 0 : 1,
+                restoreChannelIndex: _vodOriginChannelIndex,
               ));
             });
           } else if (event is KeyRepeatEvent && _vodHeldArrow == key) {

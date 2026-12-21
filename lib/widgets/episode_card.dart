@@ -40,6 +40,8 @@ class EpisodeCard extends StatefulWidget {
   final FocusNode? focusNode;
   final VoidCallback? onNavigateUp;
   final double? iptvProgress;
+  /// Accumulated local IPTV VOD playback time, in whole minutes.
+  final int? iptvPlayedMinutes;
 
   const EpisodeCard({
     super.key,
@@ -54,6 +56,7 @@ class EpisodeCard extends StatefulWidget {
     this.focusNode,
     this.onNavigateUp,
     this.iptvProgress,
+    this.iptvPlayedMinutes,
   });
 
   @override
@@ -277,17 +280,33 @@ class _EpisodeCardState extends State<EpisodeCard> with ContextMenuTapMixin<Epis
                               // The prefix mirrors the server-provided episode
                               // number verbatim, including a genuine episode 0.
                               final titleText = index != null ? '$index. ${episode.title!}' : episode.title!;
-                              return Row(
+                              return Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                mainAxisSize: MainAxisSize.min,
                                 children: [
-                                  if (downloadStatusIcon != null) ...[downloadStatusIcon, const SizedBox(width: 8)],
-                                  Expanded(
-                                    child: Text(
-                                      titleText,
-                                      style: Theme.of(context).textTheme.titleSmall?.copyWith(fontWeight: .bold),
-                                      maxLines: 2,
-                                      overflow: .ellipsis,
-                                    ),
+                                  Row(
+                                    children: [
+                                      if (downloadStatusIcon != null) ...[downloadStatusIcon, const SizedBox(width: 8)],
+                                      Expanded(
+                                        child: Text(
+                                          titleText,
+                                          style: Theme.of(context).textTheme.titleSmall?.copyWith(fontWeight: .bold),
+                                          maxLines: 2,
+                                          overflow: .ellipsis,
+                                        ),
+                                      ),
+                                    ],
                                   ),
+                                  if (widget.iptvPlayedMinutes != null && widget.iptvPlayedMinutes! > 0) ...[
+                                    const SizedBox(height: 3),
+                                    Text(
+                                      'Reproducido: ' + widget.iptvPlayedMinutes.toString() + ' min',
+                                      style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                                        color: tokens(context).textMuted,
+                                        fontSize: 11,
+                                      ),
+                                    ),
+                                  ],
                                 ],
                               );
                             },
