@@ -197,7 +197,9 @@ class IptvVodCatalogService {
         info['backdrop_path'], info['backdrop'], info['backdrop_url'],
       ]);
       final poster = firstValue([
-        info['cover'], info['cover_big'], info['movie_image'], item.posterUrl,
+        info['cover'], info['cover_big'], info['cover_tmdb'],
+        info['movie_image'], info['stream_icon'], info['poster'], info['poster_path'],
+        decoded['cover'], decoded['cover_big'], decoded['movie_image'], item.posterUrl,
       ]);
       final plot = firstValue([info['plot'], info['description'], info['overview'], item.plot]);
       final show = MediaItem.plex(
@@ -257,6 +259,7 @@ class IptvVodCatalogService {
           index: number,
           thumbPath: firstValue([
             seasonMetadata['cover'], seasonMetadata['cover_big'], seasonMetadata['cover_tmdb'],
+            seasonMetadata['movie_image'], seasonMetadata['poster'], seasonMetadata['poster_path'],
           ]) ?? poster,
           leafCount: intValue(seasonMetadata['episode_count']) ?? seasonEpisodes.length,
         );
