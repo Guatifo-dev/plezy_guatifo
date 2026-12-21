@@ -463,14 +463,22 @@ class _OptimizedMediaImageState extends State<OptimizedMediaImage> {
       }
     }
 
-    final imageUrl = MediaImageHelper.getOptimizedImageUrl(
-      client: widget.client,
-      thumbPath: widget.imagePath,
-      maxWidth: renderWidth,
-      maxHeight: renderHeight,
-      pixelRatio: pixelRatio,
-      imageType: widget.imageType,
-    );
+    final parsedArtworkUri = Uri.tryParse(widget.imagePath ?? '');
+    final isDirectNetworkArtwork = parsedArtworkUri != null &&
+        (parsedArtworkUri.scheme == 'http' || parsedArtworkUri.scheme == 'https') &&
+        parsedArtworkUri.host.isNotEmpty;
+    // IPTV providers return complete artwork URLs rather than server-relative
+    // paths. Keep those URLs intact and do not require a Plex/Jellyfin client.
+    final imageUrl = isDirectNetworkArtwork
+        ? widget.imagePath!
+        : MediaImageHelper.getOptimizedImageUrl(
+            client: widget.client,
+            thumbPath: widget.imagePath,
+            maxWidth: renderWidth,
+            maxHeight: renderHeight,
+            pixelRatio: pixelRatio,
+            imageType: widget.imageType,
+          );
 
     if (imageUrl.isEmpty) {
       // An unresolvable URL (no client, offline, suppressed transcode) is a
@@ -490,13 +498,15 @@ class _OptimizedMediaImageState extends State<OptimizedMediaImage> {
       imageType: widget.imageType,
     );
 
-    final resizedProvider = MediaImageHelper.serverArtworkProvider(
-      imageUrl: imageUrl,
-      memWidth: memWidth,
-      memHeight: memHeight,
-      logoToneTarget: widget.logoToneTarget,
-      logoToneRemapMixed: widget.logoToneRemapMixed,
-    );
+    final ImageProvider resizedProvider = isDirectNetworkArtwork
+        ? ResizeImage.resizeIfNeeded(memWidth, memHeight, NetworkImage(imageUrl))
+        : MediaImageHelper.serverArtworkProvider(
+            imageUrl: imageUrl,
+            memWidth: memWidth,
+            memHeight: memHeight,
+            logoToneTarget: widget.logoToneTarget,
+            logoToneRemapMixed: widget.logoToneRemapMixed,
+          );
 
     // Reduced tier: swap in directly, no fade machinery at all.
     if (DevicePerformance.isReduced) {
