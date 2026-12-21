@@ -273,7 +273,7 @@ class IptvVodParser {
     final text = _string(value);
     return text.isEmpty ? null : text;
   }
-  /// Xtream occasionally puts an episode artwork URL in the plot field.
+  /// Xtream may return artwork URLs in either `plot` or dedicated artwork fields.
   /// Expose it as artwork, never as the episode synopsis.
   static String? imageUrlFromValue(Object? value) {
     final text = _nullableString(value);
