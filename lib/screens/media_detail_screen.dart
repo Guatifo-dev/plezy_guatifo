@@ -4392,6 +4392,7 @@ class _MediaDetailScreenState extends State<MediaDetailScreen>
               initialItemId: _tvDetailInitialItemId(metadata),
               episodePosterModeForHub: _tvDetailEpisodePosterModeForHub,
               showTitleImpliedForHub: _isTvDetailEpisodeHub,
+              iptvProgressForEpisode: widget.isIptv ? _iptvEpisodeProgress : null,
             ),
           ),
       ],
@@ -5438,6 +5439,7 @@ class _MediaDetailScreenState extends State<MediaDetailScreen>
                   initialItemId: _tvDetailInitialItemId(metadata),
                   episodePosterModeForHub: _tvDetailEpisodePosterModeForHub,
                   showTitleImpliedForHub: _isTvDetailEpisodeHub,
+                  iptvProgressForEpisode: widget.isIptv ? _iptvEpisodeProgress : null,
                 ),
                 ),
               ));

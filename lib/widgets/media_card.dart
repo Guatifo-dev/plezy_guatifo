@@ -240,6 +240,9 @@ class MediaCard extends StatefulWidget {
   /// repeating the show on every card (#2217).
   final bool showTitleImplied;
 
+  /// Minutes already watched for an IPTV episode in a TV detail rail.
+  final int? iptvPlayedMinutes;
+
   /// Show a media item's clear logo instead of its text title on Discover catalog cards.
   final bool showClearLogo;
 
@@ -273,6 +276,7 @@ class MediaCard extends StatefulWidget {
     this.episodePosterModeOverride,
     this.fullBleedImage = false,
     this.showTitleImplied = false,
+    this.iptvPlayedMinutes,
     this.showClearLogo = false,
     this.artworkDim,
     this.cardShapeOverride,
@@ -747,6 +751,8 @@ class MediaCardState extends State<MediaCard> with ContextMenuTapMixin<MediaCard
                 ),
               if (item is MediaPlaylist)
                 _MediaCardHelpers.buildPlaylistMeta(context, item)
+              else if (item is MediaItem && widget.iptvPlayedMinutes != null)
+                _MediaCardHelpers._caption(context, 'Reproducido: ${widget.iptvPlayedMinutes} min')
               else if (item is MediaItem)
                 _MediaCardHelpers.buildMetadataSubtitle(
                   context,

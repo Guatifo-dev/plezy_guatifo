@@ -415,6 +415,9 @@ class TvBrowseRail extends StatefulWidget {
   /// ([MediaCard.showTitleImplied]).
   final bool Function(MediaHub hub)? showTitleImpliedForHub;
 
+  /// Optional IPTV episode progress loader. Kept null for every non-IPTV rail.
+  final Future<({int offsetMs, int durationMs})> Function(String episodeId)? iptvProgressForEpisode;
+
   /// Explicit background bleed override. When null, the bleed target is read
   /// from [MainScreenFocusScope] (offset aspect) inside the bleed widget
   /// itself, so sidebar flips never rebuild the rail — only the bleed layer.
@@ -458,6 +461,7 @@ class TvBrowseRail extends StatefulWidget {
     this.episodePosterModeForHub,
     this.widePosterScaleForHub,
     this.showTitleImpliedForHub,
+    this.iptvProgressForEpisode,
     this.backgroundBleedLeft,
   });
 
@@ -2102,38 +2106,62 @@ class TvBrowseRailState extends State<TvBrowseRail> with TickerProviderStateMixi
           if(item.tagline!=null)...[SizedBox(height:3*scale),Expanded(child:Text(item.tagline!,maxLines:1,overflow:TextOverflow.ellipsis,style:TextStyle(color:Colors.white,fontSize:12*scale,height:1.1)))],
         ]));
     }
-    return metrics.isPersonHub
-        ? MergeSemantics(
-            child: _buildPersonCard(
-              context,
-              item,
-              cardWidth: metrics.cardWidth,
-              imageSize: metrics.posterHeight,
-              scale: scale,
-              fullCardLayout: fullCardLayout,
-              artworkDim: artworkDim,
-            ),
-          )
-        : MediaCard(
-            key: _cardKeyFor(hub, itemIndex),
-            item: item,
-            width: metrics.cardWidth,
-            height: metrics.posterHeight,
-            // Forwarded so a memoized card always reaches the current widget's
-            // callbacks (Detail passes a fresh closure every build).
-            onRefresh: widget.onRefresh == null ? null : _forwardRefresh,
-            onRemoveFromContinueWatching: widget.onRemoveFromContinueWatching == null
-                ? null
-                : _forwardRemoveFromContinueWatching,
-            viewModeOverride: ViewMode.grid,
-            fullBleedImage: fullCardLayout,
-            artworkDim: artworkDim,
-            isInContinueWatching: _isContinueWatchingHub(hub),
-            usesContinueWatchingAction: _usesContinueWatchingAction(hub),
-            mixedHubContext: metrics.isMixedHub,
-            episodePosterModeOverride: episodePosterMode,
-            showTitleImplied: widget.showTitleImpliedForHub?.call(hub) ?? false,
-          );
+    if (metrics.isPersonHub) {
+      return MergeSemantics(
+        child: _buildPersonCard(
+          context,
+          item,
+          cardWidth: metrics.cardWidth,
+          imageSize: metrics.posterHeight,
+          scale: scale,
+          fullCardLayout: fullCardLayout,
+          artworkDim: artworkDim,
+        ),
+      );
+    }
+
+    Widget buildMediaCard(MediaItem displayItem, {int? playedMinutes}) => MediaCard(
+      key: _cardKeyFor(hub, itemIndex),
+      item: displayItem,
+      width: metrics.cardWidth,
+      height: metrics.posterHeight,
+      iptvPlayedMinutes: playedMinutes,
+      // Forwarded so a memoized card always reaches the current widget's
+      // callbacks (Detail passes a fresh closure every build).
+      onRefresh: widget.onRefresh == null ? null : _forwardRefresh,
+      onRemoveFromContinueWatching: widget.onRemoveFromContinueWatching == null
+          ? null
+          : _forwardRemoveFromContinueWatching,
+      viewModeOverride: ViewMode.grid,
+      fullBleedImage: fullCardLayout,
+      artworkDim: artworkDim,
+      isInContinueWatching: _isContinueWatchingHub(hub),
+      usesContinueWatchingAction: _usesContinueWatchingAction(hub),
+      mixedHubContext: metrics.isMixedHub,
+      episodePosterModeOverride: episodePosterMode,
+      showTitleImplied: widget.showTitleImpliedForHub?.call(hub) ?? false,
+    );
+
+    final progressLoader = widget.iptvProgressForEpisode;
+    if (progressLoader == null || !item.isEpisode) return buildMediaCard(item);
+    return FutureBuilder<({int offsetMs, int durationMs})>(
+      key: ValueKey('iptv-progress-${item.id}'),
+      future: progressLoader(item.id),
+      builder: (context, snapshot) {
+        final progress = snapshot.data;
+        if (progress == null || progress.offsetMs <= 0 || progress.durationMs <= 0) {
+          return buildMediaCard(item);
+        }
+        final progressItem = item.copyWith(
+          viewOffsetMs: progress.offsetMs,
+          durationMs: progress.durationMs,
+        );
+        return buildMediaCard(
+          progressItem,
+          playedMinutes: (progress.offsetMs / 60000).floor(),
+        );
+      },
+    );
   }
 
   void _forwardRefresh(MediaItem source) => widget.onRefresh?.call(source);
