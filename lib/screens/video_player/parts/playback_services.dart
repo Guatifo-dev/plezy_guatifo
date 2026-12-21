@@ -294,11 +294,17 @@ extension _VideoPlayerPlaybackServiceMethods on VideoPlayerScreenState {
           final movedEnough = previousSavedMs == null ||
               position.inMilliseconds >= previousSavedMs + 5000 ||
               position.inMilliseconds <= previousSavedMs - 5000;
-          if (durationMs > 0 && movedEnough) {
+          if (movedEnough) {
             lastIptvVodProgressSavedMs = position.inMilliseconds;
+            // Keep the offset even when neither the provider metadata nor the
+            // playback backend exposes a duration. The detail card can still
+            // show elapsed minutes and an indeterminate progress bar.
+            final savedPositionMs = durationMs > 0
+                ? position.inMilliseconds.clamp(0, durationMs)
+                : position.inMilliseconds;
             unawaited(IptvVodProgressStore().save(
               _currentMetadata.id,
-              position.inMilliseconds.clamp(0, durationMs),
+              savedPositionMs,
               durationMs,
             ));
           }

@@ -453,21 +453,21 @@ class PlaybackProgressTracker {
       attemptedPosition = position;
       attemptedDuration = duration;
 
-      // Don't send progress if no duration (not ready)
-      if (duration.inMilliseconds == 0) {
-        return;
-      }
-
       // Direct IPTV VOD has no Plex/Jellyfin server identity. Persist its
       // resume point through the dedicated local store when real output exists.
+      // This is intentionally before the duration guard: some providers and
+      // playback backends expose no duration, but the elapsed playhead is still
+      // useful for resume and the episode's elapsed-minutes label.
       final persistLocalProgress = onLocalProgress;
-      // Direct IPTV VOD has no server-side render acknowledgement. A positive
-      // playhead position with a valid duration is itself evidence of consumed
-      // media; do not suppress its local resume save merely because the generic
-      // first-frame/reporting gate has not latched on a TV backend.
       if (persistLocalProgress != null &&
           (canCommitStoppedProgress || position.inMilliseconds > 0)) {
         await persistLocalProgress(position, duration);
+      }
+
+      // Server/offline progress reports require a known duration. Local IPTV
+      // resume persistence above does not.
+      if (duration.inMilliseconds == 0) {
+        return;
       }
 
       if (isOffline) {
