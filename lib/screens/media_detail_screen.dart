@@ -77,6 +77,7 @@ import '../utils/app_logger.dart';
 import '../utils/formatters.dart';
 import '../utils/scroll_utils.dart';
 import '../utils/dialogs.dart';
+import '../widgets/dialog_action_button.dart';
 import '../utils/snackbar_helper.dart';
 import '../utils/video_player_navigation.dart';
 import 'video_player_screen.dart';
@@ -4666,46 +4667,6 @@ class _MediaDetailScreenState extends State<MediaDetailScreen>
   }
 
 
-  Widget _buildIptvResumeChoice({
-    required BuildContext context,
-    required String label,
-    required FocusNode focusNode,
-    required bool primary,
-    required VoidCallback onPressed,
-    bool autofocus = false,
-  }) {
-    final colors = Theme.of(context).colorScheme;
-    return FocusableButton(
-      focusNode: focusNode,
-      autofocus: autofocus,
-      onPressed: onPressed,
-      autoScroll: false,
-      enableFocusScale: false,
-      focusBorderRadius: 12,
-      focusColor: colors.primary,
-      useBackgroundFocus: true,
-      keepUnfocusedOpacity: true,
-      child: Container(
-        constraints: const BoxConstraints(minHeight: 54),
-        alignment: Alignment.center,
-        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 14),
-        decoration: BoxDecoration(
-          color: primary ? colors.primaryContainer : colors.surfaceContainerHighest,
-          borderRadius: BorderRadius.circular(12),
-          border: Border.all(color: colors.outlineVariant, width: 1),
-        ),
-        child: Text(
-          label,
-          textAlign: TextAlign.center,
-          style: TextStyle(
-            color: primary ? colors.onPrimaryContainer : colors.onSurface,
-            fontWeight: FontWeight.w700,
-          ),
-        ),
-      ),
-    );
-  }
-
   Future<void> _playIptvVodEpisode(MediaItem episode) async {
     final rawUrl = episode.raw?['iptvStreamUrl'];
     final url = rawUrl is String ? rawUrl.trim() : '';
@@ -4717,58 +4678,48 @@ class _MediaDetailScreenState extends State<MediaDetailScreen>
     if (!_canUseDetail) return;
     var startOffset = 0;
     if (offset > 0) {
-      final choice = await showDialog<bool>(
+      final choice = await showScopedDialog<bool>(
         context: context,
         barrierDismissible: false,
         builder: (dialogContext) {
           final colors = Theme.of(dialogContext).colorScheme;
-          final textTheme = Theme.of(dialogContext).textTheme;
-          final startFocus = FocusNode(debugLabel: 'IPTV empezar desde el principio');
-          final resumeFocus = FocusNode(debugLabel: 'IPTV continuar viendo');
-          return Dialog(
+          return AlertDialog(
             backgroundColor: colors.surfaceContainerHigh,
             shape: RoundedRectangleBorder(
               borderRadius: BorderRadius.circular(20),
               side: BorderSide(color: colors.outlineVariant, width: 1),
             ),
-            child: Padding(
-              padding: const EdgeInsets.fromLTRB(28, 24, 28, 22),
-              child: SizedBox(
-                width: 520,
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Row(children: [
-                      Icon(Icons.play_circle_outline_rounded, color: colors.primary, size: 28),
-                      const SizedBox(width: 12),
-                      Expanded(child: Text('Continuar viendo', style: textTheme.titleLarge?.copyWith(fontWeight: FontWeight.w800))),
-                    ]),
-                    const SizedBox(height: 14),
-                    Text('Este episodio tiene una reproducción anterior. ¿Cómo quieres verlo?', style: textTheme.bodyLarge),
-                    const SizedBox(height: 26),
-                    Row(children: [
-                      Expanded(child: _buildIptvResumeChoice(
-                        context: dialogContext,
-                        label: 'Empezar desde el principio',
-                        focusNode: startFocus,
-                        primary: false,
-                        onPressed: () => Navigator.of(dialogContext).pop(false),
-                      )),
-                      const SizedBox(width: 12),
-                      Expanded(child: _buildIptvResumeChoice(
-                        context: dialogContext,
-                        label: 'Continuar viendo',
-                        focusNode: resumeFocus,
-                        primary: true,
-                        autofocus: true,
-                        onPressed: () => Navigator.of(dialogContext).pop(true),
-                      )),
-                    ]),
-                  ],
+            title: Row(
+              children: [
+                Icon(Icons.play_circle_outline_rounded, color: colors.primary, size: 28),
+                const SizedBox(width: 12),
+                const Expanded(child: Text('Continuar viendo')),
+              ],
+            ),
+            content: const Text(
+              'Este episodio tiene una reproducción anterior. ¿Cómo quieres verlo?',
+            ),
+            actions: [
+              DialogActionButton(
+                autofocus: true,
+                onPressed: () => Navigator.of(dialogContext).pop(false),
+                label: 'Empezar desde el principio',
+                isPrimary: false,
+                style: TextButton.styleFrom(
+                  padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 14),
+                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
                 ),
               ),
-            ),
+              DialogActionButton(
+                onPressed: () => Navigator.of(dialogContext).pop(true),
+                label: 'Continuar viendo',
+                isPrimary: true,
+                style: FilledButton.styleFrom(
+                  padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 14),
+                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                ),
+              ),
+            ],
           );
         },
       );
