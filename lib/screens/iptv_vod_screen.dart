@@ -20,6 +20,7 @@ import '../media/media_kind.dart';
 import 'media_detail_screen.dart';
 import '../widgets/tv_spotlight_background.dart';
 import '../services/iptv_vod_catalog_service.dart';
+import '../services/iptv_vod_progress_store.dart';
 import 'livetv/vision_iptv_screen.dart' as vision_theme;
 
 class IptvVodScreen extends StatefulWidget {
@@ -41,6 +42,8 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
   List<String> _derivedGroups = const [];
   final Map<String, List<IptvVodItem>> _sortedGroupItems = {};
   final Map<String, int> _groupCounts = {};
+  Map<String, ({int offsetMs, int durationMs})> _vodProgress = const {};
+  List<IptvVodItem> _continueWatchingSeries = const [];
   final ValueNotifier<String> _selectedGroupNotifier = ValueNotifier<String>('__all__');
   String? _visibleCacheKey;
   List<IptvVodItem> _visibleCache = const [];
@@ -106,11 +109,13 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
   List<IptvVodItem> _itemsForGroup(String groupKey) {
     final cached = _sortedGroupItems[groupKey];
     if (cached != null) return cached;
-    final values = groupKey == '__all__'
-        ? _derivedAllItems
-        : _derivedAllItems.where((item) =>
-            (item.categoryName?.trim().isNotEmpty == true
-                ? item.categoryName!.trim() : 'Sin categoría') == groupKey).toList();
+    final values = switch (groupKey) {
+      '__all__' => _derivedAllItems,
+      '__continue_watching__' => _continueWatchingSeries,
+      _ => _derivedAllItems.where((item) =>
+          (item.categoryName?.trim().isNotEmpty == true
+              ? item.categoryName!.trim() : 'Sin categoría') == groupKey).toList(),
+    };
     final sorted = List<IptvVodItem>.unmodifiable(_sortItems(values));
     _sortedGroupItems[groupKey] = sorted;
     return sorted;
@@ -501,6 +506,7 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
   @override
   void initState() {
     super.initState();
+    unawaited(_refreshContinueWatchingProgress());
     _sortFocusNode.addListener(_onSortFocusChanged);
     _searchFocusNode.onKeyEvent = (node, event) {
       if (event is KeyDownEvent && event.logicalKey == LogicalKeyboardKey.arrowDown) {
@@ -517,6 +523,29 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
     unawaited(_refreshCatalogInBackgroundIfDue());
   }
 
+
+  Future<void> _refreshContinueWatchingProgress() async {
+    final progress = await IptvVodProgressStore().loadAllProgress();
+    if (!mounted) return;
+    final series = _derivedAllItems.where((item) {
+      if (item.kind != IptvVodKind.series) return false;
+      final episodePrefix = 'iptv:${item.stableKey}:episode:';
+      return progress.entries.any((entry) {
+        if (!entry.key.startsWith(episodePrefix)) return false;
+        final offset = entry.value.offsetMs;
+        final duration = entry.value.durationMs;
+        // A series belongs here while at least one episode is genuinely in
+        // progress. Completed (90%+) episodes alone do not keep it listed.
+        return offset > 0 && (duration <= 0 || offset / duration < 0.9);
+      });
+    }).toList(growable: false);
+    setState(() {
+      _vodProgress = progress;
+      _continueWatchingSeries = List.unmodifiable(_sortItems(series));
+      _sortedGroupItems.remove('__continue_watching__');
+      _visibleCacheKey = null;
+    });
+  }
 
   Future<void> _refreshCatalogInBackgroundIfDue() async {
     try {
@@ -829,7 +858,7 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
         }
         _visibleGridRow = _gridRowBeforeGroups;
       }
-      final order = <String>[if (_showAllGroup) '__all__', ..._derivedGroups];
+      final order = <String>[if (_showAllGroup) '__all__', if (_tab == 1) '__continue_watching__', ..._derivedGroups];
       _scheduleGroupPanelScroll(order);
       _groupPanelFocusNode.requestFocus();
     });
@@ -838,7 +867,7 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
   // The AppBar is only reachable from the first row of the group panel.
   // Its Down edge always returns to the first group, never to the poster grid.
   void _focusFirstGroupPanel() {
-    final order = <String>[if (_showAllGroup) '__all__', ..._derivedGroups];
+    final order = <String>[if (_showAllGroup) '__all__', if (_tab == 1) '__continue_watching__', ..._derivedGroups];
     if (order.isEmpty) return;
     final firstKey = order.first;
     final firstItem = _itemsForGroup(firstKey).firstOrNull;
@@ -940,6 +969,9 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
         iptvSeriesDetailsLoader: loadSeriesDetails,
       ),
     );
+    // Playback and the episode context menu persist progress while the detail
+    // route is open. Rebuild the dynamic group only after returning from it.
+    await _refreshContinueWatchingProgress();
   }
 
   Future<void> _openMovieDetails(IptvVodItem item, List<IptvVodItem> browseItems) async {
@@ -1103,6 +1135,7 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
     final next = _service.load(refresh: true);
     setState(() => _catalog = next);
     await next;
+    await _refreshContinueWatchingProgress();
   }
 
   Future<void> _configureGroups() async {
@@ -1243,7 +1276,7 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
             _prepareDerivedCatalog(snapshot.data ?? const <IptvVodItem>[]);
             final allItems = _derivedAllItems;
             final groups = _derivedGroups;
-            final groupOrder = <String>[if (_showAllGroup) '__all__', ...groups];
+            final groupOrder = <String>[if (_showAllGroup) '__all__', if (_tab == 1) '__continue_watching__', ...groups];
             final visibleItems = _visibleItemsForSelection();
             _currentVisibleItems = visibleItems;
             final selectedBase = _focusedItem != null && visibleItems.any((item) => item.stableKey == _focusedItem!.stableKey)
@@ -1546,11 +1579,16 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
                           itemCount: groupOrder.length,
                           itemBuilder: (context, groupIndex) {
                             final groupKey = groupOrder[groupIndex];
-                            final groupTitle = groupKey == '__all__'
-                                ? 'Todas las ${_tab == 0 ? 'películas' : 'series'}'
-                                : _displayVodName(groupKey);
-                            final count = groupKey == '__all__'
-                                ? allItems.length : (_groupCounts[groupKey] ?? 0);
+                            final groupTitle = switch (groupKey) {
+                              '__all__' => 'Todas las ${_tab == 0 ? 'películas' : 'series'}',
+                              '__continue_watching__' => 'Seguir viendo',
+                              _ => _displayVodName(groupKey),
+                            };
+                            final count = switch (groupKey) {
+                              '__all__' => allItems.length,
+                              '__continue_watching__' => _continueWatchingSeries.length,
+                              _ => _groupCounts[groupKey] ?? 0,
+                            };
                             return GestureDetector(
                               behavior: HitTestBehavior.opaque,
                               onTap: () { _focusGroupAt(groupOrder, groupIndex); _chooseSelectedGroup(groupOrder); },
