@@ -62,7 +62,8 @@ extension _VideoPlayerPlaybackPromptMethods on VideoPlayerScreenState {
     _setPlayerState(() {
       _episode.showPlayNextDialog = true;
       _episode.iptvAutoAdvanceAfterCompletion = autoPlayEnabled;
-      _episode.autoPlayCountdown.value = autoPlayEnabled && countdownSeconds > 0 ? countdownSeconds : -1;
+      _episode.autoPlayCountdown.value =
+          autoPlayEnabled && countdownSeconds > 0 ? countdownSeconds : -1;
     });
 
     if (isKeyboardMode) {
@@ -147,7 +148,8 @@ extension _VideoPlayerPlaybackPromptMethods on VideoPlayerScreenState {
       // already expired (or was configured as zero), this EOF is the moment
       // to perform the deferred transition.
       final decision = iptvNextEpisodeActionOnNaturalCompletion(
-        countdownActive: _episode.autoPlayTimer?.isActive == true && _episode.showPlayNextDialog,
+        countdownActive:
+            _episode.autoPlayTimer?.isActive == true && _episode.showPlayNextDialog,
       );
       if (decision == IptvNextEpisodePolicyAction.advance) {
         _episode.iptvAutoAdvanceAfterCompletion = false;
