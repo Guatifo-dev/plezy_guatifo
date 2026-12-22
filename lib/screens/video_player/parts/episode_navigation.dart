@@ -55,6 +55,7 @@ extension _VideoPlayerEpisodeNavigationMethods on VideoPlayerScreenState {
     // from EOF re-presents the Play Next prompt instead of parking on the
     // finished episode's last frame (#1867).
     final wasAtCompletion = _episode.completionLatch.triggered;
+    _episode.iptvAutoAdvanceAfterCompletion = false;
 
     _episode.autoPlayTimer?.cancel();
     _unfocusPlayNextPrompt();
