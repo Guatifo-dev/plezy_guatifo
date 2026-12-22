@@ -799,9 +799,10 @@ class _MediaDetailScreenState extends State<MediaDetailScreen>
     }
   }
 
-  /// The player route may return while its final stopped-progress report is
-  /// still settling. Retry only this episode's metadata read, then patch the
-  /// existing row in place: no season reload, episode-page reload or focus reset.
+  /// Refresh the played episode without reloading its season or disturbing
+  /// focus. The player route can return before the final stopped report reaches
+  /// the server, so a stale first read schedules bounded retries in the
+  /// background instead of delaying the rest of the detail refresh.
   Future<void> _refreshEpisodeAfterPlayback(
     MediaItem source, {
     required int previousOffsetMs,
@@ -812,28 +813,53 @@ class _MediaDetailScreenState extends State<MediaDetailScreen>
     final client = context.tryGetMediaClientForServer(ServerId(serverId));
     if (client == null) return;
 
+    try {
+      await Future.delayed(const Duration(milliseconds: 250));
+      if (!_canUseDetail) return;
+      final candidate = await client.fetchItem(source.id);
+      if (candidate == null || !_canUseDetail) return;
+      final offset = candidate.viewOffsetMs ?? 0;
+      if (candidate.isWatched || offset != previousOffsetMs) {
+        setStateIfMounted(() {
+          _patchItemEverywhere(source.globalKey, candidate);
+        });
+        return;
+      }
+      unawaited(_retryEpisodeRefreshAfterPlayback(
+        source,
+        client: client,
+        previousOffsetMs: previousOffsetMs,
+      ));
+    } catch (e) {
+      appLogger.d('Post-playback episode refresh failed for ${source.globalKey}', error: e);
+    }
+  }
+
+  Future<void> _retryEpisodeRefreshAfterPlayback(
+    MediaItem source, {
+    required MediaServerClient client,
+    required int previousOffsetMs,
+  }) async {
     const retryDelays = <Duration>[
-      Duration(milliseconds: 250),
       Duration(milliseconds: 400),
       Duration(milliseconds: 600),
     ];
-    try {
-      MediaItem? latest;
-      for (final delay in retryDelays) {
-        await Future.delayed(delay);
-        if (!_canUseDetail) return;
+    for (final delay in retryDelays) {
+      await Future.delayed(delay);
+      if (!_canUseDetail) return;
+      try {
         final candidate = await client.fetchItem(source.id);
-        if (candidate == null) continue;
-        latest = candidate;
+        if (candidate == null || !_canUseDetail) continue;
         final offset = candidate.viewOffsetMs ?? 0;
-        if (candidate.isWatched || offset > previousOffsetMs) break;
+        if (candidate.isWatched || offset != previousOffsetMs) {
+          setStateIfMounted(() {
+            _patchItemEverywhere(source.globalKey, candidate);
+          });
+          return;
+        }
+      } catch (e) {
+        appLogger.d('Post-playback episode retry failed for ${source.globalKey}', error: e);
       }
-      if (latest == null || !_canUseDetail) return;
-      setStateIfMounted(() {
-        _patchItemEverywhere(source.globalKey, latest!);
-      });
-    } catch (e) {
-      appLogger.d('Post-playback episode refresh failed for ${source.globalKey}', error: e);
     }
   }
 
