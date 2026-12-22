@@ -146,6 +146,15 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
     categories: _derivedGroups,
   );
 
+  List<String> _freshGroupOrder(List<String> candidate) {
+    final current = _groupOrderForCurrentTab();
+    if (candidate.length != current.length) return current;
+    for (var index = 0; index < current.length; index++) {
+      if (candidate[index] != current[index]) return current;
+    }
+    return candidate;
+  }
+
   List<IptvVodItem> _visibleItemsForSelection() {
     final key = '$_tab|$_sortMode|$_selectedGroup|$_searchQuery';
     if (_visibleCacheKey == key) return _visibleCache;
@@ -188,6 +197,7 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
   }
 
   void _focusGroupAt(List<String> order, int index) {
+    order = _freshGroupOrder(order);
     if (order.isEmpty || !_showGroups) return;
     _hasManuallySelectedGroup = true;
     final targetIndex = ((index % order.length) + order.length) % order.length;
@@ -390,6 +400,8 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
   }
 
   void _chooseSelectedGroup(List<String> order) {
+    order = _freshGroupOrder(order);
+    if (order.isEmpty) return;
     _hasManuallySelectedGroup = true;
     final key = order.contains(_selectedGroup) ? _selectedGroup : order.firstOrNull;
     if (key == null) return;
@@ -677,6 +689,11 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
       }
     });
     if (!selectionChanged) return;
+    if (previousOrder.length != nextOrder.length ||
+        List.generate(previousOrder.length, (index) => previousOrder[index])
+            .where((key) => nextOrder.indexOf(key) >= 0).length != previousOrder.length) {
+      _stopGroupRepeat();
+    }
     final item = replacementItem;
     if (item != null) _scheduleDetails(item);
     if (_showGroups) {
@@ -790,6 +807,8 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
         _focusedItem = item == null ? null : (_detailsCache[item.stableKey] ?? item);
       }
     });
+    _stopGroupRepeat();
+    _scheduleGroupPanelScroll(_groupOrderForCurrentTab());
     final prefs = await SharedPreferences.getInstance();
     await prefs.setBool(_showAllGroupPreferenceKey, next);
   }
