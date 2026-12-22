@@ -420,9 +420,13 @@ class MediaContextMenuState extends State<MediaContextMenu> {
         : menu.isCollection || menu.isPlaylist
         ? _buildListMenuActions(context, menu)
         : _buildItemMenuActions(context, menu);
-    for (var i = 0; i < widget.extraEntries.length; i++) {
-      final entry = widget.extraEntries[i];
-      menuActions.add(_MenuAction(value: 'extra_$i', icon: entry.icon, label: entry.label));
+    final isLocalIptvEpisode =
+        menu.mediaItem?.kind == MediaKind.episode && widget.onSetWatched != null;
+    if (!isLocalIptvEpisode) {
+      for (var i = 0; i < widget.extraEntries.length; i++) {
+        final entry = widget.extraEntries[i];
+        menuActions.add(_MenuAction(value: 'extra_$i', icon: entry.icon, label: entry.label));
+      }
     }
 
     final openedFromKeyboard = _openedFromKeyboard;
