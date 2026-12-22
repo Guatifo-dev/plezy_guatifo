@@ -1458,7 +1458,9 @@ class VideoPlayerScreenState extends State<VideoPlayerScreen>
       chromeController: _chromeController,
       isPromptOpen: () => _episode.showPlayNextDialog || _showStillWatchingPrompt,
       dismissPrompt: _dismissPlaybackPromptForBack,
-      backLeavesPrompt: () => _episode.showPlayNextDialog,
+      // IPTV Back dismisses the modal prompt and keeps the current stream
+      // playing; Plex retains its established Back-to-exit behavior.
+      backLeavesPrompt: () => _episode.showPlayNextDialog && widget.iptvVodUrl == null,
       isChromePresented: () =>
           _isPlayerInitialized && player != null && _firstFrame.uiReady.value && _chromeController.controlsPresented,
       // On phones a Back must exit the player even with the controls up
@@ -2397,7 +2399,8 @@ class VideoPlayerScreenState extends State<VideoPlayerScreen>
   Future<void> _handleBackButton({bool navigateHome = false}) async {
     final acceptedExit = _routeExitOperation;
     if (acceptedExit != null) return acceptedExit;
-    if (!navigateHome && _showStillWatchingPrompt) {
+    if (!navigateHome &&
+        ( _showStillWatchingPrompt || (widget.iptvVodUrl != null && _episode.showPlayNextDialog))) {
       _dismissPlaybackPromptForBack();
       return;
     }
