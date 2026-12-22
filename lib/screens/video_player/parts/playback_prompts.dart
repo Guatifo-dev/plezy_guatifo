@@ -231,6 +231,7 @@ extension _VideoPlayerPlaybackPromptMethods on VideoPlayerScreenState {
       }
 
       _logVideoCompleted(serverStopped ? 'action=presentNext prompt serverStopped' : 'action=presentNext prompt');
+      _chromeController.setSuppressed(widget.iptvVodUrl != null);
       _setPlayerState(() {
         _episode.showPlayNextDialog = true;
         _episode.autoPlayCountdown.value = autoPlayEnabled ? countdownSeconds : -1;
@@ -372,6 +373,7 @@ extension _VideoPlayerPlaybackPromptMethods on VideoPlayerScreenState {
     final countdown = presentation == PlayNextRetryPresentation.countdown;
     if (countdown) _episode.playNextTransientRetryCount++;
 
+    _chromeController.setSuppressed(widget.iptvVodUrl != null);
     _setPlayerState(() {
       _episode.showPlayNextDialog = true;
       // Deliberately not [SettingsService.playNextCountdown]: this countdown
@@ -416,6 +418,7 @@ extension _VideoPlayerPlaybackPromptMethods on VideoPlayerScreenState {
     }
 
     final remaining = countdown == 0 ? 1 : countdown;
+    _chromeController.setSuppressed(widget.iptvVodUrl != null);
     _setPlayerState(() {
       _episode.showPlayNextDialog = true;
       _episode.autoPlayCountdown.value = remaining;
