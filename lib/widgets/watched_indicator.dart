@@ -67,6 +67,8 @@ class WatchedIndicator extends StatelessWidget {
   /// visibility updates reactively with the caller's rebuilds.
   final bool? showUnwatchedCount;
   final Color? progressColor;
+  /// Optional surface-owned watched state, used by local IPTV progress.
+  final bool? isWatchedOverride;
 
   const WatchedIndicator({
     super.key,
@@ -74,6 +76,7 @@ class WatchedIndicator extends StatelessWidget {
     this.size = WatchedIndicatorSize.standard,
     this.showUnwatchedCount,
     this.progressColor,
+    this.isWatchedOverride,
   });
 
   @override
@@ -89,7 +92,7 @@ class WatchedIndicator extends StatelessWidget {
         : null;
     // Episodes at or beyond 90% are considered watched for their thumbnail,
     // even if the server has not yet flipped Plex's viewCount flag.
-    final isNearCompleteEpisode = progressRatio != null && progressRatio >= 0.9;
+    final isNearCompleteEpisode = isWatchedOverride ?? (progressRatio != null && progressRatio >= 0.9);
     final unwatched = item.unwatchedCount;
     final barRadius = BorderRadius.only(
       bottomLeft: Radius.circular(size.barRadius),

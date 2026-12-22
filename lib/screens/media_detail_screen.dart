@@ -1029,6 +1029,18 @@ class _MediaDetailScreenState extends State<MediaDetailScreen>
     });
   }
 
+  /// Refresh only the episode whose IPTV player route just returned. The
+  /// store waits for queued writes, so this snapshot includes the terminal
+  /// position saved by the player before the detail UI is repainted.
+  Future<void> _reloadIptvEpisodeProgress(String episodeId) async {
+    final progress = await IptvVodProgressStore().loadProgress(episodeId);
+    if (!_canUseDetail) return;
+    _iptvEpisodeProgressFutures[episodeId] = Future.value(progress);
+    _tvDetailRailKey.currentState?.refreshIptvEpisodeProgress(episodeId);
+    setStateIfMounted(() {});
+    debugPrint('[IPTV VOD DIAG] DETAIL_REFRESH id=$episodeId offsetMs=${progress.offsetMs} durationMs=${progress.durationMs}');
+  }
+
   Future<void> _loadIptvVodProgress() async {
     final offset = await IptvVodProgressStore().loadOffset(widget.metadata.id);
     if (!_canUseDetail) return;
@@ -3328,6 +3340,10 @@ class _MediaDetailScreenState extends State<MediaDetailScreen>
                         ? (ratio != null && ratio < 0.9 ? ratio : null)
                         : -1)
                     : null,
+                iptvWatched: progress != null &&
+                    progress.offsetMs > 0 &&
+                    progress.durationMs > 0 &&
+                    progress.offsetMs / progress.durationMs >= 0.9,
                 iptvPlayedMinutes: progress != null && progress.offsetMs > 0
                     ? progress.offsetMs ~/ 60000
                     : null,
@@ -4783,8 +4799,7 @@ class _MediaDetailScreenState extends State<MediaDetailScreen>
     // Invalidate that episode's cached future when returning so the thumbnail
     // reads the offset just persisted by the IPTV player.
     if (!_canUseDetail) return;
-    _iptvEpisodeProgressFutures.remove(episode.id);
-    setState(() {});
+    await _reloadIptvEpisodeProgress(episode.id);
   }
 
   Widget _buildIptvVodPlaceholderActions(MediaItem metadata, double posterWidth) {

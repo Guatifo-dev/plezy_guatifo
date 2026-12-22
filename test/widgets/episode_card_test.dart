@@ -1,5 +1,6 @@
 import 'package:drift/native.dart';
 import 'package:flutter/material.dart';
+import 'package:material_symbols_icons/symbols.dart';
 import 'package:flutter/semantics.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:plezy/database/app_database.dart';
@@ -112,6 +113,22 @@ void main() {
     expect(find.descendant(of: metadataWrap, matching: find.text('EAC3 5.1')), findsOneWidget);
   });
 
+  testWidgets('local IPTV watched state shows the green check on the episode thumbnail', (tester) async {
+    final episode = testMediaItem(
+      id: 'iptv_watched_episode',
+      backend: MediaBackend.plex,
+      kind: MediaKind.episode,
+      title: 'Nearly Finished',
+      index: 6,
+      durationMs: 100 * 60 * 1000,
+      viewCount: 0,
+    );
+
+    await _pumpEpisodeCard(tester, episode, iptvWatched: true);
+
+    expect(find.byIcon(Symbols.check_rounded), findsOneWidget);
+  });
+
   testWidgets('downloaded episode shows the resume progress bar', (tester) async {
     final episode = testMediaItem(
       id: 'resumable_episode',
@@ -129,7 +146,7 @@ void main() {
   });
 }
 
-Future<void> _pumpEpisodeCard(WidgetTester tester, MediaItem episode) async {
+Future<void> _pumpEpisodeCard(WidgetTester tester, MediaItem episode, {bool iptvWatched = false}) async {
   final db = AppDatabase.forTesting(NativeDatabase.memory());
   PlexApiCache.initialize(db);
   JellyfinApiCache.initialize(db);
@@ -156,7 +173,7 @@ Future<void> _pumpEpisodeCard(WidgetTester tester, MediaItem episode) async {
           home: Scaffold(
             body: SizedBox(
               width: 360,
-              child: EpisodeCard(episode: episode, isOffline: true, onTap: () {}),
+              child: EpisodeCard(episode: episode, isOffline: true, iptvWatched: iptvWatched, onTap: () {}),
             ),
           ),
         ),

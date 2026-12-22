@@ -540,6 +540,22 @@ class TvBrowseRailState extends State<TvBrowseRail> with TickerProviderStateMixi
 
   bool get hasRailFocus => _focusNode.hasFocus;
 
+  /// Rebuild only the memoized card for an IPTV episode whose local progress
+  /// changed. The card keeps its existing GlobalKey, focus state and artwork
+  /// subtree; only its FutureBuilder is recreated to read the new snapshot.
+  void refreshIptvEpisodeProgress(String episodeId) {
+    if (!mounted || widget.iptvProgressForEpisode == null) return;
+    var evicted = false;
+    for (final hub in widget.hubs) {
+      final itemIndex = hub.items.indexWhere((item) => item.id == episodeId);
+      if (itemIndex < 0) continue;
+      final memoIndex = itemIndex + _leadingCountFor(hub);
+      _cardMemos[_hubKey(hub)]?.remove(memoIndex);
+      evicted = true;
+    }
+    if (evicted) setState(() {});
+  }
+
   /// Use the same poster geometry as the real MediaCard. Already-mounted
   /// neighbours have their own image loaders and need no extra poster request.
   ({double width,double height,bool mixed})? unmountedPosterGeometry(MediaHub hub,MediaItem item){

@@ -40,6 +40,8 @@ class EpisodeCard extends StatefulWidget {
   final FocusNode? focusNode;
   final VoidCallback? onNavigateUp;
   final double? iptvProgress;
+  /// Whether this IPTV episode has reached the local 90% watched threshold.
+  final bool iptvWatched;
   /// Accumulated local IPTV VOD playback time, in whole minutes.
   final int? iptvPlayedMinutes;
 
@@ -56,6 +58,7 @@ class EpisodeCard extends StatefulWidget {
     this.focusNode,
     this.onNavigateUp,
     this.iptvProgress,
+    this.iptvWatched = false,
     this.iptvPlayedMinutes,
   });
 
@@ -220,7 +223,11 @@ class _EpisodeCardState extends State<EpisodeCard> with ContextMenuTapMixin<Epis
                           ),
 
                           Positioned.fill(
-                            child: WatchedIndicator(item: episode, size: WatchedIndicatorSize.compact),
+                            child: WatchedIndicator(
+                              item: episode,
+                              size: WatchedIndicatorSize.compact,
+                              isWatchedOverride: widget.iptvWatched ? true : null,
+                            ),
                           ),
 
                           // IPTV progress is loaded from the same local resume

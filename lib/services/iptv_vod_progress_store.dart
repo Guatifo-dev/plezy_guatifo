@@ -60,8 +60,9 @@ class IptvVodProgressStore {
       }
       final offset = (entry['offsetMs'] as num?)?.toInt() ?? 0;
       final duration = (entry['durationMs'] as num?)?.toInt() ?? 0;
-      final valid = offset > 0 && duration >= 0 &&
-          !(duration > 0 && (offset >= duration || offset / duration >= 0.9));
+      // Keep near-complete offsets available to the thumbnail UI so it can
+      // render the watched check. Resume lookup applies its own 90% cutoff.
+      final valid = offset > 0 && duration >= 0;
       debugPrint('[IPTV VOD DIAG] LOAD_PROGRESS id=$itemId offsetMs=$offset durationMs=$duration valid=$valid');
       if (!valid) return (offsetMs: 0, durationMs: duration);
       return (offsetMs: offset, durationMs: duration);
@@ -84,16 +85,13 @@ class IptvVodProgressStore {
         final raw = prefs.getString(_key);
         if (raw != null) values = Map<String, dynamic>.from(jsonDecode(raw) as Map);
       } catch (_) {}
-      if (durationMs > 0 &&
-          (offsetMs >= durationMs || offsetMs / durationMs >= 0.9)) {
-        values.remove(itemId);
-      } else {
-        values[itemId] = {
-          'offsetMs': offsetMs,
-          'durationMs': durationMs,
-          'updatedAt': DateTime.now().millisecondsSinceEpoch,
-        };
-      }
+      // Retain the final offset for the watched-check UI. loadOffset()
+      // independently suppresses resume points at or above 90%.
+      values[itemId] = {
+        'offsetMs': offsetMs,
+        'durationMs': durationMs,
+        'updatedAt': DateTime.now().millisecondsSinceEpoch,
+      };
       final persisted = await prefs.setString(_key, jsonEncode(values));
       debugPrint('[IPTV VOD DIAG] SAVE id=$itemId offsetMs=$offsetMs durationMs=$durationMs persisted=$persisted storedIds=${values.keys.toList()}');
     });

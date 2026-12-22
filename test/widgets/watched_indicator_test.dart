@@ -52,6 +52,22 @@ void main() {
     expect(check.color, Colors.white);
   });
 
+  testWidgets('local IPTV watched override shows the green watched check', (tester) async {
+    final episode = testMediaItem(
+      id: 'iptv-local-watched',
+      kind: MediaKind.episode,
+      durationMs: 100000,
+      viewCount: 0,
+    );
+
+    await pump(tester, WatchedIndicator(item: episode, isWatchedOverride: true));
+
+    expect(find.byIcon(Symbols.check_rounded), findsOneWidget);
+    expect(find.byType(MediaProgressBar), findsNothing);
+    final check = tester.widget<Icon>(find.byIcon(Symbols.check_rounded));
+    expect(check.color, Colors.white);
+  });
+
   testWidgets('episode progress below 90 percent keeps the progress bar', (tester) async {
     final episode = testMediaItem(
       id: 'episode-89',
