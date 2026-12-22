@@ -31,4 +31,16 @@ void main() {
     expect(progress.durationMs, 100000);
     expect(progress.offsetMs / progress.durationMs, greaterThanOrEqualTo(0.9));
   });
+
+  test('restarting an episode clears its old watched marker', () async {
+    final store = IptvVodProgressStore();
+
+    await store.save('episode-rewatch', 90000, 100000);
+    await store.clear('episode-rewatch');
+
+    expect(await store.loadOffset('episode-rewatch'), 0);
+    final progress = await store.loadProgress('episode-rewatch');
+    expect(progress.offsetMs, 0);
+    expect(progress.durationMs, 0);
+  });
 }

@@ -73,6 +73,27 @@ class IptvVodProgressStore {
     }
   }
 
+  /// Remove a saved resume/completion marker when the viewer explicitly
+  /// chooses to restart an episode from the beginning.
+  Future<void> clear(String itemId) {
+    if (itemId.isEmpty) return Future<void>.value();
+
+    final write = _pendingWrites.then((_) async {
+      final prefs = await SharedPreferences.getInstance();
+      Map<String, dynamic> values = {};
+      try {
+        final raw = prefs.getString(_key);
+        if (raw != null) values = Map<String, dynamic>.from(jsonDecode(raw) as Map);
+      } catch (_) {}
+      values.remove(itemId);
+      final persisted = await prefs.setString(_key, jsonEncode(values));
+      debugPrint('[IPTV VOD DIAG] CLEAR id=$itemId persisted=$persisted');
+    });
+
+    _pendingWrites = write.then<void>((_) {}, onError: (Object error, StackTrace stack) {});
+    return write;
+  }
+
   Future<void> save(String itemId, int offsetMs, int durationMs) {
     if (itemId.isEmpty || durationMs < 0 || offsetMs <= 0) {
       debugPrint('[IPTV VOD DIAG] SAVE_SKIPPED id=$itemId offsetMs=$offsetMs durationMs=$durationMs');

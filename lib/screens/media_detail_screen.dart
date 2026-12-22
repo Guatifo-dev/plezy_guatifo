@@ -4783,7 +4783,7 @@ class _MediaDetailScreenState extends State<MediaDetailScreen>
       return;
     }
     final store = IptvVodProgressStore();
-    final previousProgress = await store.loadProgress(episode.id);
+    var previousProgress = await store.loadProgress(episode.id);
     final offset = await store.loadOffset(episode.id);
     if (!_canUseDetail) return;
     var startOffset = 0;
@@ -4872,7 +4872,23 @@ class _MediaDetailScreenState extends State<MediaDetailScreen>
       );
       continueFocusNode.dispose();
       if (!_canUseDetail || continueFromOffset == null) return;
-      if (continueFromOffset == true) startOffset = offset;
+      if (continueFromOffset == true) {
+        startOffset = offset;
+      } else {
+        await store.clear(episode.id);
+        previousProgress = (offsetMs: 0, durationMs: 0);
+        _iptvEpisodeProgressFutures[episode.id] = Future.value(previousProgress);
+        setStateIfMounted(() {});
+      }
+    } else if (previousProgress.durationMs > 0 &&
+        previousProgress.offsetMs / previousProgress.durationMs >= 0.9) {
+      // A completed episode starts from zero without showing the resume
+      // dialog. Clear its watched marker before replay so a short rewatch
+      // cannot leave the old green check behind.
+      await store.clear(episode.id);
+      previousProgress = (offsetMs: 0, durationMs: 0);
+      _iptvEpisodeProgressFutures[episode.id] = Future.value(previousProgress);
+      setStateIfMounted(() {});
     }
     await Navigator.of(context).push(MaterialPageRoute<bool>(
       builder: (_) => VideoPlayerScreen(
