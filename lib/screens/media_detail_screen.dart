@@ -4375,7 +4375,7 @@ class _MediaDetailScreenState extends State<MediaDetailScreen>
   ) {
     final size = MediaQuery.sizeOf(context);
     final detailHubs = metadata.isMovie ? const <MediaHub>[] : _tvDetailHubs(metadata);
-    if (widget.initialEpisodeId != null && !_initialEpisodePagingDone) {
+    if (_initialEpisodeTargetId != null && !_initialEpisodePagingDone) {
       _maybeLoadMoreForInitialEpisode();
     }
     final hideSpoilers = SettingsService.instance.read(SettingsService.hideSpoilers);
