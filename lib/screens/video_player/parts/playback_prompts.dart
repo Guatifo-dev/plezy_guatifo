@@ -142,12 +142,12 @@ extension _VideoPlayerPlaybackPromptMethods on VideoPlayerScreenState {
               dismissed: _episode.iptvNextEpisodeDismissed,
             ) ==
             IptvNextEpisodePolicyAction.keepCurrentEpisode) {
-      // The viewer dismissed the early prompt, so EOF must not leave the
-      // finished player chrome visible. Suppress it at the terminal frame:
-      // Back then exits directly instead of first hiding the OSD over black.
-      _chromeController.setSuppressed(true);
+      // The viewer dismissed the early prompt, so natural EOF is a decision
+      // to return to the series page, not to park on the finished player frame.
+      // Use the same route-exit path as other completed items with no next item.
       _episode.completionLatch.latch();
-      _logVideoCompleted('iptvPromptDismissed');
+      _logVideoCompleted('iptvPromptDismissed; action=returnToSeries');
+      unawaited(_handleBackButton());
       return;
     }
     if (!_canNavigateMediaItems()) {
