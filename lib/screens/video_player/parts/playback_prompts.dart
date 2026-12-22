@@ -142,9 +142,17 @@ extension _VideoPlayerPlaybackPromptMethods on VideoPlayerScreenState {
     // playing. Defer the actual transition until this natural EOF instead of
     // cutting the remaining seconds off when the countdown reaches zero.
     if (widget.iptvVodUrl != null && _episode.iptvAutoAdvanceAfterCompletion) {
-      _episode.iptvAutoAdvanceAfterCompletion = false;
-      _logVideoCompleted('action=iptvDeferredAutoplay');
-      unawaited(_playNext());
+      _episode.iptvNaturalCompletionReached = true;
+      // If the configured countdown is still visible, let it finish. If it
+      // already expired (or was configured as zero), this EOF is the moment
+      // to perform the deferred transition.
+      if (_episode.autoPlayTimer?.isActive != true || !_episode.showPlayNextDialog) {
+        _episode.iptvAutoAdvanceAfterCompletion = false;
+        _logVideoCompleted('action=iptvDeferredAutoplay');
+        unawaited(_playNext());
+      } else {
+        _logVideoCompleted('action=iptvAwaitingPromptCountdown');
+      }
       return;
     }
 
@@ -264,14 +272,19 @@ extension _VideoPlayerPlaybackPromptMethods on VideoPlayerScreenState {
       if (nextCountdown <= 0) {
         timer.cancel();
         if (widget.iptvVodUrl != null && _episode.iptvAutoAdvanceAfterCompletion) {
-          // The early IPTV prompt is only a heads-up. Hide it now, but keep
-          // the current stream playing until its own completion event.
-          _unfocusPlayNextPrompt();
-          _setPlayerState(() {
-            _episode.showPlayNextDialog = false;
-            _episode.autoPlayCountdown.value = -1;
-          });
-          appLogger.i('IPTV next-episode countdown expired; waiting for natural EOF');
+          if (_episode.iptvNaturalCompletionReached) {
+            _episode.iptvAutoAdvanceAfterCompletion = false;
+            _playNext();
+          } else {
+            // The early IPTV prompt is only a heads-up. Hide it now, but keep
+            // the current stream playing until its own completion event.
+            _unfocusPlayNextPrompt();
+            _setPlayerState(() {
+              _episode.showPlayNextDialog = false;
+              _episode.autoPlayCountdown.value = -1;
+            });
+            appLogger.i('IPTV next-episode countdown expired; waiting for natural EOF');
+          }
         } else {
           _playNext();
         }
@@ -406,6 +419,7 @@ extension _VideoPlayerPlaybackPromptMethods on VideoPlayerScreenState {
       // Cancel/Back dismisses the early prompt and opts out of autoplay for
       // this episode. Keep the player and current stream untouched.
       _episode.iptvAutoAdvanceAfterCompletion = false;
+      _episode.iptvNaturalCompletionReached = false;
       _setPlayerState(() {
         _episode.showPlayNextDialog = false;
         _episode.autoPlayCountdown.value = -1;
