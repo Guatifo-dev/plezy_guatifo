@@ -62,7 +62,6 @@ extension _VideoPlayerPlaybackPromptMethods on VideoPlayerScreenState {
       'IPTV next-episode prompt: showing with '
       '${((currentDurationMs - currentPositionMs) / 1000).round()}s remaining',
     );
-    if (widget.iptvVodUrl != null) _chromeController.hide(ignoreHolds: true);
     _setPlayerState(() {
       _episode.showPlayNextDialog = true;
       _episode.iptvAutoAdvanceAfterCompletion = autoPlayEnabled;
@@ -137,7 +136,12 @@ extension _VideoPlayerPlaybackPromptMethods on VideoPlayerScreenState {
       sleepTimerService.notifyVideoCompleted();
       return;
     }
-    if (widget.iptvVodUrl != null && _episode.iptvNextEpisodeDismissed) {
+    if (widget.iptvVodUrl != null &&
+        iptvNextEpisodeActionOnNaturalCompletion(
+              countdownActive: _episode.autoPlayTimer?.isActive == true && _episode.showPlayNextDialog,
+              dismissed: _episode.iptvNextEpisodeDismissed,
+            ) ==
+            IptvNextEpisodePolicyAction.keepCurrentEpisode) {
       _episode.completionLatch.latch();
       _logVideoCompleted('iptvPromptDismissed');
       return;
