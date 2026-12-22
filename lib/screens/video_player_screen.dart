@@ -2393,9 +2393,9 @@ class VideoPlayerScreenState extends State<VideoPlayerScreen>
   /// player, not the room: the room stops waiting for this user, and a host's
   /// media stops for everyone.
   ///
-  /// Still Watching interrupts an item mid-play, so Back only answers it. The
-  /// Play Next prompt stands for a finished item, so Back leaves (#2686);
-  /// the exit's shutdown cancels its countdown before any await.
+  /// Still Watching interrupts an item mid-play, so Back only answers it.
+  /// A completed Plex Play Next prompt leaves the player (#2686); IPTV's early
+  /// prompt is different: Back dismisses it and keeps the current stream alive.
   Future<void> _handleBackButton({bool navigateHome = false}) async {
     final acceptedExit = _routeExitOperation;
     if (acceptedExit != null) return acceptedExit;
