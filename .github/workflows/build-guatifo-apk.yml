@@ -100,13 +100,7 @@ jobs:
       - name: Generate localized strings
         run: dart run slang
 
-      - name: Test IPTV VOD progress, watched check and in-place rail refresh
-        run: >
-          flutter test
-          test/services/iptv_vod_progress_store_test.dart
-          test/widgets/episode_card_test.dart
-          test/widgets/watched_indicator_test.dart
-          test/widgets/tv_browse_rail_iptv_progress_test.dart
+
 
       - name: Configure persistent release signing
         env:
@@ -217,6 +211,14 @@ jobs:
           launcher.save(Path("assets/plezyvision_about.png"))
           print("Generated 5 transparent launcher icons and 3 centered 16:9 banners")
           PY
+
+      - name: Test IPTV VOD progress, watched check and in-place rail refresh
+        run: >
+          flutter test
+          test/services/iptv_vod_progress_store_test.dart
+          test/widgets/episode_card_test.dart
+          test/widgets/watched_indicator_test.dart
+          test/widgets/tv_browse_rail_iptv_progress_test.dart
 
       - name: Build release APK (persistent signing)
         env:
