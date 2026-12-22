@@ -35,6 +35,38 @@ void main() {
     expect(find.byIcon(Symbols.check_rounded), findsOneWidget);
   });
 
+  testWidgets('episode progress at 90 percent shows a green watched check instead of a progress bar', (tester) async {
+    final episode = testMediaItem(
+      id: 'episode-90',
+      kind: MediaKind.episode,
+      durationMs: 100000,
+      viewOffsetMs: 90000,
+      viewCount: 0,
+    );
+
+    await pump(tester, WatchedIndicator(item: episode));
+
+    expect(find.byIcon(Symbols.check_rounded), findsOneWidget);
+    expect(find.byType(MediaProgressBar), findsNothing);
+    final check = tester.widget<Icon>(find.byIcon(Symbols.check_rounded));
+    expect(check.color, Colors.white);
+  });
+
+  testWidgets('episode progress below 90 percent keeps the progress bar', (tester) async {
+    final episode = testMediaItem(
+      id: 'episode-89',
+      kind: MediaKind.episode,
+      durationMs: 100000,
+      viewOffsetMs: 89999,
+      viewCount: 0,
+    );
+
+    await pump(tester, WatchedIndicator(item: episode));
+
+    expect(find.byIcon(Symbols.check_rounded), findsNothing);
+    expect(find.byType(MediaProgressBar), findsOneWidget);
+  });
+
   testWidgets('hides only the checkmark when watched indicators are off (#1998)', (tester) async {
     await SettingsService.instance.write(SettingsService.showWatchedIndicators, false);
     final partiallyWatchedShow = testMediaItem(id: 'show', kind: MediaKind.show, leafCount: 10, viewedLeafCount: 4);
