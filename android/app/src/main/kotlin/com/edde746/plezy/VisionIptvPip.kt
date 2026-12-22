@@ -39,6 +39,8 @@ internal class VisionIptvPip(private val activity:Activity){
     private var large=false
     private var currentGeneration=0
     private var controlsHint:TextView?=null
+    private var videoTexture:TextureView?=null
+    private var videoAspect=16f/9f
     private fun updateDecoration(){
         val frame=overlay?:return
         val root=frame.parent as? FrameLayout?:return
@@ -48,7 +50,11 @@ internal class VisionIptvPip(private val activity:Activity){
         params.gravity=(if(corner%2==0)Gravity.LEFT else Gravity.RIGHT) or (if(corner<2)Gravity.TOP else Gravity.BOTTOM)
         val x=(root.width*0.025f).toInt();val y=(root.height*0.045f).toInt()
         params.setMargins(x,y,x,y);frame.layoutParams=params
+        val fitWidth=minOf(width,(params.height*videoAspect).toInt()).coerceAtLeast(1)
+        val fitHeight=minOf(params.height,(width/videoAspect).toInt()).coerceAtLeast(1)
+        videoTexture?.layoutParams=FrameLayout.LayoutParams(fitWidth,fitHeight,Gravity.CENTER)
         border?.background=GradientDrawable().apply{setColor(Color.TRANSPARENT);setStroke((activity.resources.displayMetrics.density*3).toInt().coerceAtLeast(2),if(focused||moving)focusColor else Color.WHITE)}
+        controlsHint?.text="OK: audio IPTV ${if(audioEnabled)"activado" else "desactivado"}  ·  ←/→: mover  ·  ↑/↓: tamaño  ·  Atrás: salir"
         controlsHint?.visibility=if(focused)View.VISIBLE else View.GONE
     }
     private fun enterFocus(){
@@ -57,15 +63,17 @@ internal class VisionIptvPip(private val activity:Activity){
     }
     private fun leaveFocus(){
         val frame=overlay?:return
+        val hadAudio=audioEnabled
         audioEnabled=false;player?.volume=0f;focused=false
+        if(hadAudio)events?.invokeMethod("audioChanged",mapOf("generation" to currentGeneration,"enabled" to false))
         frame.clearFocus();frame.isFocusable=false;frame.isFocusableInTouchMode=false
         updateDecoration();events?.invokeMethod("focusReleased",currentGeneration)
     }
     private fun handleFocusedKey(keyCode:Int):Boolean{
         when(keyCode){
-            KeyEvent.KEYCODE_DPAD_CENTER,KeyEvent.KEYCODE_ENTER,KeyEvent.KEYCODE_NUMPAD_ENTER->{audioEnabled=!audioEnabled;player?.volume=if(audioEnabled)1f else 0f;updateDecoration();return true}
-            KeyEvent.KEYCODE_DPAD_LEFT->{corner=if(corner%2==0)corner+1 else corner-1;updateDecoration();return true}
-            KeyEvent.KEYCODE_DPAD_RIGHT->{corner=if(corner%2==0)corner+1 else corner-1;updateDecoration();return true}
+            KeyEvent.KEYCODE_DPAD_CENTER,KeyEvent.KEYCODE_ENTER,KeyEvent.KEYCODE_NUMPAD_ENTER->{audioEnabled=!audioEnabled;player?.volume=if(audioEnabled)1f else 0f;events?.invokeMethod("audioChanged",mapOf("generation" to currentGeneration,"enabled" to audioEnabled));updateDecoration();return true}
+            KeyEvent.KEYCODE_DPAD_LEFT->{corner=(corner+3)%4;updateDecoration();return true}
+            KeyEvent.KEYCODE_DPAD_RIGHT->{corner=(corner+1)%4;updateDecoration();return true}
             KeyEvent.KEYCODE_DPAD_UP,KeyEvent.KEYCODE_DPAD_DOWN->{large=!large;updateDecoration();return true}
             KeyEvent.KEYCODE_BACK,KeyEvent.KEYCODE_ESCAPE->{leaveFocus();return true}
         }
@@ -98,6 +106,7 @@ internal class VisionIptvPip(private val activity:Activity){
         val root=activity.findViewById<FrameLayout>(android.R.id.content)
         val frame=FrameLayout(activity).apply{setBackgroundColor(Color.BLACK);isClickable=true;isFocusable=false}
         val texture=TextureView(activity)
+        videoTexture=texture
         frame.addView(texture,FrameLayout.LayoutParams(-1,-1,Gravity.CENTER))
         val width=(root.width*0.30f).toInt().coerceAtLeast(160)
         val height=width*9/16
@@ -122,9 +131,8 @@ internal class VisionIptvPip(private val activity:Activity){
                 if(player!==p||videoSize.width<=0||videoSize.height<=0)return
                 val aspect=videoSize.width*videoSize.pixelWidthHeightRatio/videoSize.height
                 if(!aspect.isFinite()||aspect<=0)return
-                val w=minOf(width,(height*aspect).toInt()).coerceAtLeast(1)
-                val h=minOf(height,(width/aspect).toInt()).coerceAtLeast(1)
-                texture.layoutParams=FrameLayout.LayoutParams(w,h,Gravity.CENTER)
+                videoAspect=aspect
+                updateDecoration()
             }
         })
         val item=MediaItem.Builder().setUri(url)
@@ -144,6 +152,6 @@ internal class VisionIptvPip(private val activity:Activity){
         val old=player;player=null
         try{old?.release()}catch(_:Exception){}
         overlay?.let{(it.parent as? android.view.ViewGroup)?.removeView(it)}
-        overlay=null;border=null;controlsHint=null;focused=false;audioEnabled=false;large=false
+        overlay=null;border=null;controlsHint=null;videoTexture=null;focused=false;audioEnabled=false;large=false;videoAspect=16f/9f
     }
 }

@@ -1041,6 +1041,7 @@ class VideoPlayerScreenState extends State<VideoPlayerScreen>
   bool _pipInitialized = false;
   int _visionIptvPipGeneration = 0;
   bool _visionIptvPipActive = false;
+  double? _visionIptvPipSavedPlexVolume;
   Timer? _visionIptvPipDeadline;
   ShaderService? _shaderService;
   AmbientLightingService? _ambientLightingService;
