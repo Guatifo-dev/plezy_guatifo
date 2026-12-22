@@ -49,6 +49,19 @@ void main() {
     });
   });
 
+  test('saves and removes multiple episodes in one batch', () async {
+    final store = IptvVodProgressStore();
+
+    await store.saveMany({'episode-a': 100000, 'episode-b': 65000});
+    expect(await store.loadAllProgress(), {
+      'episode-a': (offsetMs: 100000, durationMs: 100000),
+      'episode-b': (offsetMs: 65000, durationMs: 65000),
+    });
+
+    await store.removeMany(['episode-a', 'episode-b']);
+    expect(await store.loadAllProgress(), isEmpty);
+  });
+
   test('removes an episode progress entry when marked unwatched', () async {
     final store = IptvVodProgressStore();
 

@@ -259,6 +259,10 @@ class MediaContextMenu extends StatefulWidget {
   /// Extra entries appended after the standard actions.
   final List<MediaMenuExtraEntry> extraEntries;
 
+  /// Hides the generic server-backed watched actions when the caller provides
+  /// surface-owned alternatives (for example, IPTV seasons). 
+  final bool hideWatchActions;
+
   const MediaContextMenu({
     super.key,
     required this.item,
@@ -273,6 +277,7 @@ class MediaContextMenu extends StatefulWidget {
     this.collectionId,
     this.isOffline = false,
     this.extraEntries = const [],
+    this.hideWatchActions = false,
   });
 
   @override
@@ -669,9 +674,9 @@ class MediaContextMenuState extends State<MediaContextMenu> {
       // screens, so surface it here whenever the screen wires up onPlayTrailer.
       if (widget.onPlayTrailer != null)
         _MenuAction(value: 'play_trailer', icon: Symbols.theaters_rounded, label: t.tooltips.playTrailer),
-      if (!isWatched || isPartiallyWatched || hasActiveProgress)
+      if (!widget.hideWatchActions && (!isWatched || isPartiallyWatched || hasActiveProgress))
         _MenuAction(value: 'watch', icon: Symbols.check_circle_outline_rounded, label: t.mediaMenu.markAsWatched),
-      if (isWatched || isPartiallyWatched || hasActiveProgress)
+      if (!widget.hideWatchActions && (isWatched || isPartiallyWatched || hasActiveProgress))
         _MenuAction(value: 'unwatch', icon: Symbols.remove_circle_outline_rounded, label: t.mediaMenu.markAsUnwatched),
       if (widget.isInContinueWatching && menu.canRemoveFromContinueWatching)
         _MenuAction(
@@ -932,7 +937,6 @@ class MediaContextMenuState extends State<MediaContextMenu> {
         if (localHandler != null) {
           await localHandler(mediaItem, watched);
           if (context.mounted) {
-            showAppSnackBar(context, watched ? t.messages.markedAsWatched : t.messages.markedAsUnwatched);
             _notifyRefresh(mediaItem);
           }
         } else {
@@ -1047,7 +1051,6 @@ class MediaContextMenuState extends State<MediaContextMenu> {
       // Queue for later sync — the offline provider emits the WatchStateEvent.
       await WatchActions.setWatched(context, item, watched: watched, offline: true);
       if (context.mounted) {
-        showAppSnackBar(context, watched ? t.messages.markedAsWatchedOffline : t.messages.markedAsUnwatchedOffline);
         _notifyRefresh(item);
       }
     } else {
@@ -1056,7 +1059,7 @@ class MediaContextMenuState extends State<MediaContextMenu> {
         // Nothing was marked: the item names no server, or its server has no
         // client. Report that rather than a success.
         if (outcome == WatchMarkOutcome.skipped) throw const _ItemServerUnavailable();
-      }, watched ? t.messages.markedAsWatched : t.messages.markedAsUnwatched);
+      }, null);
     }
   }
 
@@ -1190,11 +1193,11 @@ class MediaContextMenuState extends State<MediaContextMenu> {
   }
 
   /// Execute an action with error handling and refresh
-  Future<void> _executeAction(BuildContext context, Future<void> Function() action, String successMessage) async {
+  Future<void> _executeAction(BuildContext context, Future<void> Function() action, String? successMessage) async {
     try {
       await action();
       if (context.mounted) {
-        showSuccessSnackBar(context, successMessage);
+        if (successMessage != null) showSuccessSnackBar(context, successMessage);
         if (_mediaItem case final source?) _notifyRefresh(source);
       }
     } catch (e) {

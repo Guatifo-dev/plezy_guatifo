@@ -125,6 +125,68 @@ class IptvVodProgressStore {
     return write;
   }
 
+  /// Mark several IPTV episodes watched in one serialized preferences write.
+  /// Each entry stores a terminal offset so the existing watched indicator
+  /// treats it exactly like an individually completed episode.
+  Future<void> saveMany(Map<String, int> durationsByItemId) {
+    final entries = durationsByItemId.entries
+        .where((entry) => entry.key.isNotEmpty)
+        .toList(growable: false);
+    if (entries.isEmpty) return Future<void>.value();
+
+    final write = _pendingWrites.then((_) async {
+      final prefs = await SharedPreferences.getInstance();
+      Map<String, dynamic> values = {};
+      try {
+        final raw = prefs.getString(_key);
+        if (raw != null) values = Map<String, dynamic>.from(jsonDecode(raw) as Map);
+      } catch (_) {}
+      final updatedAt = DateTime.now().millisecondsSinceEpoch;
+      for (final entry in entries) {
+        final duration = entry.value > 0 ? entry.value : 1;
+        values[entry.key] = {
+          'offsetMs': duration,
+          'durationMs': duration,
+          'updatedAt': updatedAt,
+        };
+      }
+      await prefs.setString(_key, jsonEncode(values));
+      debugPrint('[IPTV VOD DIAG] SAVE_MANY count=${entries.length}');
+    });
+
+    _pendingWrites = write.then<void>((_) {}, onError: (Object error, StackTrace stack) {});
+    return write;
+  }
+
+  /// Remove several local IPTV episode progress entries in one serialized write.
+  Future<void> removeMany(Iterable<String> itemIds) {
+    final ids = itemIds.where((id) => id.isNotEmpty).toSet();
+    if (ids.isEmpty) return Future<void>.value();
+
+    final write = _pendingWrites.then((_) async {
+      final prefs = await SharedPreferences.getInstance();
+      Map<String, dynamic> values = {};
+      try {
+        final raw = prefs.getString(_key);
+        if (raw != null) values = Map<String, dynamic>.from(jsonDecode(raw) as Map);
+      } catch (_) {}
+      var changed = false;
+      for (final id in ids) {
+        changed = values.remove(id) != null || changed;
+      }
+      if (!changed) return;
+      if (values.isEmpty) {
+        await prefs.remove(_key);
+      } else {
+        await prefs.setString(_key, jsonEncode(values));
+      }
+      debugPrint('[IPTV VOD DIAG] REMOVE_MANY count=${ids.length}');
+    });
+
+    _pendingWrites = write.then<void>((_) {}, onError: (Object error, StackTrace stack) {});
+    return write;
+  }
+
   /// Remove a local IPTV episode's progress, used when explicitly marking it
   /// unwatched. Writes share the same queue as playback checkpoints so a
   /// late checkpoint cannot restore progress after the user's menu action.

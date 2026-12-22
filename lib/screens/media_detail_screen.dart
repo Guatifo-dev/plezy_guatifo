@@ -1068,6 +1068,36 @@ class _MediaDetailScreenState extends State<MediaDetailScreen>
     debugPrint('[IPTV VOD DIAG] DETAIL_WATCH_STATE id=${episode.id} watched=$watched offsetMs=${progress.offsetMs} durationMs=${progress.durationMs}');
   }
 
+  Future<void> _setIptvSeasonWatched(int seasonIndex, bool watched) async {
+    if (!_canUseDetail || seasonIndex < 0 || seasonIndex >= _seasons.length) return;
+    final season = _seasons[seasonIndex];
+    // IPTV series details provide the complete episode inventory for each
+    // season; unlike Plex paging, this is already the full season snapshot.
+    final episodes = _seasonEpisodePager.stateFor(season.id).items;
+    if (episodes.isEmpty) return;
+
+    final store = IptvVodProgressStore();
+    if (watched) {
+      final existing = await store.loadAllProgress();
+      await store.saveMany({
+        for (final episode in episodes)
+          episode.id: (existing[episode.id]?.durationMs ?? episode.durationMs ?? 1),
+      });
+    } else {
+      await store.removeMany(episodes.map((episode) => episode.id));
+    }
+    if (!_canUseDetail) return;
+
+    final updated = await store.loadAllProgress();
+    for (final episode in episodes) {
+      _iptvEpisodeProgressFutures[episode.id] = Future.value(
+        updated[episode.id] ?? (offsetMs: 0, durationMs: 0),
+      );
+      _tvDetailRailKey.currentState?.refreshIptvEpisodeProgress(episode.id);
+    }
+    setStateIfMounted(() {});
+  }
+
   Future<void> _loadIptvVodProgress() async {
     final offset = await IptvVodProgressStore().loadOffset(widget.metadata.id);
     if (!_canUseDetail) return;
@@ -3136,6 +3166,21 @@ class _MediaDetailScreenState extends State<MediaDetailScreen>
               child: MediaContextMenu(
                 key: contextMenuKey,
                 item: season,
+                hideWatchActions: widget.isIptv,
+                extraEntries: widget.isIptv
+                    ? [
+                        MediaMenuExtraEntry(
+                          icon: Symbols.check_circle_outline_rounded,
+                          label: t.mediaMenu.markAsWatched,
+                          onSelected: () => unawaited(_setIptvSeasonWatched(index, true)),
+                        ),
+                        MediaMenuExtraEntry(
+                          icon: Symbols.remove_circle_outline_rounded,
+                          label: t.mediaMenu.markAsUnwatched,
+                          onSelected: () => unawaited(_setIptvSeasonWatched(index, false)),
+                        ),
+                      ]
+                    : const [],
                 onRefresh: (source) {
                   _watchStateChanged = true;
                   unawaited(_refreshItemInPlace(source));
