@@ -3,6 +3,7 @@ import 'dart:ui' show PointerDeviceKind;
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:plezy/widgets/video_controls/player_chrome_controller.dart';
+import 'package:plezy/widgets/video_controls/video_controls.dart';
 
 void main() {
   group('PlayerChromeController', () {
@@ -56,6 +57,28 @@ void main() {
       expect(controller.controlsVisible, isFalse, reason: 'unlocking must not flash the OSD back on');
       controller.show(restartAutoHide: false);
       expect(controller.controlsVisible, isTrue, reason: 'normal OSD input works after the modal closes');
+    });
+
+    test('Back dismisses an IPTV prompt instead of exiting the player', () {
+      final controller = PlayerChromeController();
+      addTearDown(controller.dispose);
+      var dismissed = 0;
+      var exits = 0;
+      final coordinator = PlayerNavigationCoordinator(
+        chromeController: controller,
+        isPromptOpen: () => true,
+        dismissPrompt: () => dismissed++,
+        isChromePresented: () => false,
+        exitFullscreenIfActive: () async => false,
+        backLeavesPrompt: () => false,
+        exitPlayer: () => exits++,
+        navigateHome: () {},
+      );
+
+      coordinator.handle(PlayerNavigationKey.back);
+
+      expect(dismissed, 1);
+      expect(exits, 0);
     });
 
     testWidgets('releasing a hold while paused restarts paused auto-hide', (tester) async {
