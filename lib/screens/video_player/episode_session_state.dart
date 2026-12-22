@@ -39,6 +39,8 @@ class EpisodeSessionState {
   /// IPTV early prompt: once its countdown expires, wait for natural EOF
   /// before advancing. Explicit Cancel/Back clears this intent.
   bool iptvAutoAdvanceAfterCompletion = false;
+  /// True once EOF arrives while the early IPTV prompt/countdown is active.
+  bool iptvNaturalCompletionReached = false;
 
   Timer? autoPlayTimer;
   final ValueNotifier<int> autoPlayCountdown = ValueNotifier<int>(5);
