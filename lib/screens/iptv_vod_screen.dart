@@ -1419,7 +1419,7 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
                                 _searchQuery.isNotEmpty
                                     ? 'Búsqueda: "$_searchQuery"'
                                     : _selectedGroup == '__continue_watching__'
-                                        ? 'Seguir viendo…'
+                                        ? 'Seguir viendo...'
                                         : _displayVodName(_selectedGroup == '__all__'
                                             ? 'Todas las ${_tab == 0 ? 'películas' : 'series'}'
                                             : _selectedGroup),
