@@ -2,6 +2,14 @@
 /// The prompt countdown is independent of the current stream's remaining time.
 enum IptvNextEpisodePolicyAction { hidePromptAndWait, waitForCountdown, advance, keepCurrentEpisode }
 
+/// The early IPTV prompt is a one-shot notice for the lifetime of an episode.
+/// Countdown expiry, seeking and completion-latch rearming must not show it again.
+bool shouldPresentIptvNextEpisodePrompt({
+  required bool alreadyPresented,
+  required bool dismissed,
+}) =>
+    !alreadyPresented && !dismissed;
+
 /// When the prompt countdown expires, only advance immediately if the current
 /// episode has already reached its natural end.
 IptvNextEpisodePolicyAction iptvNextEpisodeActionOnCountdownExpired({

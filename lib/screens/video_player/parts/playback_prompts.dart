@@ -19,7 +19,10 @@ extension _VideoPlayerPlaybackPromptMethods on VideoPlayerScreenState {
         _episode.showPlayNextDialog ||
         _showStillWatchingPrompt ||
         _episode.completionLatch.triggered ||
-        _episode.iptvNextEpisodeDismissed ||
+        !shouldPresentIptvNextEpisodePrompt(
+          alreadyPresented: _episode.iptvNextEpisodePromptPresented,
+          dismissed: _episode.iptvNextEpisodeDismissed,
+        ) ||
         PipService().isPipActive.value ||
         SleepTimerService().isEndOfVideoMode) {
       return;
@@ -62,6 +65,7 @@ extension _VideoPlayerPlaybackPromptMethods on VideoPlayerScreenState {
       'IPTV next-episode prompt: showing with '
       '${((currentDurationMs - currentPositionMs) / 1000).round()}s remaining',
     );
+    _episode.iptvNextEpisodePromptPresented = true;
     _setPlayerState(() {
       _episode.showPlayNextDialog = true;
       _episode.iptvAutoAdvanceAfterCompletion = autoPlayEnabled;
