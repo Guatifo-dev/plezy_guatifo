@@ -36,6 +36,27 @@ void main() {
       expect(controller.controlsVisible, isFalse);
     });
 
+    test('modal suppression keeps OSD hidden despite show, focus holds and pointer activity', () {
+      final controller = PlayerChromeController();
+      addTearDown(controller.dispose);
+
+      controller.show(restartAutoHide: false);
+      controller.setSuppressed(true);
+      expect(controller.controlsVisible, isFalse);
+      expect(controller.isSuppressed, isTrue);
+
+      controller.show();
+      controller.hold(PlayerChromeHold.promptInteraction);
+      expect(controller.recordPointerActivity(), isFalse);
+      expect(controller.controlsVisible, isFalse);
+
+      controller.release(PlayerChromeHold.promptInteraction);
+      controller.setSuppressed(false);
+      expect(controller.controlsVisible, isFalse, reason: 'unlocking must not flash the OSD back on');
+      controller.show(restartAutoHide: false);
+      expect(controller.controlsVisible, isTrue, reason: 'normal OSD input works after the modal closes');
+    });
+
     testWidgets('releasing a hold while paused restarts paused auto-hide', (tester) async {
       final controller = PlayerChromeController();
       addTearDown(controller.dispose);
