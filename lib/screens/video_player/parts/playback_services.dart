@@ -319,7 +319,7 @@ extension _VideoPlayerPlaybackServiceMethods on VideoPlayerScreenState {
         final nativeDurationMs = activePlayer.state.duration.inMilliseconds;
         final metadataDurationMs = _currentMetadata.durationMs ?? widget.metadata.durationMs ?? 0;
         // Keep the existing server-backed playback behavior unchanged; only
-        // direct IPTV VOD needs provider metadata as a duration fallback.
+        // direct IPTV VOD needs provider metadata as a duration fallback for the early prompt.
         final durationMs = widget.iptvVodUrl != null && metadataDurationMs > nativeDurationMs
             ? metadataDurationMs
             : nativeDurationMs;
