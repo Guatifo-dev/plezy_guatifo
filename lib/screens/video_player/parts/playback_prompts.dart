@@ -2,8 +2,8 @@ part of '../../video_player_screen.dart';
 
 extension _VideoPlayerPlaybackPromptMethods on VideoPlayerScreenState {
   /// IPTV providers generally include the credits in the episode duration.
-  /// Show the next-episode prompt during those credits rather than waiting
-  /// for EOF, leaving the existing countdown time to start the next episode.
+  /// Show the next-episode prompt 30 seconds before EOF; its countdown must
+  /// not cut the current episode short when it expires.
   Future<void> _maybePresentIptvNextEpisodePrompt({
     required int positionMs,
     required int durationMs,
@@ -146,7 +146,10 @@ extension _VideoPlayerPlaybackPromptMethods on VideoPlayerScreenState {
       // If the configured countdown is still visible, let it finish. If it
       // already expired (or was configured as zero), this EOF is the moment
       // to perform the deferred transition.
-      if (_episode.autoPlayTimer?.isActive != true || !_episode.showPlayNextDialog) {
+      final decision = iptvNextEpisodeActionOnNaturalCompletion(
+        countdownActive: _episode.autoPlayTimer?.isActive == true && _episode.showPlayNextDialog,
+      );
+      if (decision == IptvNextEpisodePolicyAction.advance) {
         _episode.iptvAutoAdvanceAfterCompletion = false;
         _logVideoCompleted('action=iptvDeferredAutoplay');
         unawaited(_playNext());
@@ -272,7 +275,10 @@ extension _VideoPlayerPlaybackPromptMethods on VideoPlayerScreenState {
       if (nextCountdown <= 0) {
         timer.cancel();
         if (widget.iptvVodUrl != null && _episode.iptvAutoAdvanceAfterCompletion) {
-          if (_episode.iptvNaturalCompletionReached) {
+          final decision = iptvNextEpisodeActionOnCountdownExpired(
+            naturalCompletionReached: _episode.iptvNaturalCompletionReached,
+          );
+          if (decision == IptvNextEpisodePolicyAction.advance) {
             _episode.iptvAutoAdvanceAfterCompletion = false;
             _playNext();
           } else {
