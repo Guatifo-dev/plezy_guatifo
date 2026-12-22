@@ -544,7 +544,7 @@ Future<bool?> navigateToVideoPlayerWithRefresh(
   BuildContext context, {
   required MediaItem metadata,
   bool isOffline = false,
-  VoidCallback? onRefresh,
+  FutureOr<void> Function()? onRefresh,
   AudioTrack? preferredAudioTrack,
   SubtitleTrack? preferredSubtitleTrack,
   SubtitleTrack? preferredSecondarySubtitleTrack,
@@ -569,7 +569,7 @@ Future<bool?> navigateToVideoPlayerWithRefresh(
   appLogger.d('Returned from playback, refreshing metadata');
 
   if (!isOffline && onRefresh != null && context.mounted && (isLaunchCurrent?.call() ?? true)) {
-    onRefresh();
+    await onRefresh();
   }
 
   return result;
