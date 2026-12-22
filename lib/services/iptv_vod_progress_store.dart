@@ -101,4 +101,31 @@ class IptvVodProgressStore {
     _pendingWrites = write.then<void>((_) {}, onError: (Object error, StackTrace stack) {});
     return write;
   }
+
+  /// Remove a local IPTV episode's progress, used when explicitly marking it
+  /// unwatched. Writes share the same queue as playback checkpoints so a
+  /// late checkpoint cannot restore progress after the user's menu action.
+  Future<void> remove(String itemId) {
+    if (itemId.isEmpty) return Future<void>.value();
+
+    final write = _pendingWrites.then((_) async {
+      final prefs = await SharedPreferences.getInstance();
+      Map<String, dynamic> values = {};
+      try {
+        final raw = prefs.getString(_key);
+        if (raw != null) values = Map<String, dynamic>.from(jsonDecode(raw) as Map);
+      } catch (_) {}
+      final removed = values.remove(itemId) != null;
+      if (!removed) return;
+      if (values.isEmpty) {
+        await prefs.remove(_key);
+      } else {
+        await prefs.setString(_key, jsonEncode(values));
+      }
+      debugPrint('[IPTV VOD DIAG] REMOVE_PROGRESS id=$itemId remainingIds=${values.keys.toList()}');
+    });
+
+    _pendingWrites = write.then<void>((_) {}, onError: (Object error, StackTrace stack) {});
+    return write;
+  }
 }

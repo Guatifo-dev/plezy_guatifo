@@ -821,6 +821,9 @@ class DesktopVideoControlsState extends State<DesktopVideoControls> {
 
   Widget _visionHeaderArtwork(BuildContext context, double logoHeight) {
     final item = widget.metadata;
+    // Xtream episodes use the series poster in the left-side OSD artwork;
+    // leave the header clear instead of repeating the series name above it.
+    if (item.raw?['iptvStreamUrl'] != null) return const SizedBox.shrink();
     final client = context.tryGetMediaClientWithFallback(serverIdOrNull(item.serverId));
     final seriesId = item.grandparentId;
     final key = seriesId == null ? null : '${item.serverId}:$seriesId';

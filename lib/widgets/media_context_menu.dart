@@ -235,6 +235,9 @@ class MediaContextMenu extends StatefulWidget {
   /// [_itemAsMediaItem] / [_itemAsPlaylist] helpers.
   final Object item;
   final void Function(MediaItem source)? onRefresh;
+  /// Optional surface-owned watch state/action, used by local IPTV VOD episodes.
+  final bool? watchedOverride;
+  final Future<void> Function(MediaItem item, bool watched)? onSetWatched;
   final VoidCallback? onRemoveFromContinueWatching;
   final VoidCallback? onListRefresh;
 
@@ -260,6 +263,8 @@ class MediaContextMenu extends StatefulWidget {
     super.key,
     required this.item,
     this.onRefresh,
+    this.watchedOverride,
+    this.onSetWatched,
     this.onRemoveFromContinueWatching,
     this.onListRefresh,
     this.onPlayTrailer,
@@ -618,6 +623,7 @@ class MediaContextMenuState extends State<MediaContextMenu> {
     final mediaKind = mediaItem.kind;
     final isMovieOrShow = mediaKind == MediaKind.movie || mediaKind == MediaKind.show;
     final isMovieOrEpisode = mediaKind == MediaKind.movie || mediaKind == MediaKind.episode;
+    final isWatched = widget.watchedOverride ?? mediaItem.isWatched;
     final isPartiallyWatched = mediaItem.isPartiallyWatched;
     final hasActiveProgress = isMovieOrEpisode && mediaItem.hasActiveProgress;
     final isVideoKind = mediaItem.isVideoContent;
@@ -639,9 +645,9 @@ class MediaContextMenuState extends State<MediaContextMenu> {
       // screens, so surface it here whenever the screen wires up onPlayTrailer.
       if (widget.onPlayTrailer != null)
         _MenuAction(value: 'play_trailer', icon: Symbols.theaters_rounded, label: t.tooltips.playTrailer),
-      if (!mediaItem.isWatched || isPartiallyWatched || hasActiveProgress)
+      if (!isWatched || isPartiallyWatched || hasActiveProgress)
         _MenuAction(value: 'watch', icon: Symbols.check_circle_outline_rounded, label: t.mediaMenu.markAsWatched),
-      if (mediaItem.isWatched || isPartiallyWatched || hasActiveProgress)
+      if (isWatched || isPartiallyWatched || hasActiveProgress)
         _MenuAction(value: 'unwatch', icon: Symbols.remove_circle_outline_rounded, label: t.mediaMenu.markAsUnwatched),
       if (widget.isInContinueWatching && menu.canRemoveFromContinueWatching)
         _MenuAction(
@@ -897,7 +903,17 @@ class MediaContextMenuState extends State<MediaContextMenu> {
         widget.onPlayTrailer?.call();
         break;
       case 'watch' || 'unwatch':
-        await _handleSetWatched(context, mediaItem, watched: selected == 'watch');
+        final watched = selected == 'watch';
+        final localHandler = widget.onSetWatched;
+        if (localHandler != null) {
+          await localHandler(mediaItem, watched);
+          if (context.mounted) {
+            showAppSnackBar(context, watched ? t.messages.markedAsWatched : t.messages.markedAsUnwatched);
+            _notifyRefresh(mediaItem);
+          }
+        } else {
+          await _handleSetWatched(context, mediaItem, watched: watched);
+        }
         break;
       case 'remove_from_continue_watching':
         await _handleRemoveFromContinueWatching(context, mediaItem);

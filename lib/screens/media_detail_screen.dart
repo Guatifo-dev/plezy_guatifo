@@ -1041,6 +1041,26 @@ class _MediaDetailScreenState extends State<MediaDetailScreen>
     debugPrint('[IPTV VOD DIAG] DETAIL_REFRESH id=$episodeId offsetMs=${progress.offsetMs} durationMs=${progress.durationMs}');
   }
 
+  Future<void> _setIptvEpisodeWatched(MediaItem episode, bool watched) async {
+    final store = IptvVodProgressStore();
+    if (watched) {
+      final current = await _iptvEpisodeProgress(episode.id);
+      final duration = current.durationMs > 0
+          ? current.durationMs
+          : (episode.durationMs != null && episode.durationMs! > 0 ? episode.durationMs! : 1);
+      await store.save(episode.id, duration, duration);
+    } else {
+      await store.remove(episode.id);
+    }
+
+    final progress = await store.loadProgress(episode.id);
+    if (!_canUseDetail) return;
+    _iptvEpisodeProgressFutures[episode.id] = Future.value(progress);
+    _tvDetailRailKey.currentState?.refreshIptvEpisodeProgress(episode.id);
+    setStateIfMounted(() {});
+    debugPrint('[IPTV VOD DIAG] DETAIL_WATCH_STATE id=${episode.id} watched=$watched offsetMs=${progress.offsetMs} durationMs=${progress.durationMs}');
+  }
+
   Future<void> _loadIptvVodProgress() async {
     final offset = await IptvVodProgressStore().loadOffset(widget.metadata.id);
     if (!_canUseDetail) return;
@@ -3347,6 +3367,7 @@ class _MediaDetailScreenState extends State<MediaDetailScreen>
                 iptvPlayedMinutes: progress != null && progress.offsetMs > 0
                     ? progress.offsetMs ~/ 60000
                     : null,
+                onSetIptvWatched: _setIptvEpisodeWatched,
           client: client,
           isOffline: widget.isOffline,
           autofocus: false,
@@ -4400,6 +4421,7 @@ class _MediaDetailScreenState extends State<MediaDetailScreen>
               episodePosterModeForHub: _tvDetailEpisodePosterModeForHub,
               showTitleImpliedForHub: _isTvDetailEpisodeHub,
               iptvProgressForEpisode: widget.isIptv ? _iptvEpisodeProgress : null,
+              onSetIptvEpisodeWatched: widget.isIptv ? _setIptvEpisodeWatched : null,
             ),
           ),
       ],
@@ -5446,6 +5468,7 @@ class _MediaDetailScreenState extends State<MediaDetailScreen>
                   episodePosterModeForHub: _tvDetailEpisodePosterModeForHub,
                   showTitleImpliedForHub: _isTvDetailEpisodeHub,
                   iptvProgressForEpisode: widget.isIptv ? _iptvEpisodeProgress : null,
+                  onSetIptvEpisodeWatched: widget.isIptv ? _setIptvEpisodeWatched : null,
                 ),
                 ),
               ));

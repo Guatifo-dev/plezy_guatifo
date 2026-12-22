@@ -248,7 +248,9 @@ class IptvVodCatalogService {
       final seasonNumbers = <int>{
         ...seasonInfo.keys,
         for (final episode in parsedEpisodes) episode.seasonNumber ?? 0,
-      }.toList()..sort();
+      }.where((number) =>
+          number != 0 || parsedEpisodes.any((episode) => (episode.seasonNumber ?? 0) == 0))
+       .toList()..sort();
       final seasons = <MediaItem>[];
       final episodesBySeason = <String, List<MediaItem>>{};
       for (final number in seasonNumbers) {
@@ -285,6 +287,7 @@ class IptvVodCatalogService {
           parentIndex: number,
           grandparentId: showId,
           grandparentTitle: title,
+          grandparentThumbPath: poster,
           index: episode.episodeNumber,
           thumbPath: episode.posterUrl ?? season.thumbPath,
           durationMs: episode.durationSeconds == null ? null : episode.durationSeconds! * 1000,

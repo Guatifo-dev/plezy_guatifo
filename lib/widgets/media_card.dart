@@ -210,6 +210,9 @@ class MediaCard extends StatefulWidget {
   final double? width;
   final double? height;
   final void Function(MediaItem source)? onRefresh;
+  /// Local watch-state override/action for IPTV episode cards.
+  final bool? watchedOverride;
+  final Future<void> Function(MediaItem item, bool watched)? onSetWatched;
   final VoidCallback? onRemoveFromContinueWatching;
   final VoidCallback? onListRefresh; // Callback to refresh the entire parent list
   /// Overrides the card's default media navigation for specialized surfaces.
@@ -263,6 +266,8 @@ class MediaCard extends StatefulWidget {
     this.width,
     this.height,
     this.onRefresh,
+    this.watchedOverride,
+    this.onSetWatched,
     this.onRemoveFromContinueWatching,
     this.onListRefresh,
     this.onTap,
@@ -542,6 +547,8 @@ class MediaCardState extends State<MediaCard> with ContextMenuTapMixin<MediaCard
       key: contextMenuKey,
       item: item,
       onRefresh: widget.onRefresh,
+      watchedOverride: widget.watchedOverride,
+      onSetWatched: widget.onSetWatched,
       onRemoveFromContinueWatching: widget.onRemoveFromContinueWatching,
       onListRefresh: widget.onListRefresh,
       isInContinueWatching: widget.isInContinueWatching,
@@ -657,7 +664,12 @@ class MediaCardState extends State<MediaCard> with ContextMenuTapMixin<MediaCard
       artworkDim: widget.artworkDim,
     );
     final overlays = <Widget>[
-      if (item is MediaItem && _showsWatchedIndicator(item)) WatchedIndicator(item: item, progressColor: widget.watchedProgressColor),
+      if (item is MediaItem && _showsWatchedIndicator(item))
+        WatchedIndicator(
+          item: item,
+          progressColor: widget.watchedProgressColor,
+          isWatchedOverride: widget.watchedOverride,
+        ),
       if (badgeLabels.isNotEmpty) _CatalogBadges(labels: badgeLabels),
     ];
     return ExcludeSemantics(

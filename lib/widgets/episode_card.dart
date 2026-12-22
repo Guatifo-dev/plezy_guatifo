@@ -42,6 +42,8 @@ class EpisodeCard extends StatefulWidget {
   final double? iptvProgress;
   /// Whether this IPTV episode has reached the local 90% watched threshold.
   final bool iptvWatched;
+  /// Local IPTV watch-state action; null for every non-IPTV episode.
+  final Future<void> Function(MediaItem episode, bool watched)? onSetIptvWatched;
   /// Accumulated local IPTV VOD playback time, in whole minutes.
   final int? iptvPlayedMinutes;
 
@@ -59,6 +61,7 @@ class EpisodeCard extends StatefulWidget {
     this.onNavigateUp,
     this.iptvProgress,
     this.iptvWatched = false,
+    this.onSetIptvWatched,
     this.iptvPlayedMinutes,
   });
 
@@ -153,6 +156,8 @@ class _EpisodeCardState extends State<EpisodeCard> with ContextMenuTapMixin<Epis
           child: MediaContextMenu(
             key: contextMenuKey,
             item: episode,
+            watchedOverride: widget.onSetIptvWatched == null ? null : widget.iptvWatched,
+            onSetWatched: widget.onSetIptvWatched,
             onRefresh: widget.onRefresh,
             onListRefresh: widget.onListRefresh,
             child: InkWell(
