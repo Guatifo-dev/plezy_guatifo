@@ -43,13 +43,16 @@ extension _VideoPlayerPipMethods on VideoPlayerScreenState {
     final generation = ++_visionIptvPipGeneration;
     _visionIptvPipDeadline?.cancel();
     _visionIptvPipNative.setMethodCallHandler((call) async {
-      if (!mounted || generation != _visionIptvPipGeneration || call.arguments != generation) return;
+      if (!mounted || generation != _visionIptvPipGeneration) return;
       if (call.method == 'audioChanged') {
         final args = call.arguments;
         if (args is Map && args['generation'] == generation) {
           _setIptvPipAudio(args['enabled'] == true);
         }
-      } else if (call.method == 'focusReleased') {
+        return;
+      }
+      if (call.arguments != generation) return;
+      if (call.method == 'focusReleased') {
         _screenFocusNode.requestFocus();
       } else if (call.method == 'ready') {
         _visionIptvPipDeadline?.cancel();
@@ -57,6 +60,7 @@ extension _VideoPlayerPipMethods on VideoPlayerScreenState {
         _visionIptvPipActive = true;
         _setPlayerState(() {});
       } else if (call.method == 'failed') {
+        _setIptvPipAudio(false);
         _visionIptvPipDeadline?.cancel();
         _visionIptvPipDeadline = null;
         _visionIptvPipActive = false;
