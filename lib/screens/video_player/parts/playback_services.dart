@@ -318,7 +318,11 @@ extension _VideoPlayerPlaybackServiceMethods on VideoPlayerScreenState {
 
         final nativeDurationMs = activePlayer.state.duration.inMilliseconds;
         final metadataDurationMs = _currentMetadata.durationMs ?? widget.metadata.durationMs ?? 0;
-        final durationMs = nativeDurationMs > metadataDurationMs ? nativeDurationMs : metadataDurationMs;
+        // Keep the existing server-backed playback behavior unchanged; only
+        // direct IPTV VOD needs provider metadata as a duration fallback.
+        final durationMs = widget.iptvVodUrl != null && metadataDurationMs > nativeDurationMs
+            ? metadataDurationMs
+            : nativeDurationMs;
 
         // Xtream episode streams do not expose a credits marker. Use the
         // provider/player duration to raise the prompt 20 seconds before EOF.
