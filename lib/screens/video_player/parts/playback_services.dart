@@ -316,12 +316,27 @@ extension _VideoPlayerPlaybackServiceMethods on VideoPlayerScreenState {
         // budget for the next stream death.
         _eofRecovery.onPositionAdvanced(position.inMilliseconds);
 
-        final duration = activePlayer.state.duration;
+        final nativeDurationMs = activePlayer.state.duration.inMilliseconds;
+        final metadataDurationMs = _currentMetadata.durationMs ?? widget.metadata.durationMs ?? 0;
+        final durationMs = nativeDurationMs > metadataDurationMs ? nativeDurationMs : metadataDurationMs;
+
+        // Xtream episode streams do not expose a credits marker. Use the
+        // provider/player duration to raise the prompt 20 seconds before EOF.
+        if (widget.iptvVodUrl != null && durationMs > 0) {
+          unawaited(
+            _maybePresentIptvNextEpisodePrompt(
+              positionMs: position.inMilliseconds,
+              durationMs: durationMs,
+            ),
+          );
+        }
+
         _episode.completionLatch.classifyPosition(
           positionMs: position.inMilliseconds,
-          durationMs: duration.inMilliseconds,
+          durationMs: durationMs,
           promptVisible: _episode.showPlayNextDialog,
           countdownActive: _episode.autoPlayTimer?.isActive == true,
+          rearmWindowMs: widget.iptvVodUrl != null ? 20000 : null,
         );
       }),
     );
