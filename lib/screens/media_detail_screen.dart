@@ -312,6 +312,8 @@ class MediaDetailScreen extends StatefulWidget {
   final MediaItem metadata;
   final bool isOffline;
   final bool isIptv;
+  /// Start an IPTV series opened from Continue Watching on the earliest pending episode.
+  final bool preferIptvContinueWatchingFocus;
   final String? iptvStreamUrl;
   /// Ordered movies from the Discover rail used to open this TV screen.
   final List<MediaItem>? movieBrowseItems;
@@ -336,6 +338,7 @@ class MediaDetailScreen extends StatefulWidget {
     required this.metadata,
     this.isOffline = false,
     this.isIptv = false,
+    this.preferIptvContinueWatchingFocus = false,
     this.iptvStreamUrl,
     this.movieBrowseItems,
     this.onMovieSelectionChanged,
@@ -357,6 +360,7 @@ PageRoute<bool> mediaDetailRoute({
   required MediaItem metadata,
   bool isOffline = false,
   bool isIptv = false,
+  bool preferIptvContinueWatchingFocus = false,
   String? iptvStreamUrl,
   List<MediaItem>? movieBrowseItems,
   ValueChanged<MediaItem>? onMovieSelectionChanged,
@@ -374,6 +378,7 @@ PageRoute<bool> mediaDetailRoute({
     metadata: metadata,
     isOffline: isOffline,
     isIptv: isIptv,
+    preferIptvContinueWatchingFocus: preferIptvContinueWatchingFocus,
     iptvStreamUrl: iptvStreamUrl,
     movieBrowseItems: movieBrowseItems,
     onMovieSelectionChanged: onMovieSelectionChanged,
@@ -449,6 +454,7 @@ class _MediaDetailScreenState extends State<MediaDetailScreen>
   bool _showEpisodesDirectly = false;
   MediaItem? _fullMetadata;
   MediaItem? _onDeckEpisode;
+  String? _iptvInitialEpisodeId;
   // The navigated item already contains enough data to paint the detail
   // screen. Full metadata enriches it in the background instead of blocking
   // the route behind a full-screen loader.
@@ -1100,12 +1106,35 @@ class _MediaDetailScreenState extends State<MediaDetailScreen>
       final details = await loader(_metadata);
       if (!_canUseDetail) return;
       final seasons = details.seasons;
+      final orderedEpisodes = <MediaItem>[
+        for (final season in seasons)
+          ...(details.episodesBySeason[season.id] ?? const <MediaItem>[]),
+      ];
+      final progress = widget.preferIptvContinueWatchingFocus
+          ? await IptvVodProgressStore().loadAllProgress()
+          : const <String, ({int offsetMs, int durationMs})>{};
+      if (!_canUseDetail) return;
+      final initialEpisodeId = widget.initialEpisodeId ??
+          (widget.preferIptvContinueWatchingFocus
+              ? _selectIptvContinueWatchingEpisode(orderedEpisodes, progress)
+              : null);
+      _iptvInitialEpisodeId = initialEpisodeId;
       _updateSeasonTabFocusNodes(seasons.length);
       for (final season in seasons) {
         final episodes = details.episodesBySeason[season.id] ?? const <MediaItem>[];
         _seasonEpisodePager.completeFirstPage(season.id, episodes, episodes.length);
       }
-      final selectedIndex = _findOnDeckSeasonIndex(seasons);
+      final explicitSeasonIndex = widget.initialSeasonId != null
+          ? seasons.indexWhere((season) => season.id == widget.initialSeasonId)
+          : (widget.initialSeasonIndex ?? -1);
+      final targetSeasonIndex = initialEpisodeId == null
+          ? -1
+          : seasons.indexWhere((season) =>
+              (details.episodesBySeason[season.id] ?? const <MediaItem>[])
+                  .any((episode) => episode.id == initialEpisodeId));
+      final selectedIndex = explicitSeasonIndex >= 0 && explicitSeasonIndex < seasons.length
+          ? explicitSeasonIndex
+          : (targetSeasonIndex >= 0 ? targetSeasonIndex : _findOnDeckSeasonIndex(seasons));
       final selectedEpisodes = seasons.isEmpty
           ? const <MediaItem>[]
           : details.episodesBySeason[seasons[selectedIndex].id] ?? const <MediaItem>[];
@@ -2803,18 +2832,50 @@ class _MediaDetailScreenState extends State<MediaDetailScreen>
     scrollContextToCenter(key.currentContext);
   }
 
+  String? get _initialEpisodeTargetId => widget.initialEpisodeId ?? _iptvInitialEpisodeId;
+
+  String? _selectIptvContinueWatchingEpisode(
+    List<MediaItem> orderedEpisodes,
+    Map<String, ({int offsetMs, int durationMs})> progress,
+  ) {
+    final inProgressIndex = orderedEpisodes.indexWhere((episode) {
+      final saved = progress[episode.id];
+      if (saved == null || saved.offsetMs <= 0) return false;
+      return saved.durationMs <= 0 || saved.offsetMs / saved.durationMs < 0.9;
+    });
+    if (inProgressIndex >= 0) {
+      // Do not skip earlier episodes that have never been started.
+      for (var index = 0; index < inProgressIndex; index++) {
+        final saved = progress[orderedEpisodes[index].id];
+        if (saved == null || saved.offsetMs <= 0) return orderedEpisodes[index].id;
+      }
+      return orderedEpisodes[inProgressIndex].id;
+    }
+
+    // No active resume point: focus the first episode that is not complete.
+    for (final episode in orderedEpisodes) {
+      final saved = progress[episode.id];
+      final isWatched = saved != null &&
+          saved.offsetMs > 0 &&
+          saved.durationMs > 0 &&
+          saved.offsetMs / saved.durationMs >= 0.9;
+      if (!isWatched) return episode.id;
+    }
+    return null;
+  }
+
   bool get _hasInitialDetailFocusTarget =>
-      widget.initialEpisodeId != null || widget.initialSeasonId != null || widget.initialSeasonIndex != null;
+      _initialEpisodeTargetId != null || widget.initialSeasonId != null || widget.initialSeasonIndex != null;
 
   bool get _episodesContainInitialTarget {
-    final targetEpisodeId = widget.initialEpisodeId;
+    final targetEpisodeId = _initialEpisodeTargetId;
     return targetEpisodeId != null && _episodes.any((episode) => episode.id == targetEpisodeId);
   }
 
   void _scheduleInitialMobileDetailFocus(MediaItem metadata) {
     if (_initialDetailFocusApplied || PlatformDetector.isTV() || !_hasInitialDetailFocusTarget) return;
 
-    if (widget.initialEpisodeId != null) {
+    if (_initialEpisodeTargetId != null) {
       if (_episodesContainInitialTarget) {
         _applyInitialMobileFocus(_initialTargetEpisodeFocusNode(), _seasonsSectionKey);
         return;
@@ -3466,13 +3527,13 @@ class _MediaDetailScreenState extends State<MediaDetailScreen>
     if (_shouldUseLastEpisodeFocusNode(episode: episode, index: index, hasPinnedLastEpisode: hasPinnedLastEpisode)) {
       return _lastEpisodeFocusNode;
     }
-    if (widget.initialEpisodeId == episode.id) return _initialEpisodeFocusNode;
+    if (_initialEpisodeTargetId == episode.id) return _initialEpisodeFocusNode;
     return null;
   }
 
   /// The node the initial target episode's card actually holds.
   FocusNode _initialTargetEpisodeFocusNode() {
-    final index = _episodes.indexWhere((episode) => episode.id == widget.initialEpisodeId);
+    final index = _episodes.indexWhere((episode) => episode.id == _initialEpisodeTargetId);
     if (index == -1) return _initialEpisodeFocusNode;
     return _episodeListFocusNode(
           episode: _episodes[index],
@@ -4026,9 +4087,9 @@ class _MediaDetailScreenState extends State<MediaDetailScreen>
       );
     }
     if (isTv && metadata.isShow) {
-      if (widget.initialEpisodeId != null && !_initialEpisodePagingDone && _episodes.isNotEmpty) _maybeLoadMoreForInitialEpisode();
+      if (_initialEpisodeTargetId != null && !_initialEpisodePagingDone && _episodes.isNotEmpty) _maybeLoadMoreForInitialEpisode();
       if (!_movieInitialFocusScheduled && _episodes.isNotEmpty &&
-          (widget.initialEpisodeId == null || _episodesContainInitialTarget || _initialEpisodePagingDone)) {
+          (_initialEpisodeTargetId == null || _episodesContainInitialTarget || _initialEpisodePagingDone)) {
         final target = _tvDetailInitialItemId(metadata);
         if (target == null || _episodes.any((episode) => episode.id == target) || _initialEpisodePagingDone) {
           _movieInitialFocusScheduled = true;
@@ -5857,7 +5918,8 @@ class _MediaDetailScreenState extends State<MediaDetailScreen>
   }
 
   String? _tvDetailInitialItemId(MediaItem metadata) {
-    if (widget.initialEpisodeId != null) return widget.initialEpisodeId;
+    final initialEpisodeId = _initialEpisodeTargetId;
+    if (initialEpisodeId != null) return initialEpisodeId;
     if (!metadata.isShow) return null;
     final onDeckId = _onDeckEpisode?.id;
     final hasExplicitSeason = widget.initialSeasonId != null || widget.initialSeasonIndex != null;
