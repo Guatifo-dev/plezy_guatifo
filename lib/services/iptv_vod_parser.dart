@@ -288,7 +288,7 @@ class IptvVodParser {
     // differ from the normalized series title, then append SxxExx and the
     // actual episode title. Prefer the explicit episode marker as boundary.
     final marker = RegExp(
-      r'^.*?\\bS\\d+\\s*E\\d+\\b\\s*[-–—:|.]?\\s*',
+      r'^.*?\bS\d+\s*E\d+\b\s*[-–—:|.]?\s*',
       caseSensitive: false,
     );
     if (marker.hasMatch(value)) {
@@ -301,7 +301,7 @@ class IptvVodParser {
       }
     }
 
-    value = value.replaceFirst(RegExp(r'^[\\s\\-–—:|.]+'), '').trim();
+    value = value.replaceFirst(RegExp(r'^[\s\-–—:|.]+'), '').trim();
     return value.isEmpty
         ? (episodeNumber == null ? 'Episodio' : 'Episodio $episodeNumber')
         : value;
