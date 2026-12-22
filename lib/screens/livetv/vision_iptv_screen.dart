@@ -3216,6 +3216,11 @@ class _VisionIptvScreenState extends State<VisionIptvScreen> implements Focusabl
         if (byFavorite[id] != null) byFavorite[id]!,
     ];
     if (favorites.isNotEmpty) groups['Favoritos'] = favorites;
+    final recent = <_Channel>[
+      for (final id in _recent)
+        if (byFavorite[id] != null) byFavorite[id]!,
+    ];
+    if (recent.isNotEmpty) groups['Últimos canales'] = recent;
     for (final c in visible) {
       final source = c.sourceName.isNotEmpty ? c.sourceName : c.source;
       final key = '$source / ${c.group}';
@@ -3288,6 +3293,34 @@ class _VisionIptvScreenState extends State<VisionIptvScreen> implements Focusabl
       if (selectedIndex == null || selectedIndex < 0 || selectedIndex >= rows.length) continue;
 
       final channel = rows[selectedIndex];
+      await _visionRecorder.refreshConnections();
+      if (!mounted) return;
+      final provider = _visionRecorder.provider(channel.url);
+      final usedConnections = <String>{channel.url};
+      for (final job in _visionRecorder.jobs.values) {
+        final jobUrl = job['url'];
+        final state = job['state'];
+        if (jobUrl is String &&
+            _visionRecorder.provider(jobUrl) == provider &&
+            (state == 'recording' ||
+                state == 'stopping' ||
+                (state == 'scheduled' &&
+                    (job['start'] as num? ?? 0) <= DateTime.now().millisecondsSinceEpoch + 15000))) {
+          usedConnections.add(jobUrl);
+        }
+      }
+      if (usedConnections.length > _visionRecorder.channelLimit(channel)) {
+        await showDialog<void>(
+          context: context,
+          builder: (ctx) => AlertDialog(
+            title: const Text('Conexiones insuficientes para PiP'),
+            content: const Text('Las grabaciones y las conexiones existentes tienen prioridad.'),
+            actions: [TextButton(autofocus: true, onPressed: () => Navigator.pop(ctx), child: const Text('OK'))],
+          ),
+        );
+        if (!mounted) return;
+        continue;
+      }
       String? license;
       String? licenseUrl;
       if (['clearkey', 'org.w3.clearkey'].contains(channel.drmType)) {

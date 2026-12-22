@@ -179,7 +179,7 @@ extension _PlexVideoControlsTrackMethods on _PlexVideoControlsState {
       isFullscreen: FullscreenStateManager().isFullscreen,
       isAlwaysOnTop: _isAlwaysOnTop,
       onTogglePIPMode: (_isPipSupported && !PlatformDetector.isTV()) ? widget.onTogglePIPMode : null,
-      onOpenIptvPip: (Platform.isAndroid && PlatformDetector.isTV() && !widget.isLive && _isPlexBackedMetadata())
+      onOpenIptvPip: (Platform.isAndroid && PlatformDetector.isTV() && !widget.isLive && widget.metadata.backend == MediaBackend.plex)
           ? widget.onOpenIptvPip
           : null,
       onCycleBoxFitMode: widget.onCycleBoxFitMode,
