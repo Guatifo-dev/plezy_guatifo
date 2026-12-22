@@ -240,8 +240,10 @@ class MediaCard extends StatefulWidget {
   /// repeating the show on every card (#2217).
   final bool showTitleImplied;
 
-  /// Minutes already watched for an IPTV episode in a TV detail rail.
-  final int? iptvPlayedMinutes;
+  /// Restricts IPTV episode captions to the season/episode number only.
+  final bool iptvMinimalEpisodeDetails;
+  /// Blue progress overlay for IPTV episode cards; null keeps the theme color.
+  final Color? watchedProgressColor;
 
   /// Show a media item's clear logo instead of its text title on Discover catalog cards.
   final bool showClearLogo;
@@ -276,7 +278,8 @@ class MediaCard extends StatefulWidget {
     this.episodePosterModeOverride,
     this.fullBleedImage = false,
     this.showTitleImplied = false,
-    this.iptvPlayedMinutes,
+    this.iptvMinimalEpisodeDetails = false,
+    this.watchedProgressColor,
     this.showClearLogo = false,
     this.artworkDim,
     this.cardShapeOverride,
@@ -654,7 +657,7 @@ class MediaCardState extends State<MediaCard> with ContextMenuTapMixin<MediaCard
       artworkDim: widget.artworkDim,
     );
     final overlays = <Widget>[
-      if (item is MediaItem && _showsWatchedIndicator(item)) WatchedIndicator(item: item),
+      if (item is MediaItem && _showsWatchedIndicator(item)) WatchedIndicator(item: item, progressColor: widget.watchedProgressColor),
       if (badgeLabels.isNotEmpty) _CatalogBadges(labels: badgeLabels),
     ];
     return ExcludeSemantics(
@@ -751,8 +754,8 @@ class MediaCardState extends State<MediaCard> with ContextMenuTapMixin<MediaCard
                 ),
               if (item is MediaPlaylist)
                 _MediaCardHelpers.buildPlaylistMeta(context, item)
-              else if (item is MediaItem && widget.iptvPlayedMinutes != null)
-                _MediaCardHelpers._caption(context, 'Reproducido: ${widget.iptvPlayedMinutes} min')
+              else if (item is MediaItem && widget.iptvMinimalEpisodeDetails && item.kind == MediaKind.episode)
+                _MediaCardHelpers._caption(context, 'S${item.parentIndex ?? 1} E${item.index ?? 1}')
               else if (item is MediaItem)
                 _MediaCardHelpers.buildMetadataSubtitle(
                   context,

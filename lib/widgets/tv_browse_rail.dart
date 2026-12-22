@@ -2120,12 +2120,15 @@ class TvBrowseRailState extends State<TvBrowseRail> with TickerProviderStateMixi
       );
     }
 
-    Widget buildMediaCard(MediaItem displayItem, {int? playedMinutes}) => MediaCard(
+    Widget buildMediaCard(MediaItem displayItem) => MediaCard(
       key: _cardKeyFor(hub, itemIndex),
       item: displayItem,
       width: metrics.cardWidth,
       height: metrics.posterHeight,
-      iptvPlayedMinutes: playedMinutes,
+      iptvMinimalEpisodeDetails: widget.iptvProgressForEpisode != null && displayItem.kind == MediaKind.episode,
+      watchedProgressColor: widget.iptvProgressForEpisode != null && displayItem.kind == MediaKind.episode
+          ? const Color(0xFF2196F3)
+          : null,
       // Forwarded so a memoized card always reaches the current widget's
       // callbacks (Detail passes a fresh closure every build).
       onRefresh: widget.onRefresh == null ? null : _forwardRefresh,
@@ -2156,10 +2159,7 @@ class TvBrowseRailState extends State<TvBrowseRail> with TickerProviderStateMixi
           viewOffsetMs: progress.offsetMs,
           durationMs: progress.durationMs,
         );
-        return buildMediaCard(
-          progressItem,
-          playedMinutes: (progress.offsetMs / 60000).floor(),
-        );
+        return buildMediaCard(progressItem);
       },
     );
   }

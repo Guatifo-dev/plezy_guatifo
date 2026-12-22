@@ -66,12 +66,14 @@ class WatchedIndicator extends StatelessWidget {
   /// the caller already watches [SettingsService.showUnwatchedCount] so pill
   /// visibility updates reactively with the caller's rebuilds.
   final bool? showUnwatchedCount;
+  final Color? progressColor;
 
   const WatchedIndicator({
     super.key,
     required this.item,
     this.size = WatchedIndicatorSize.standard,
     this.showUnwatchedCount,
+    this.progressColor,
   });
 
   @override
@@ -124,6 +126,7 @@ class WatchedIndicator extends StatelessWidget {
               child: MediaProgressBar(
                 viewOffset: item.viewOffsetMs!,
                 duration: item.durationMs!,
+                valueColor: progressColor,
                 minHeight: size.barMinHeight,
               ),
             ),

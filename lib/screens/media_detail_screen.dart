@@ -5633,6 +5633,9 @@ class _MediaDetailScreenState extends State<MediaDetailScreen>
   }
 
   String? _tvDetailDescription(MediaItem metadata, {required bool hideSpoilers}) {
+    // IPTV detail always keeps the series synopsis in the hero, even while
+    // moving focus across episodes or seasons.
+    if (widget.isIptv) return _tvDetailItemDescription(metadata, hideSpoilers: hideSpoilers);
     final focusedEpisode = _visionSeasonTabHasFocus ? null : _tvDetailFocusedEpisode.value;
     if (focusedEpisode == null) {
       if (PlatformDetector.isTV() && metadata.isShow && _seasons.length > 1 && _selectedSeasonIndex >= 0 && _selectedSeasonIndex < _seasons.length) {
@@ -5656,7 +5659,11 @@ class _MediaDetailScreenState extends State<MediaDetailScreen>
   /// hero already names them, so nothing else stands in for the text.
   String? _tvDetailItemDescription(MediaItem item, {required bool hideSpoilers}) {
     final summary = hideSpoilers && item.shouldHideSpoiler ? null : item.summary;
-    return summary != null && summary.isNotEmpty ? summary : null;
+    if (summary == null || summary.isEmpty) return null;
+    // IPTV providers sometimes put the poster JPG URL in the plot field.
+    // Never surface that URL as human-readable synopsis text.
+    if (widget.isIptv && Uri.tryParse(summary)?.hasScheme == true) return null;
+    return summary;
   }
 
   MediaItem? _tvDetailSeasonForEpisode(MediaItem episode, MediaItem metadata) {

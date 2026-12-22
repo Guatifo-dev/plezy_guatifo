@@ -925,7 +925,10 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
           ? cataloguePoster
           : details.metadata.thumbPath;
       return IptvVodSeriesDetails(
-        metadata: details.metadata.copyWith(thumbPath: poster),
+        metadata: details.metadata.copyWith(
+          title: _displayVodName(details.metadata.title ?? sourceItem.title),
+          thumbPath: poster,
+        ),
         seasons: details.seasons,
         episodesBySeason: details.episodesBySeason,
       );

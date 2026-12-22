@@ -212,7 +212,7 @@ class IptvVodCatalogService {
       ]);
       final plot = IptvVodParser.descriptionText(info['plot']) ??
           IptvVodParser.descriptionText(info['description']) ??
-          IptvVodParser.descriptionText(info['overview']) ?? item.plot;
+          IptvVodParser.descriptionText(info['overview']) ?? IptvVodParser.descriptionText(item.plot);
       final show = MediaItem.plex(
         id: showId,
         kind: MediaKind.show,
@@ -278,7 +278,7 @@ class IptvVodCatalogService {
         episodesBySeason[seasonId] = seasonEpisodes.map((episode) => MediaItem.plex(
           id: '$showId:episode:${episode.id}',
           kind: MediaKind.episode,
-          title: 'S$number E${episode.episodeNumber ?? 0} · ${episode.title}',
+          title: episode.title,
           summary: episode.plot,
           parentId: seasonId,
           parentTitle: seasonTitle,
