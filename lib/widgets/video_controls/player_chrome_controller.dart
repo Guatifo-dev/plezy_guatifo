@@ -17,6 +17,7 @@ class PlayerChromeController extends ChangeNotifier implements ValueListenable<b
   bool _controlsVisible;
   bool _controlsPresented;
   bool _controlsOpaque;
+  bool _suppressed = false;
   bool _contentStripVisible = false;
   bool _playing = false;
   bool _hasFirstFrame = true;
@@ -34,6 +35,16 @@ class PlayerChromeController extends ChangeNotifier implements ValueListenable<b
   bool get value => _controlsVisible;
 
   bool get controlsVisible => _controlsVisible;
+  bool get isSuppressed => _suppressed;
+
+  /// Keeps the OSD hidden while a modal player prompt owns interaction.
+  /// Unlike a hold, suppression never makes the chrome visible.
+  void setSuppressed(bool suppressed) {
+    if (_suppressed == suppressed) return;
+    _suppressed = suppressed;
+    cancelAutoHide();
+    if (suppressed) hide(ignoreHolds: true);
+  }
 
   /// Whether controls may still be visibly rendered during their fade-out.
   bool get controlsPresented => _controlsPresented;
@@ -94,6 +105,7 @@ class PlayerChromeController extends ChangeNotifier implements ValueListenable<b
   }
 
   void show({bool restartAutoHide = true, bool focusPlayPause = false}) {
+    if (_suppressed) return;
     _controlsPresented = true;
     var shouldNotify = false;
     if (focusPlayPause) {
@@ -150,6 +162,7 @@ class PlayerChromeController extends ChangeNotifier implements ValueListenable<b
   }
 
   void toggle() {
+    if (_suppressed) return;
     if (_controlsVisible) {
       hide();
     } else {
@@ -158,6 +171,7 @@ class PlayerChromeController extends ChangeNotifier implements ValueListenable<b
   }
 
   bool recordPointerActivity() {
+    if (_suppressed) return false;
     final nowMs = _pointerActivityStopwatch.elapsedMilliseconds;
     final shouldThrottle = _controlsVisible && nowMs - _lastPointerActivityMs < 120;
     if (shouldThrottle) return false;
@@ -170,7 +184,7 @@ class PlayerChromeController extends ChangeNotifier implements ValueListenable<b
 
   void startAutoHide() {
     _hideTimer?.cancel();
-    if (!_hasFirstFrame || _holds.isNotEmpty || !_playing) return;
+    if (_suppressed || !_hasFirstFrame || _holds.isNotEmpty || !_playing) return;
     _hideTimer = Timer(_hideDelay, () {
       if (_playing && _hasFirstFrame) hide();
     });
@@ -178,12 +192,12 @@ class PlayerChromeController extends ChangeNotifier implements ValueListenable<b
 
   void startPausedAutoHide() {
     _hideTimer?.cancel();
-    if (!_controlsVisible || !_hasFirstFrame || _holds.isNotEmpty || _directionalNavigation) return;
+    if (_suppressed || !_controlsVisible || !_hasFirstFrame || _holds.isNotEmpty || _directionalNavigation) return;
     _hideTimer = Timer(_hideDelay, hide);
   }
 
   void _startAutoHideForCurrentPlaybackState() {
-    if (!_controlsVisible) {
+    if (_suppressed || !_controlsVisible) {
       cancelAutoHide();
       return;
     }
@@ -236,10 +250,12 @@ class PlayerChromeController extends ChangeNotifier implements ValueListenable<b
   void hold(PlayerChromeHold hold) {
     if (!_holds.add(hold)) return;
     cancelAutoHide();
-    if (!_controlsVisible) {
-      _controlsVisible = true;
+    if (!_suppressed) {
+      if (!_controlsVisible) {
+        _controlsVisible = true;
+      }
+      _controlsPresented = true;
     }
-    _controlsPresented = true;
     notifyListeners();
   }
 
