@@ -39,6 +39,7 @@ void main() {
     addTearDown(confirmFocusNode.dispose);
 
     chromeController.show(restartAutoHide: false);
+    chromeController.setSuppressed(true);
     await tester.pumpWidget(
       _wrapPrompt(
         VideoPlayerPlayNextOverlay(
@@ -57,6 +58,7 @@ void main() {
     await tester.pump();
 
     expect(chromeController.controlsVisible, isFalse);
+    expect(chromeController.isSuppressed, isTrue);
     expect(_promptPosition(tester).bottom, 24);
 
     confirmFocusNode.requestFocus();
