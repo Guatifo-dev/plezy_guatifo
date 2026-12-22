@@ -5,7 +5,7 @@ extension _VideoPlayerEpisodeQueueMethods on VideoPlayerScreenState {
   Future<void> _ensurePlayQueue() async {
     if (!mounted) return;
 
-    // Download/offline and provider IPTV modes use their own local
+    // Download/offline and provider IPTV modes resolve adjacency locally.
     // adjacency sources; neither owns a Plex/Jellyfin play queue.
     if (_offlineLibraryMode || widget.iptvVodUrl != null) return;
 
