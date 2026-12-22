@@ -53,7 +53,10 @@ extension _VideoPlayerPipMethods on VideoPlayerScreenState {
       }
       if (call.arguments != generation) return;
       if (call.method == 'closeRequested') {
-        unawaited(_closeIptvPip());
+        unawaited(() async {
+          await _closeIptvPip();
+          if (mounted) _screenFocusNode.requestFocus();
+        }());
       } else if (call.method == 'focusReleased') {
         _screenFocusNode.requestFocus();
       } else if (call.method == 'ready') {
