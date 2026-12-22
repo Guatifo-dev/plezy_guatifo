@@ -3449,13 +3449,20 @@ class _MediaDetailScreenState extends State<MediaDetailScreen>
                 }
               : null,
           localPosterPath: localPosterPath,
-          onTap: () async => navigateToVideoPlayerWithRefresh(
-            context,
-            metadata: episode,
-            isOffline: widget.isOffline,
-            onRefresh: () => _refreshItemInPlace(episode),
-            isLaunchCurrent: () => _canUseDetail,
-          ),
+          onTap: () async {
+            final previousOffsetMs =
+                context.withFreshWatchState(episode).viewOffsetMs ?? episode.viewOffsetMs ?? 0;
+            await navigateToVideoPlayerWithRefresh(
+              context,
+              metadata: episode,
+              isOffline: widget.isOffline,
+              onRefresh: () => _refreshEpisodeAfterPlayback(
+                episode,
+                previousOffsetMs: previousOffsetMs,
+              ),
+              isLaunchCurrent: () => _canUseDetail,
+            );
+          },
           onRefresh: widget.isOffline ? null : _refreshItemInPlace,
           onListRefresh: widget.isOffline ? null : _refreshCurrentEpisodes,
         );
@@ -3876,11 +3883,21 @@ class _MediaDetailScreenState extends State<MediaDetailScreen>
       );
       if (mounted && _canUseDetail) {
         appLogger.d('Playing first episode: ${episodeWithServerId.title}');
+        final previousOffsetMs =
+            context.withFreshWatchState(episodeWithServerId).viewOffsetMs ??
+            episodeWithServerId.viewOffsetMs ??
+            0;
         await navigateToVideoPlayerWithRefresh(
           context,
           metadata: episodeWithServerId,
           isOffline: widget.isOffline,
-          onRefresh: _refreshWatchState,
+          onRefresh: () async {
+            await _refreshEpisodeAfterPlayback(
+              episodeWithServerId,
+              previousOffsetMs: previousOffsetMs,
+            );
+            await _refreshWatchState();
+          },
           isLaunchCurrent: () => _canUseDetail,
         );
       }
