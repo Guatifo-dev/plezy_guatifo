@@ -208,7 +208,8 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
       _selectedGroupNotifier.value = targetKey;
       if (item != null) _scheduleDetails(item);
       _scheduleGroupPosterPrecache(targetKey);
-    } else if (targetKey == '__continue_watching__' && _continueWatchingSeries.isEmpty) {
+    }
+    if (targetKey == '__continue_watching__' && _continueWatchingSeries.isEmpty) {
       unawaited(_refreshContinueWatchingProgress());
     }
     _scheduleGroupPanelScroll(order);
@@ -504,8 +505,9 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
       }
     }
     if (targetGroup == null) return;
+    final targetGroupKey = targetGroup;
 
-    final targetItems = _itemsForGroup(targetGroup);
+    final targetItems = _itemsForGroup(targetGroupKey);
     final targetRow = next ? 0 : (targetItems.length - 1) ~/ 7;
     final targetIndex = (next
         ? column.clamp(0, targetItems.length - 1)
@@ -514,11 +516,11 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
     final generation = ++_gridRowScrollGeneration;
     setState(() {
       _gridRowScrolling = true;
-      _selectedGroup = targetGroup!;
-      _selectedGroupNotifier.value = targetGroup;
+      _selectedGroup = targetGroupKey;
+      _selectedGroupNotifier.value = targetGroupKey;
       _visibleGridRow = 0;
       _focusedItem = _detailsCache[item.stableKey] ?? item;
-      _lastFocusedItemByGroup[targetGroup] = item;
+      _lastFocusedItemByGroup[targetGroupKey] = item;
       _lastFocusedPosterIndex = targetIndex;
       _visibleCacheKey = null;
     });
@@ -1065,6 +1067,7 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
       mediaDetailRoute(
         metadata: metadata,
         isIptv: true,
+        preferIptvContinueWatchingFocus: _selectedGroup == '__continue_watching__',
         iptvSeriesDetailsLoader: loadSeriesDetails,
       ),
     );
