@@ -8,7 +8,7 @@ extension _VideoPlayerPlaybackPromptMethods on VideoPlayerScreenState {
     required int positionMs,
     required int durationMs,
   }) async {
-    const promptLeadMs = 20000;
+    const promptLeadMs = 30000;
     if (widget.iptvVodUrl == null ||
         durationMs <= 0 ||
         durationMs - positionMs > promptLeadMs ||
@@ -54,12 +54,6 @@ extension _VideoPlayerPlaybackPromptMethods on VideoPlayerScreenState {
     final autoPlayEnabled = !serverStopped && settings.read(SettingsService.autoPlayNextEpisode);
     final countdownSeconds = settings.read(SettingsService.playNextCountdown);
 
-    if (autoPlayEnabled && countdownSeconds == 0) {
-      appLogger.i('IPTV next-episode prompt: countdown disabled; advancing with 20s remaining');
-      unawaited(_playNext());
-      return;
-    }
-
     appLogger.i(
       'IPTV next-episode prompt: showing with '
       '${((currentDurationMs - currentPositionMs) / 1000).round()}s remaining',
@@ -67,7 +61,8 @@ extension _VideoPlayerPlaybackPromptMethods on VideoPlayerScreenState {
     if (widget.iptvVodUrl != null) _chromeController.hide(ignoreHolds: true);
     _setPlayerState(() {
       _episode.showPlayNextDialog = true;
-      _episode.autoPlayCountdown.value = autoPlayEnabled ? countdownSeconds : -1;
+      _episode.iptvAutoAdvanceAfterCompletion = autoPlayEnabled;
+      _episode.autoPlayCountdown.value = autoPlayEnabled && countdownSeconds > 0 ? countdownSeconds : -1;
     });
 
     if (isKeyboardMode) {
@@ -75,7 +70,7 @@ extension _VideoPlayerPlaybackPromptMethods on VideoPlayerScreenState {
         if (mounted) _playNextConfirmFocusNode.requestFocus();
       });
     }
-    if (autoPlayEnabled) _startAutoPlayTimer();
+    if (autoPlayEnabled && countdownSeconds > 0) _startAutoPlayTimer();
   }
 
   void _onVideoCompleted(bool completed, {bool skipAutoPlayCountdown = false}) async {
@@ -140,6 +135,16 @@ extension _VideoPlayerPlaybackPromptMethods on VideoPlayerScreenState {
     if (!_canNavigateMediaItems()) {
       _logVideoCompleted('cannotNavigate');
       if (!_episode.completionLatch.triggered) _episode.completionLatch.latch();
+      return;
+    }
+
+    // IPTV's early prompt may have timed out while the episode was still
+    // playing. Defer the actual transition until this natural EOF instead of
+    // cutting the remaining seconds off when the countdown reaches zero.
+    if (widget.iptvVodUrl != null && _episode.iptvAutoAdvanceAfterCompletion) {
+      _episode.iptvAutoAdvanceAfterCompletion = false;
+      _logVideoCompleted('action=iptvDeferredAutoplay');
+      unawaited(_playNext());
       return;
     }
 
@@ -258,7 +263,18 @@ extension _VideoPlayerPlaybackPromptMethods on VideoPlayerScreenState {
       _episode.autoPlayCountdown.value = nextCountdown;
       if (nextCountdown <= 0) {
         timer.cancel();
-        _playNext();
+        if (widget.iptvVodUrl != null && _episode.iptvAutoAdvanceAfterCompletion) {
+          // The early IPTV prompt is only a heads-up. Hide it now, but keep
+          // the current stream playing until its own completion event.
+          _unfocusPlayNextPrompt();
+          _setPlayerState(() {
+            _episode.showPlayNextDialog = false;
+            _episode.autoPlayCountdown.value = -1;
+          });
+          appLogger.i('IPTV next-episode countdown expired; waiting for natural EOF');
+        } else {
+          _playNext();
+        }
       }
     });
   }
@@ -387,8 +403,13 @@ extension _VideoPlayerPlaybackPromptMethods on VideoPlayerScreenState {
     _episode.autoPlayTimer?.cancel();
     _unfocusPlayNextPrompt();
     if (widget.iptvVodUrl != null) {
-      // IPTV cancel means leave the finished episode and return to its series.
-      unawaited(_handleBackButton());
+      // Cancel/Back dismisses the early prompt and opts out of autoplay for
+      // this episode. Keep the player and current stream untouched.
+      _episode.iptvAutoAdvanceAfterCompletion = false;
+      _setPlayerState(() {
+        _episode.showPlayNextDialog = false;
+        _episode.autoPlayCountdown.value = -1;
+      });
       return;
     }
     _progressTracker?.resumeAfterStoppedReport();
