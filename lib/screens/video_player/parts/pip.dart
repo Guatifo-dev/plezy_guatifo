@@ -47,6 +47,8 @@ extension _VideoPlayerPipMethods on VideoPlayerScreenState {
         _visionIptvPipDeadline?.cancel();
         _visionIptvPipDeadline = null;
         _visionIptvPipActive = false;
+        _visionIptvPipGeneration++;
+        _visionIptvPipNative.setMethodCallHandler(null);
         _setPlayerState(() {});
         showErrorSnackBar(context, 'No se pudo reproducir el canal IPTV en PiP');
       }
@@ -57,7 +59,7 @@ extension _VideoPlayerPipMethods on VideoPlayerScreenState {
       if (mounted) showErrorSnackBar(context, 'El canal IPTV no llegó a iniciar en PiP');
     });
     try {
-      await _visionIptvPipNative.invokeMethod<void>('open', {
+      await _visionIptvPipNative.invokeMethod<bool>('open', {
         'url': url,
         'dash': selection['dash'] == true,
         'license': selection['license'],
