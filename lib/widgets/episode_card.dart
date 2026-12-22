@@ -219,14 +219,38 @@ class _EpisodeCardState extends State<EpisodeCard> with ContextMenuTapMixin<Epis
                             ),
                           ),
 
-                          Positioned.fill(
-                            child: WatchedIndicator(item: episode, size: WatchedIndicatorSize.compact),
-                          ),
+                          if (widget.iptvProgress == null || widget.iptvProgress! < 0.9)
+                            Positioned.fill(
+                              child: WatchedIndicator(item: episode, size: WatchedIndicatorSize.compact),
+                            ),
+                          if (widget.iptvProgress != null &&
+                              widget.iptvProgress! >= 0.9 &&
+                              SettingsService.instance.read(SettingsService.showWatchedIndicators))
+                            Positioned(
+                              top: 3,
+                              right: 3,
+                              child: Container(
+                                padding: const EdgeInsets.all(2),
+                                decoration: BoxDecoration(
+                                  color: Colors.green.shade600,
+                                  shape: BoxShape.circle,
+                                  boxShadow: [
+                                    BoxShadow(color: Colors.black.withValues(alpha: 0.3), blurRadius: 4),
+                                  ],
+                                ),
+                                child: const AppIcon(
+                                  Symbols.check_rounded,
+                                  fill: 1,
+                                  color: Colors.white,
+                                  size: 12,
+                                ),
+                              ),
+                            ),
 
                           // IPTV progress is loaded from the same local resume
-                          // record as the resume dialog. Paint it last so the
-                          // generic watched-state overlay cannot cover it.
-                          if (widget.iptvProgress != null)
+                          // record as the resume dialog. Completed episodes use
+                          // the green watched check above instead of a full bar.
+                          if (widget.iptvProgress != null && widget.iptvProgress! < 0.9)
                             Positioned(
                               left: 0,
                               right: 0,

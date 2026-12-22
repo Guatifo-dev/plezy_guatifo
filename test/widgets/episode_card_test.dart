@@ -2,6 +2,7 @@ import 'package:drift/native.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/semantics.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:material_symbols_icons/symbols.dart';
 import 'package:plezy/database/app_database.dart';
 import 'package:plezy/i18n/strings.g.dart';
 import 'package:plezy/media/media_backend.dart';
@@ -112,6 +113,36 @@ void main() {
     expect(find.descendant(of: metadataWrap, matching: find.text('EAC3 5.1')), findsOneWidget);
   });
 
+  testWidgets('IPTV episode below 90 percent shows its progress bar', (tester) async {
+    final episode = testMediaItem(
+      id: 'iptv_partial_episode',
+      backend: MediaBackend.plex,
+      kind: MediaKind.episode,
+      title: 'Partially Watched IPTV Episode',
+      index: 6,
+    );
+
+    await _pumpEpisodeCard(tester, episode, iptvProgress: 0.45);
+
+    expect(find.byType(LinearProgressIndicator), findsOneWidget);
+    expect(find.byIcon(Symbols.check_rounded), findsNothing);
+  });
+
+  testWidgets('IPTV episode at 90 percent shows a green watched check instead of a bar', (tester) async {
+    final episode = testMediaItem(
+      id: 'iptv_watched_episode',
+      backend: MediaBackend.plex,
+      kind: MediaKind.episode,
+      title: 'Watched IPTV Episode',
+      index: 7,
+    );
+
+    await _pumpEpisodeCard(tester, episode, iptvProgress: 0.9);
+
+    expect(find.byIcon(Symbols.check_rounded), findsOneWidget);
+    expect(find.byType(LinearProgressIndicator), findsNothing);
+  });
+
   testWidgets('downloaded episode shows the resume progress bar', (tester) async {
     final episode = testMediaItem(
       id: 'resumable_episode',
@@ -129,7 +160,7 @@ void main() {
   });
 }
 
-Future<void> _pumpEpisodeCard(WidgetTester tester, MediaItem episode) async {
+Future<void> _pumpEpisodeCard(WidgetTester tester, MediaItem episode, {double? iptvProgress}) async {
   final db = AppDatabase.forTesting(NativeDatabase.memory());
   PlexApiCache.initialize(db);
   JellyfinApiCache.initialize(db);
@@ -156,7 +187,12 @@ Future<void> _pumpEpisodeCard(WidgetTester tester, MediaItem episode) async {
           home: Scaffold(
             body: SizedBox(
               width: 360,
-              child: EpisodeCard(episode: episode, isOffline: true, onTap: () {}),
+              child: EpisodeCard(
+                episode: episode,
+                isOffline: true,
+                iptvProgress: iptvProgress,
+                onTap: () {},
+              ),
             ),
           ),
         ),

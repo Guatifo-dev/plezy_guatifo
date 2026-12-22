@@ -799,6 +799,44 @@ class _MediaDetailScreenState extends State<MediaDetailScreen>
     }
   }
 
+  /// The player route may return while its final stopped-progress report is
+  /// still settling. Retry only this episode's metadata read, then patch the
+  /// existing row in place: no season reload, episode-page reload or focus reset.
+  Future<void> _refreshEpisodeAfterPlayback(
+    MediaItem source, {
+    required int previousOffsetMs,
+  }) async {
+    if (!_canUseDetail) return;
+    final serverId = source.serverId;
+    if (serverId == null) return;
+    final client = context.tryGetMediaClientForServer(ServerId(serverId));
+    if (client == null) return;
+
+    const retryDelays = <Duration>[
+      Duration(milliseconds: 250),
+      Duration(milliseconds: 400),
+      Duration(milliseconds: 600),
+    ];
+    try {
+      MediaItem? latest;
+      for (final delay in retryDelays) {
+        await Future.delayed(delay);
+        if (!_canUseDetail) return;
+        final candidate = await client.fetchItem(source.id);
+        if (candidate == null) continue;
+        latest = candidate;
+        final offset = candidate.viewOffsetMs ?? 0;
+        if (candidate.isWatched || offset > previousOffsetMs) break;
+      }
+      if (latest == null || !_canUseDetail) return;
+      setStateIfMounted(() {
+        _patchItemEverywhere(source.globalKey, latest!);
+      });
+    } catch (e) {
+      appLogger.d('Post-playback episode refresh failed for ${source.globalKey}', error: e);
+    }
+  }
+
   @override
   void onDeletionEvent(DeletionEvent event) {
     if (!_canUseDetail) return;
@@ -1027,6 +1065,26 @@ class _MediaDetailScreenState extends State<MediaDetailScreen>
       debugPrint('[IPTV VOD DIAG] DETAIL_LOAD_DONE id=$episodeId offsetMs=${progress.offsetMs} durationMs=${progress.durationMs}');
       return progress;
     });
+  }
+
+  Future<void> _reloadIptvEpisodeProgress(
+    String episodeId, {
+    required ({int offsetMs, int durationMs}) previousProgress,
+  }) async {
+    final store = IptvVodProgressStore();
+    for (var attempt = 0; attempt < 4; attempt++) {
+      final progress = await store.loadProgress(episodeId);
+      if (!_canUseDetail) return;
+      final changed = progress.offsetMs != previousProgress.offsetMs ||
+          progress.durationMs != previousProgress.durationMs;
+      if (changed || attempt == 3) {
+        _iptvEpisodeProgressFutures[episodeId] = Future.value(progress);
+        setStateIfMounted(() {});
+        return;
+      }
+      // The player can pop just before its final local progress write settles.
+      await Future.delayed(const Duration(milliseconds: 250));
+    }
   }
 
   Future<void> _loadIptvVodProgress() async {
@@ -3324,9 +3382,7 @@ class _MediaDetailScreenState extends State<MediaDetailScreen>
               return EpisodeCard(
                 episode: episode,
                 iptvProgress: progress != null && progress.offsetMs > 0
-                    ? (progress.durationMs > 0
-                        ? (ratio != null && ratio < 0.9 ? ratio : null)
-                        : -1)
+                    ? (progress.durationMs > 0 ? ratio : -1)
                     : null,
                 iptvPlayedMinutes: progress != null && progress.offsetMs > 0
                     ? progress.offsetMs ~/ 60000
@@ -3353,11 +3409,16 @@ class _MediaDetailScreenState extends State<MediaDetailScreen>
             if (widget.isIptv) {
               await _playIptvVodEpisode(episode);
             } else {
+              final previousOffsetMs =
+                  context.withFreshWatchState(episode).viewOffsetMs ?? episode.viewOffsetMs ?? 0;
               await navigateToVideoPlayerWithRefresh(
                 context,
                 metadata: episode,
                 isOffline: widget.isOffline,
-                onRefresh: () => _refreshItemInPlace(episode),
+                onRefresh: () => _refreshEpisodeAfterPlayback(
+                  episode,
+                  previousOffsetMs: previousOffsetMs,
+                ),
                 isLaunchCurrent: () => _canUseDetail,
               );
             }
@@ -4678,7 +4739,9 @@ class _MediaDetailScreenState extends State<MediaDetailScreen>
       showGlobalErrorSnackBar('No hay una URL de reproducción disponible para este episodio.');
       return;
     }
-    final offset = await IptvVodProgressStore().loadOffset(episode.id);
+    final store = IptvVodProgressStore();
+    final previousProgress = await store.loadProgress(episode.id);
+    final offset = await store.loadOffset(episode.id);
     if (!_canUseDetail) return;
     var startOffset = 0;
     if (offset > 0) {
@@ -4778,13 +4841,11 @@ class _MediaDetailScreenState extends State<MediaDetailScreen>
       ),
     ));
 
-    // The detail screen stays mounted while the player is pushed. Its
-    // FutureBuilder therefore still holds the pre-playback progress snapshot.
-    // Invalidate that episode's cached future when returning so the thumbnail
-    // reads the offset just persisted by the IPTV player.
+    // The detail screen stays mounted while the player is pushed. Wait for the
+    // player's final local write, replace the cached future with that fresh
+    // snapshot, and repaint only the existing episode rows/cards.
     if (!_canUseDetail) return;
-    _iptvEpisodeProgressFutures.remove(episode.id);
-    setState(() {});
+    await _reloadIptvEpisodeProgress(episode.id, previousProgress: previousProgress);
   }
 
   Widget _buildIptvVodPlaceholderActions(MediaItem metadata, double posterWidth) {
@@ -5875,11 +5936,16 @@ class _MediaDetailScreenState extends State<MediaDetailScreen>
         await _playIptvVodEpisode(item);
         return true;
       }
+      final previousOffsetMs =
+          context.withFreshWatchState(item).viewOffsetMs ?? item.viewOffsetMs ?? 0;
       await navigateToVideoPlayerWithRefresh(
         context,
         metadata: item,
         isOffline: widget.isOffline,
-        onRefresh: () => _refreshItemInPlace(item),
+        onRefresh: () => _refreshEpisodeAfterPlayback(
+          item,
+          previousOffsetMs: previousOffsetMs,
+        ),
         isLaunchCurrent: () => _canUseDetail,
       );
       return true;
