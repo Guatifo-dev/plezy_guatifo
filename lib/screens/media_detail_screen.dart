@@ -5497,6 +5497,10 @@ class _MediaDetailScreenState extends State<MediaDetailScreen>
                           if (selectResult != KeyEventResult.ignored) return selectResult;
                           if (event is! KeyDownEvent && event is! KeyRepeatEvent) return KeyEventResult.ignored;
                           final key = event.logicalKey;
+                          if (key == LogicalKeyboardKey.contextMenu) {
+                            _showSeasonTabContextMenu(i);
+                            return KeyEventResult.handled;
+                          }
                           if (key == LogicalKeyboardKey.arrowLeft || key == LogicalKeyboardKey.arrowRight) {
                             final next = i + (key == LogicalKeyboardKey.arrowLeft ? -1 : 1);
                             if (next >= 0 && next < _seasonTabFocusNodes.length) _seasonTabFocusNodes[next].requestFocus();
