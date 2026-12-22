@@ -144,9 +144,11 @@ class CompletionLatch {
     required int durationMs,
     required bool promptVisible,
     required bool countdownActive,
+    int? rearmWindowMs,
   }) {
     if (durationMs <= 0) return;
-    if (positionMs < durationMs - rearmWindowMs) {
+    final effectiveRearmWindowMs = rearmWindowMs ?? this.rearmWindowMs;
+    if (positionMs < durationMs - effectiveRearmWindowMs) {
       rearmIfClear(promptVisible: promptVisible, countdownActive: countdownActive);
     }
   }
