@@ -223,6 +223,11 @@ jobs:
           test/screens/video_player/player_prompt_overlays_test.dart
           test/screens/video_player/iptv_next_episode_policy_test.dart
 
+      - name: Test focus recovery when Continue Watching row disappears
+        run: >
+          flutter test test/widgets/tv_browse_rail_test.dart
+          --plain-name "focus moves to a valid hub when the active Continue Watching row disappears"
+
       - name: Build release APK (persistent signing)
         env:
           GUA_ARM32: "1"
