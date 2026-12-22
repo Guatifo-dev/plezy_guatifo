@@ -44,10 +44,10 @@ extension _VideoPlayerPipMethods on VideoPlayerScreenState {
     _visionIptvPipDeadline?.cancel();
     _visionIptvPipNative.setMethodCallHandler((call) async {
       if (!mounted || generation != _visionIptvPipGeneration) return;
-      if (call.method == 'audioChanged') {
+      if (call.method == 'sourceChanged') {
         final args = call.arguments;
         if (args is Map && args['generation'] == generation) {
-          _setIptvPipAudio(args['enabled'] == true);
+          unawaited(_setIptvPipSource(args['source'] == 'iptv'));
         }
         return;
       }
@@ -65,7 +65,7 @@ extension _VideoPlayerPipMethods on VideoPlayerScreenState {
         _visionIptvPipActive = true;
         _setPlayerState(() {});
       } else if (call.method == 'failed') {
-        _setIptvPipAudio(false);
+        await _setIptvPipSource(false);
         _visionIptvPipDeadline?.cancel();
         _visionIptvPipDeadline = null;
         _visionIptvPipActive = false;
@@ -99,20 +99,43 @@ extension _VideoPlayerPipMethods on VideoPlayerScreenState {
     }
   }
 
-  void _setIptvPipAudio(bool enabled) {
-    final controller = _volumeController;
-    if (enabled) {
-      _visionIptvPipSavedPlexVolume ??= controller?.value;
-      controller?.preview(0);
+  Future<void> _setIptvPipSource(bool useIptvAudio) async {
+    final currentPlayer = player;
+    if (currentPlayer == null) return;
+    if (useIptvAudio) {
+      if (_visionIptvPipSavedPlexMute == null) {
+        try {
+          _visionIptvPipSavedPlexMute = await currentPlayer.getProperty('mute') ?? 'no';
+        } catch (_) {
+          _visionIptvPipSavedPlexMute = 'no';
+        }
+      }
+      try {
+        await currentPlayer.setProperty('mute', 'yes');
+      } catch (_) {
+        _visionIptvPipSavedPlexVolume ??= _volumeController?.value;
+        _volumeController?.preview(0);
+      }
     } else {
-      final saved = _visionIptvPipSavedPlexVolume;
-      if (saved != null) controller?.preview(saved);
+      final savedMute = _visionIptvPipSavedPlexMute;
+      if (savedMute != null) {
+        try {
+          await currentPlayer.setProperty('mute', savedMute);
+        } catch (_) {
+          final savedVolume = _visionIptvPipSavedPlexVolume;
+          if (savedVolume != null) _volumeController?.preview(savedVolume);
+        }
+      } else {
+        final savedVolume = _visionIptvPipSavedPlexVolume;
+        if (savedVolume != null) _volumeController?.preview(savedVolume);
+      }
+      _visionIptvPipSavedPlexMute = null;
       _visionIptvPipSavedPlexVolume = null;
     }
   }
 
   Future<void> _closeIptvPip() async {
-    _setIptvPipAudio(false);
+    await _setIptvPipSource(false);
     _visionIptvPipGeneration++;
     _visionIptvPipDeadline?.cancel();
     _visionIptvPipDeadline = null;
@@ -125,7 +148,7 @@ extension _VideoPlayerPipMethods on VideoPlayerScreenState {
   }
 
   void _disposeVisionIptvPip() {
-    _setIptvPipAudio(false);
+    await _setIptvPipSource(false);
     _visionIptvPipGeneration++;
     _visionIptvPipDeadline?.cancel();
     _visionIptvPipDeadline = null;

@@ -609,6 +609,7 @@ class PlezyActivity : FlutterActivity() {
   private var visionMenuDown: KeyEvent? = null
 
   override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+    if (visionIptvPip?.handleActivityKey(event) == true) return true
     // Defer MENU until release so short press still reaches Flutter normally
     // and a long press never invokes the existing context-menu action.
     if (event.keyCode == KeyEvent.KEYCODE_MENU && (visionFootballShortcut || visionMenuDown != null)) {
