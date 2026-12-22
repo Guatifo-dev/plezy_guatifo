@@ -2400,7 +2400,7 @@ class VideoPlayerScreenState extends State<VideoPlayerScreen>
     final acceptedExit = _routeExitOperation;
     if (acceptedExit != null) return acceptedExit;
     if (!navigateHome &&
-        ( _showStillWatchingPrompt || (widget.iptvVodUrl != null && _episode.showPlayNextDialog))) {
+        (_showStillWatchingPrompt || (widget.iptvVodUrl != null && _episode.showPlayNextDialog))) {
       _dismissPlaybackPromptForBack();
       return;
     }
