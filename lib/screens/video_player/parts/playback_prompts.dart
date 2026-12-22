@@ -20,7 +20,7 @@ extension _VideoPlayerPlaybackPromptMethods on VideoPlayerScreenState {
         _showStillWatchingPrompt ||
         _episode.completionLatch.triggered ||
         !shouldPresentIptvNextEpisodePrompt(
-          alreadyPresented: _episode.iptvNextEpisodePromptPresented,
+          alreadyPresentedInWindow: _episode.iptvNextEpisodePromptPresented,
           dismissed: _episode.iptvNextEpisodeDismissed,
         ) ||
         PipService().isPipActive.value ||

@@ -41,7 +41,8 @@ class EpisodeSessionState {
   bool iptvAutoAdvanceAfterCompletion = false;
   /// True once EOF arrives while the early IPTV prompt/countdown is active.
   bool iptvNaturalCompletionReached = false;
-  /// The early IPTV prompt is strictly one-shot per episode, even after its countdown expires.
+  /// The early IPTV prompt has been shown during the current visit to the final 30s.
+  /// It is re-armed only after seeking back outside that window.
   bool iptvNextEpisodePromptPresented = false;
   /// The viewer dismissed the early IPTV prompt; do not offer it again for this item.
   bool iptvNextEpisodeDismissed = false;

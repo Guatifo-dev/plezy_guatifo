@@ -324,9 +324,13 @@ extension _VideoPlayerPlaybackServiceMethods on VideoPlayerScreenState {
             ? metadataDurationMs
             : nativeDurationMs;
 
-        // Xtream episode streams do not expose a credits marker. Use the
-        // provider/player duration to raise the prompt 20 seconds before EOF.
+        // Xtream episode streams do not expose a credits marker. The prompt
+        // is one-shot while inside the final 30s window, but re-arms after a
+        // backward seek leaves that window.
         if (widget.iptvVodUrl != null && durationMs > 0) {
+          if (shouldRearmIptvNextEpisodePrompt(positionMs: position.inMilliseconds, durationMs: durationMs)) {
+            _episode.iptvNextEpisodePromptPresented = false;
+          }
           unawaited(
             _maybePresentIptvNextEpisodePrompt(
               positionMs: position.inMilliseconds,
@@ -340,7 +344,7 @@ extension _VideoPlayerPlaybackServiceMethods on VideoPlayerScreenState {
           durationMs: durationMs,
           promptVisible: _episode.showPlayNextDialog,
           countdownActive: _episode.autoPlayTimer?.isActive == true,
-          rearmWindowMs: widget.iptvVodUrl != null ? 20000 : null,
+          rearmWindowMs: widget.iptvVodUrl != null ? 30000 : null,
         );
       }),
     );
