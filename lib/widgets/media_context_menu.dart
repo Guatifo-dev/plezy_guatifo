@@ -439,18 +439,28 @@ class MediaContextMenuState extends State<MediaContextMenu> {
       position = renderBox.localToGlobal(Offset.zero, ancestor: overlay);
     }
 
-    // Present from the menu's own context: it sits at the trigger widget,
-    // below any screen-level OverlaySheetHost, while callers often pass a
-    // screen context from ABOVE its host (which would skip the host and
-    // fall back to a hostless modal sheet).
-    final selected = await showAdaptiveAppMenu<String>(
-      this.context,
-      title: _itemMenuTitle(),
-      entries: _menuEntries(menuActions),
-      position: position,
-      focusFirstItem: openedFromKeyboard,
-      isScrollControlled: true,
-    );
+    // On TV, anchor IPTV episode actions to the poster rather than opening
+    // the generic bottom sheet. Lift the popup so it does not cover the
+    // watched-state toast shown immediately after the selection.
+    final menuEntries = _menuEntries(menuActions);
+    final selected = isLocalIptvEpisode && PlatformDetector.isTV()
+        ? await showAppMenu<String>(
+            this.context,
+            entries: menuEntries,
+            position: Offset(
+              position.dx,
+              (position.dy - 76).clamp(8.0, MediaQuery.sizeOf(this.context).height - 8).toDouble(),
+            ),
+            focusFirstItem: openedFromKeyboard,
+          )
+        : await showAdaptiveAppMenu<String>(
+            this.context,
+            title: _itemMenuTitle(),
+            entries: menuEntries,
+            position: position,
+            focusFirstItem: openedFromKeyboard,
+            isScrollControlled: true,
+          );
 
     final outcome = _MenuOutcome();
     try {
@@ -628,13 +638,11 @@ class MediaContextMenuState extends State<MediaContextMenu> {
     // IPTV VOD episodes have no Plex server-side actions. Their surface-owned
     // handler is the only supported operation, so do not expose inherited items.
     if (mediaKind == MediaKind.episode && widget.onSetWatched != null) {
-      final isWatched = widget.watchedOverride ?? mediaItem.isWatched;
+      // Always offer both states. A partially watched episode is not the same
+      // as a watched episode, but the user must be able to set either state.
       return [
-        _MenuAction(
-          value: isWatched ? 'unwatch' : 'watch',
-          icon: isWatched ? Symbols.remove_circle_outline_rounded : Symbols.check_circle_outline_rounded,
-          label: isWatched ? t.mediaMenu.markAsUnwatched : t.mediaMenu.markAsWatched,
-        ),
+        _MenuAction(value: 'watch', icon: Symbols.check_circle_outline_rounded, label: t.mediaMenu.markAsWatched),
+        _MenuAction(value: 'unwatch', icon: Symbols.remove_circle_outline_rounded, label: t.mediaMenu.markAsUnwatched),
       ];
     }
     final isMovieOrShow = mediaKind == MediaKind.movie || mediaKind == MediaKind.show;
