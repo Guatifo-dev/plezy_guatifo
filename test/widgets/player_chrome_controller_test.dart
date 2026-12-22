@@ -43,6 +43,7 @@ void main() {
       controller.show(restartAutoHide: false);
       controller.setSuppressed(true);
       expect(controller.controlsVisible, isFalse);
+      expect(controller.controlsPresented, isFalse, reason: 'modal suppression removes the OSD immediately');
       expect(controller.isSuppressed, isTrue);
 
       controller.show();
