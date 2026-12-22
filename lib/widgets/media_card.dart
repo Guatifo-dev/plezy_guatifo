@@ -755,7 +755,7 @@ class MediaCardState extends State<MediaCard> with ContextMenuTapMixin<MediaCard
               if (item is MediaPlaylist)
                 _MediaCardHelpers.buildPlaylistMeta(context, item)
               else if (item is MediaItem && widget.iptvMinimalEpisodeDetails && item.kind == MediaKind.episode)
-                _MediaCardHelpers._caption(context, 'S${item.parentIndex ?? 1} E${item.index ?? 1}')
+                _MediaCardHelpers._caption(context, 'S${item.parentIndex ?? 1} E${item.index ?? 1}${item.durationMs != null && item.durationMs! > 0 ? ' · ${formatDurationTextual(item.durationMs!)}' : ''}')
               else if (item is MediaItem)
                 _MediaCardHelpers.buildMetadataSubtitle(
                   context,

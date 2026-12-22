@@ -283,27 +283,28 @@ class IptvVodParser {
     int? episodeNumber,
   }) {
     var value = rawTitle.trim();
-    final series = seriesTitle.trim();
-    if (series.isNotEmpty &&
-        value.toLowerCase().startsWith(series.toLowerCase())) {
-      value = value.substring(series.length).trimLeft();
+
+    // Provider titles commonly prepend a localized series name which may
+    // differ from the normalized series title, then append SxxExx and the
+    // actual episode title. Prefer the explicit episode marker as boundary.
+    final marker = RegExp(
+      r'^.*?\\bS\\d+\\s*E\\d+\\b\\s*[-–—:|.]?\\s*',
+      caseSensitive: false,
+    );
+    if (marker.hasMatch(value)) {
+      value = value.replaceFirst(marker, '');
+    } else {
+      final series = seriesTitle.trim();
+      if (series.isNotEmpty &&
+          value.toLowerCase().startsWith(series.toLowerCase())) {
+        value = value.substring(series.length);
+      }
     }
-    value = value.replaceFirst(
-      RegExp(r'^(?:[-–—:|]+\s*)+'),
-      '',
-    );
-    final season = seasonNumber == null ? r'\d+' : '0*${seasonNumber}';
-    final episode = episodeNumber == null ? r'\d+' : '0*${episodeNumber}';
-    value = value.replaceFirst(
-      RegExp(
-        '^(?:S$season\s*E$episode|$season\s*[xX]\s*$episode)\s*[-–—:|.]?\s*',
-        caseSensitive: false,
-      ),
-      '',
-    );
-    return value.trim().isEmpty
+
+    value = value.replaceFirst(RegExp(r'^[\\s\\-–—:|.]+'), '').trim();
+    return value.isEmpty
         ? (episodeNumber == null ? 'Episodio' : 'Episodio $episodeNumber')
-        : value.trim();
+        : value;
   }
 
   static String _baseRoot(String value) {
