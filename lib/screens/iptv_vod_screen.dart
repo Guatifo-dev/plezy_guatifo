@@ -103,7 +103,26 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
           ? item.categoryName!.trim() : 'Sin categoría';
       _groupCounts.update(key, (count) => count + 1, ifAbsent: () => 1);
     }
+    _deriveContinueWatchingSeries();
     _visibleCacheKey = null;
+  }
+
+  void _deriveContinueWatchingSeries() {
+    if (_tab != 1) {
+      _continueWatchingSeries = const [];
+      return;
+    }
+    final series = _derivedAllItems.where((item) {
+      final episodePrefix = 'iptv:${item.stableKey}:episode:';
+      return _vodProgress.entries.any((entry) {
+        if (!entry.key.startsWith(episodePrefix)) return false;
+        final offset = entry.value.offsetMs;
+        final duration = entry.value.durationMs;
+        return offset > 0 && (duration <= 0 || offset / duration < 0.9);
+      });
+    }).toList(growable: false);
+    _continueWatchingSeries = List.unmodifiable(_sortItems(series));
+    _sortedGroupItems.remove('__continue_watching__');
   }
 
   List<IptvVodItem> _itemsForGroup(String groupKey) {
@@ -527,22 +546,9 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
   Future<void> _refreshContinueWatchingProgress() async {
     final progress = await IptvVodProgressStore().loadAllProgress();
     if (!mounted) return;
-    final series = _derivedAllItems.where((item) {
-      if (item.kind != IptvVodKind.series) return false;
-      final episodePrefix = 'iptv:${item.stableKey}:episode:';
-      return progress.entries.any((entry) {
-        if (!entry.key.startsWith(episodePrefix)) return false;
-        final offset = entry.value.offsetMs;
-        final duration = entry.value.durationMs;
-        // A series belongs here while at least one episode is genuinely in
-        // progress. Completed (90%+) episodes alone do not keep it listed.
-        return offset > 0 && (duration <= 0 || offset / duration < 0.9);
-      });
-    }).toList(growable: false);
     setState(() {
       _vodProgress = progress;
-      _continueWatchingSeries = List.unmodifiable(_sortItems(series));
-      _sortedGroupItems.remove('__continue_watching__');
+      _deriveContinueWatchingSeries();
       _visibleCacheKey = null;
     });
   }
