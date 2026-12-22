@@ -5,8 +5,9 @@ extension _VideoPlayerEpisodeQueueMethods on VideoPlayerScreenState {
   Future<void> _ensurePlayQueue() async {
     if (!mounted) return;
 
-    // Download/offline library mode uses the local downloaded queue instead.
-    if (_offlineLibraryMode) return;
+    // Download/offline and provider IPTV modes use their own local
+    // adjacency sources; neither owns a Plex/Jellyfin play queue.
+    if (_offlineLibraryMode || widget.iptvVodUrl != null) return;
 
     // Skip play queue for live TV (would interfere with tuner session)
     if (widget.isLive) return;
