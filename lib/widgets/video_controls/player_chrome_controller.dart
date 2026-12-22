@@ -43,7 +43,20 @@ class PlayerChromeController extends ChangeNotifier implements ValueListenable<b
     if (_suppressed == suppressed) return;
     _suppressed = suppressed;
     cancelAutoHide();
-    if (suppressed) hide(ignoreHolds: true);
+    if (!suppressed) return;
+
+    // A modal IPTV prompt must not share even the fade-out frame with the OSD.
+    // Retire the rendered chrome immediately; focused prompt holds remain
+    // tracked, but hold() cannot raise controls while suppression is active.
+    _controlsVisible = false;
+    _controlsPresented = false;
+    _controlsOpaque = false;
+    _pendingPlayPauseFocus = false;
+    if (_contentStripVisible) {
+      _contentStripVisible = false;
+      _holds.remove(PlayerChromeHold.contentStrip);
+    }
+    notifyListeners();
   }
 
   /// Whether controls may still be visibly rendered during their fade-out.
