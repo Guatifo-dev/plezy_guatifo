@@ -17,6 +17,13 @@ void main() {
       );
     });
 
+    test('natural completion stays on the current episode after prompt dismissal', () {
+      expect(
+        iptvNextEpisodeActionOnNaturalCompletion(countdownActive: false, dismissed: true),
+        IptvNextEpisodePolicyAction.keepCurrentEpisode,
+      );
+    });
+
     test('natural completion waits while the visible countdown is still active', () {
       expect(
         iptvNextEpisodeActionOnNaturalCompletion(countdownActive: true),
