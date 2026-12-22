@@ -2995,10 +2995,12 @@ class _DiscoverVideoHole extends CustomPainter {
 Future<void> waitVisionDiscoverPreviewClosed() => _VisionDiscoverPreviewState.settled;
 
 class VisionIptvScreen extends StatefulWidget {
-  const VisionIptvScreen({super.key, this.settingsOnly = false, this.onExit, this.discoverChannel});
+  const VisionIptvScreen({super.key, this.settingsOnly = false, this.onExit, this.discoverChannel, this.pipSelectionOnly = false, this.pipAlreadyActive = false});
   final VisionDiscoverChannel? discoverChannel;
   final VoidCallback? onExit;
   final bool settingsOnly;
+  final bool pipSelectionOnly;
+  final bool pipAlreadyActive;
   @override
   State<VisionIptvScreen> createState() => _VisionIptvScreenState();
 }
@@ -3116,6 +3118,12 @@ class _VisionIptvScreenState extends State<VisionIptvScreen> implements Focusabl
       if(!mounted)return;
     }
     _restoring = false;
+    if (widget.pipSelectionOnly) {
+      await _ensureCatalog();
+      if (!mounted) return;
+      await _pickPlexPipChannel();
+      return;
+    }
     if (widget.settingsOnly) { if (mounted) setState(() => _settingsPrefs = prefs); return; }
     if (!widget.settingsOnly && _openWhenLoaded && !_guideOpen) { _scheduleEntry(); return; }
     if (!widget.settingsOnly) {
@@ -3182,6 +3190,125 @@ class _VisionIptvScreenState extends State<VisionIptvScreen> implements Focusabl
     _catalogTask = task;
     return task.whenComplete(() { if (identical(_catalogTask,task)) _catalogTask = null; });
   }
+  Future<void> _pickPlexPipChannel() async {
+    final prefs = await SharedPreferences.getInstance();
+    if (!mounted) return;
+    final custom = _readIptvMap(prefs.getString(_customKey));
+    final ordered = _orderedChannels(custom);
+    final visible = ordered.where((c) => !_individuallyHidden(c) && (!_hidden(c) || _favorites.contains(c.favoriteId))).toList();
+    if (visible.isEmpty) {
+      await showDialog<void>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: const Text('Canales IPTV no disponibles'),
+          content: const Text('No hay canales visibles en las listas IPTV activas. Revisa los ajustes de IPTV.'),
+          actions: [TextButton(autofocus: true, onPressed: () => Navigator.pop(ctx), child: const Text('Cerrar'))],
+        ),
+      );
+      if (mounted) Navigator.of(context).pop();
+      return;
+    }
+
+    final byFavorite = <String, _Channel>{for (final c in visible) c.favoriteId: c};
+    final groups = <String, List<_Channel>>{};
+    final favorites = <_Channel>[
+      for (final id in _favorites)
+        if (byFavorite[id] != null) byFavorite[id]!,
+    ];
+    if (favorites.isNotEmpty) groups['Favoritos'] = favorites;
+    for (final c in visible) {
+      final source = c.sourceName.isNotEmpty ? c.sourceName : c.source;
+      final key = '$source / ${c.group}';
+      groups.putIfAbsent(key, () => <_Channel>[]).add(c);
+    }
+    final names = groups.keys.toList();
+
+    while (mounted) {
+      final choice = await showDialog<int>(
+        context: context,
+        builder: (_) => _VisionReminderMenu(
+          title: 'Seleccionar grupo PiP',
+          rows: [
+            if (widget.pipAlreadyActive) (-3, 'Cerrar PiP', 'Cerrar la ventana secundaria', Icons.close),
+            (-2, 'Buscar canal', 'Todas las listas', Icons.search),
+            for (var i = 0; i < names.length; i++) (i, names[i], '${groups[names[i]]!.length} canales', Icons.folder),
+          ],
+        ),
+      );
+      if (!mounted) return;
+      if (choice == null) {
+        Navigator.of(context).pop();
+        return;
+      }
+      if (choice == -3) {
+        Navigator.of(context).pop<Map<String, dynamic>>({'action': 'close'});
+        return;
+      }
+
+      List<_Channel> rows;
+      if (choice == -2) {
+        final controller = TextEditingController();
+        final query = await showDialog<String>(
+          context: context,
+          builder: (ctx) => AlertDialog(
+            title: const Text('Buscar canal PiP'),
+            content: TextField(
+              controller: controller,
+              autofocus: true,
+              onSubmitted: (value) => Navigator.pop(ctx, value),
+            ),
+            actions: [
+              TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancelar')),
+              FilledButton(onPressed: () => Navigator.pop(ctx, controller.text), child: const Text('Buscar')),
+            ],
+          ),
+        );
+        controller.dispose();
+        if (!mounted) return;
+        if (query == null || query.trim().isEmpty) continue;
+        final normalized = query.trim().toLowerCase();
+        rows = visible.where((c) => c.name.toLowerCase().contains(normalized)).toList();
+      } else {
+        if (choice < 0 || choice >= names.length) continue;
+        rows = groups[names[choice]]!;
+      }
+      if (rows.isEmpty) continue;
+
+      final selectedIndex = await showDialog<int>(
+        context: context,
+        builder: (_) => _VisionReminderMenu(
+          title: 'Seleccionar canal PiP',
+          rows: [
+            for (var i = 0; i < rows.length; i++)
+              (i, rows[i].name, '${rows[i].sourceName} / ${rows[i].group}', Icons.tv),
+          ],
+        ),
+      );
+      if (!mounted) return;
+      if (selectedIndex == null || selectedIndex < 0 || selectedIndex >= rows.length) continue;
+
+      final channel = rows[selectedIndex];
+      String? license;
+      String? licenseUrl;
+      if (['clearkey', 'org.w3.clearkey'].contains(channel.drmType)) {
+        (license, licenseUrl) = _visionClearKeyLicense(channel.drmLicense);
+      }
+      final dash = Uri.parse(channel.url).path.toLowerCase().endsWith('.mpd') ||
+          ['dash', 'mpd'].contains(channel.manifestType);
+      final url = _visionSplitEligible(channel, true, false) ? await _visionSplitUrl(channel.url) : channel.url;
+      if (!mounted) return;
+      Navigator.of(context).pop<Map<String, dynamic>>({
+        'action': 'open',
+        'name': channel.name,
+        'url': url,
+        'dash': dash,
+        'license': license,
+        'licenseUrl': licenseUrl,
+      });
+      return;
+    }
+  }
+
   Future<void> _clearResume(SharedPreferences prefs) async {
     _lastChannel = null; _resumeChannel = null; _resumeInvalid = true;
     await prefs.remove('vision_iptv_resume_channel');
@@ -3904,6 +4031,9 @@ class _VisionIptvScreenState extends State<VisionIptvScreen> implements Focusabl
 
   @override
   Widget build(BuildContext context) {
+    if (widget.pipSelectionOnly) {
+      return Scaffold(backgroundColor: _iptvColors.background, body: const Center(child: CircularProgressIndicator()));
+    }
     if (widget.settingsOnly) {
       final prefs = _settingsPrefs;
       if (prefs == null) return const Scaffold(body: Center(child: CircularProgressIndicator()));

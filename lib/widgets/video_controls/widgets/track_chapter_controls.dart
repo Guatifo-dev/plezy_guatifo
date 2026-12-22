@@ -283,6 +283,21 @@ class TrackChapterControls extends StatelessWidget {
           buttonIndex++;
         }
 
+        if (state.onOpenIptvPip != null) {
+          final currentIndex = buttonIndex;
+          buttons.add(
+            _buildTrackButton(
+              buttonIndex: currentIndex,
+              icon: Symbols.picture_in_picture_alt_rounded,
+              tooltip: 'IPTV en PiP',
+              semanticLabel: 'IPTV en PiP',
+              buttons: buttons,
+              onPressed: state.onOpenIptvPip,
+            ),
+          );
+          buttonIndex++;
+        }
+
         // BoxFit mode button
         if (state.onCycleBoxFitMode != null) {
           final currentIndex = buttonIndex;

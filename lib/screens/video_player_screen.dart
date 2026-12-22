@@ -100,6 +100,7 @@ import '../utils/snackbar_helper.dart';
 import '../utils/stream_buffer_sizing.dart';
 import '../utils/video_player_navigation.dart';
 import '../utils/android_exit_diagnostics.dart';
+import 'livetv/vision_iptv_screen.dart' show VisionIptvScreen;
 import 'video_player/completion_latch.dart';
 import 'video_player/episode_session_state.dart';
 import 'video_player/iptv_next_episode_policy.dart';
@@ -1038,6 +1039,9 @@ class VideoPlayerScreenState extends State<VideoPlayerScreen>
   PlaybackProgressTracker? _progressTracker;
   VideoFilterManager? _videoFilterManager;
   bool _pipInitialized = false;
+  int _visionIptvPipGeneration = 0;
+  bool _visionIptvPipActive = false;
+  Timer? _visionIptvPipDeadline;
   ShaderService? _shaderService;
   AmbientLightingService? _ambientLightingService;
 
@@ -2534,6 +2538,7 @@ class VideoPlayerScreenState extends State<VideoPlayerScreen>
     _progressTracker?.dispose();
     _stopLiveTimelineUpdates();
 
+    _disposeVisionIptvPip();
     _detachPipStateListener();
     if (_pipInitialized) unawaited(PipService.setAutoPipReady(ready: false));
     _clearAutoPipEnteringCallback();

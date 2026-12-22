@@ -1,6 +1,89 @@
 part of '../../video_player_screen.dart';
 
+const MethodChannel _visionIptvPipNative = MethodChannel('com.plezy/vision_internal_pip');
+
 extension _VideoPlayerPipMethods on VideoPlayerScreenState {
+  Future<void> _openIptvPip() async {
+    if (!mounted || !Platform.isAndroid || widget.isLive || widget.iptvVodUrl != null || _isExiting.value) return;
+    final selection = await Navigator.of(context).push<Map<String, dynamic>>(
+      MaterialPageRoute<Map<String, dynamic>>(
+        builder: (_) => VisionIptvScreen(
+          pipSelectionOnly: true,
+          pipAlreadyActive: _visionIptvPipActive,
+        ),
+      ),
+    );
+    if (!mounted || selection == null) return;
+    if (selection['action'] == 'close') {
+      await _closeIptvPip();
+      return;
+    }
+    final url = selection['url'] as String?;
+    if (url == null || url.isEmpty) return;
+    final generation = ++_visionIptvPipGeneration;
+    _visionIptvPipDeadline?.cancel();
+    _visionIptvPipNative.setMethodCallHandler((call) async {
+      if (!mounted || generation != _visionIptvPipGeneration || call.arguments != generation) return;
+      if (call.method == 'ready') {
+        _visionIptvPipDeadline?.cancel();
+        _visionIptvPipDeadline = null;
+        _visionIptvPipActive = true;
+        _setPlayerState(() {});
+      } else if (call.method == 'failed') {
+        _visionIptvPipDeadline?.cancel();
+        _visionIptvPipDeadline = null;
+        _visionIptvPipActive = false;
+        _setPlayerState(() {});
+        showErrorSnackBar(context, 'No se pudo reproducir el canal IPTV en PiP');
+      }
+    });
+    _visionIptvPipDeadline = Timer(const Duration(seconds: 15), () {
+      if (!mounted || generation != _visionIptvPipGeneration || !_visionIptvPipActive) return;
+      unawaited(_closeIptvPip());
+      if (mounted) showErrorSnackBar(context, 'El canal IPTV no llegó a iniciar en PiP');
+    });
+    try {
+      await _visionIptvPipNative.invokeMethod<void>('open', {
+        'url': url,
+        'dash': selection['dash'] == true,
+        'license': selection['license'],
+        'licenseUrl': selection['licenseUrl'],
+        'generation': generation,
+      });
+      if (!mounted || generation != _visionIptvPipGeneration) return;
+      _visionIptvPipActive = true;
+      _setPlayerState(() {});
+    } catch (_) {
+      if (generation == _visionIptvPipGeneration) {
+        await _closeIptvPip();
+        if (mounted) showErrorSnackBar(context, 'No se pudo abrir el canal IPTV en PiP');
+      }
+    }
+  }
+
+  Future<void> _closeIptvPip() async {
+    _visionIptvPipGeneration++;
+    _visionIptvPipDeadline?.cancel();
+    _visionIptvPipDeadline = null;
+    try {
+      await _visionIptvPipNative.invokeMethod<void>('close');
+    } catch (_) {}
+    _visionIptvPipNative.setMethodCallHandler(null);
+    _visionIptvPipActive = false;
+    if (mounted) _setPlayerState(() {});
+  }
+
+  void _disposeVisionIptvPip() {
+    _visionIptvPipGeneration++;
+    _visionIptvPipDeadline?.cancel();
+    _visionIptvPipDeadline = null;
+    _visionIptvPipNative.setMethodCallHandler(null);
+    if (_visionIptvPipActive) {
+      unawaited(_visionIptvPipNative.invokeMethod<void>('close').then<void>((_) {}, onError: (_) {}));
+    }
+    _visionIptvPipActive = false;
+  }
+
   void _attachPipStateListener() {
     _releasePipStateListener ??= bindListenable(PipService().isPipActive, _onPipStateChanged);
   }
