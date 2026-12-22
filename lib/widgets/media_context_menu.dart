@@ -621,6 +621,18 @@ class MediaContextMenuState extends State<MediaContextMenu> {
   List<_MenuAction> _buildItemMenuActions(BuildContext context, _MenuContext menu) {
     final mediaItem = menu.mediaItem!;
     final mediaKind = mediaItem.kind;
+    // IPTV VOD episodes have no Plex server-side actions. Their surface-owned
+    // handler is the only supported operation, so do not expose inherited items.
+    if (mediaKind == MediaKind.episode && widget.onSetWatched != null) {
+      final isWatched = widget.watchedOverride ?? mediaItem.isWatched;
+      return [
+        _MenuAction(
+          value: isWatched ? 'unwatch' : 'watch',
+          icon: isWatched ? Symbols.remove_circle_outline_rounded : Symbols.check_circle_outline_rounded,
+          label: isWatched ? t.mediaMenu.markAsUnwatched : t.mediaMenu.markAsWatched,
+        ),
+      ];
+    }
     final isMovieOrShow = mediaKind == MediaKind.movie || mediaKind == MediaKind.show;
     final isMovieOrEpisode = mediaKind == MediaKind.movie || mediaKind == MediaKind.episode;
     final isWatched = widget.watchedOverride ?? mediaItem.isWatched;
