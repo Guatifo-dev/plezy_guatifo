@@ -81,6 +81,28 @@ void main() {
       expect(exits, 0);
     });
 
+    test('Back keeps the existing exit behavior for a completed Plex prompt', () {
+      final controller = PlayerChromeController();
+      addTearDown(controller.dispose);
+      var dismissed = 0;
+      var exits = 0;
+      final coordinator = PlayerNavigationCoordinator(
+        chromeController: controller,
+        isPromptOpen: () => true,
+        dismissPrompt: () => dismissed++,
+        isChromePresented: () => false,
+        exitFullscreenIfActive: () async => false,
+        backLeavesPrompt: () => true,
+        exitPlayer: () => exits++,
+        navigateHome: () {},
+      );
+
+      coordinator.handle(PlayerNavigationKey.back);
+
+      expect(dismissed, 0);
+      expect(exits, 1);
+    });
+
     testWidgets('releasing a hold while paused restarts paused auto-hide', (tester) async {
       final controller = PlayerChromeController();
       addTearDown(controller.dispose);
