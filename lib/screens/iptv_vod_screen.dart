@@ -664,45 +664,66 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
     final showAll = prefs.getBool(_showAllGroupPreferenceKey) ?? true;
     if (!mounted) return;
 
-    // Do not build the catalogue with the implicit __all__ selection while
-    // the saved visibility preference is being restored. When "All" is hidden,
-    // start from the first real category so Discover never opens an invisible
-    // all-items catalogue.
-    if (!showAll && _tab == 0) {
+    // Resolve the initial visible category for either tab before publishing
+    // the saved preference; __all__ must never remain selected when hidden.
+    if (!showAll) {
       final loadedItems = await _catalog;
       if (!mounted) return;
-      final kind = _tab == 0 ? IptvVodKind.movie : IptvVodKind.series;
-      final items = loadedItems.where((item) => item.kind == kind).toList();
-      final groups = <String>{
-        for (final item in items)
-          (item.categoryName?.trim().isNotEmpty == true
-              ? item.categoryName!.trim()
-              : 'Sin categoría'),
-      }.toList()
-        ..sort((a, b) => a.toLowerCase().compareTo(b.toLowerCase()));
-      if (groups.isNotEmpty) {
-        final firstGroup = groups.first;
-        final firstItem = items.firstWhere((item) =>
-            (item.categoryName?.trim().isNotEmpty == true
-                ? item.categoryName!.trim()
-                : 'Sin categoría') == firstGroup);
+      _prepareDerivedCatalog(loadedItems);
+      if (_tab == 0 && _derivedGroups.isNotEmpty) {
+        final firstGroup = _derivedGroups.first;
+        final firstItem = _itemsForGroup(firstGroup).firstOrNull;
         _selectedGroup = firstGroup;
         _selectedGroupNotifier.value = firstGroup;
         _focusedItem = firstItem;
-        _lastFocusedItemByGroup[firstGroup] = firstItem;
+        if (firstItem != null) _lastFocusedItemByGroup[firstGroup] = firstItem;
       }
     }
 
     if (!mounted) return;
+    final previousOrder = _groupOrderForCurrentTab();
+    final previousSelected = _selectedGroup;
     setState(() {
       _showAllGroup = showAll;
       _showAllGroupPreferenceLoaded = true;
+      final nextOrder = _groupOrderForCurrentTab();
+      final resolved = resolveIptvVodGroupSelection(
+        previousOrder: previousOrder,
+        selectedGroup: previousSelected,
+        nextOrder: nextOrder,
+        preferContinueWatching: !_hasManuallySelectedGroup &&
+            _tab == 1 && _continueWatchingSeries.isNotEmpty,
+      );
+      if (resolved != null && resolved != _selectedGroup) {
+        _selectedGroup = resolved;
+        _selectedGroupNotifier.value = resolved;
+        _visibleCacheKey = null;
+        final item = _itemsForGroup(resolved).firstOrNull;
+        _focusedItem = item == null ? null : (_detailsCache[item.stableKey] ?? item);
+      }
     });
   }
 
   Future<void> _toggleShowAllGroup() async {
     final next = !_showAllGroup;
-    setState(() => _showAllGroup = next);
+    final previousOrder = _groupOrderForCurrentTab();
+    final previousSelected = _selectedGroup;
+    setState(() {
+      _showAllGroup = next;
+      final nextOrder = _groupOrderForCurrentTab();
+      final resolved = resolveIptvVodGroupSelection(
+        previousOrder: previousOrder,
+        selectedGroup: previousSelected,
+        nextOrder: nextOrder,
+      );
+      if (resolved != null && resolved != _selectedGroup) {
+        _selectedGroup = resolved;
+        _selectedGroupNotifier.value = resolved;
+        _visibleCacheKey = null;
+        final item = _itemsForGroup(resolved).firstOrNull;
+        _focusedItem = item == null ? null : (_detailsCache[item.stableKey] ?? item);
+      }
+    });
     final prefs = await SharedPreferences.getInstance();
     await prefs.setBool(_showAllGroupPreferenceKey, next);
   }
