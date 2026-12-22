@@ -3,7 +3,6 @@ package com.edde746.plezy
 import android.app.Activity
 import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
-import android.os.SystemClock
 import android.view.Gravity
 import android.view.KeyEvent
 import android.view.TextureView
@@ -134,7 +133,7 @@ internal class VisionIptvPip(private val activity: Activity) {
                     corner = if (key == KeyEvent.KEYCODE_DPAD_LEFT) (corner + 3) % 4 else (corner + 1) % 4
                     updateDecoration()
                 } else {
-                    selectSource(if (selectedSource == "plex") "iptv" else "plex")
+                    selectSource(if (key == KeyEvent.KEYCODE_DPAD_LEFT) "plex" else "iptv")
                 }
                 return true
             }
