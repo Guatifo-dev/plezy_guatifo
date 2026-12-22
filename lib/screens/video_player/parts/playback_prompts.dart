@@ -64,6 +64,7 @@ extension _VideoPlayerPlaybackPromptMethods on VideoPlayerScreenState {
       'IPTV next-episode prompt: showing with '
       '${((currentDurationMs - currentPositionMs) / 1000).round()}s remaining',
     );
+    if (widget.iptvVodUrl != null) _chromeController.hide(ignoreHolds: true);
     _setPlayerState(() {
       _episode.showPlayNextDialog = true;
       _episode.autoPlayCountdown.value = autoPlayEnabled ? countdownSeconds : -1;
@@ -385,10 +386,13 @@ extension _VideoPlayerPlaybackPromptMethods on VideoPlayerScreenState {
     if (_shuttingDown) return;
     _episode.autoPlayTimer?.cancel();
     _unfocusPlayNextPrompt();
+    if (widget.iptvVodUrl != null) {
+      // IPTV cancel means leave the finished episode and return to its series.
+      unawaited(_handleBackButton());
+      return;
+    }
     _progressTracker?.resumeAfterStoppedReport();
-    // Keep the latch set while playback is still parked at EOF, so duplicate
-    // completed signals cannot re-open this prompt. It is re-armed once playback
-    // seeks back clear of the end region (see the position listener) or new media loads.
+    // Plex retains its existing dismiss-only behavior.
     _setPlayerState(() {
       _episode.showPlayNextDialog = false;
     });
