@@ -216,6 +216,7 @@ jobs:
         run: >
           flutter test
           test/services/iptv_vod_progress_store_test.dart
+          test/screens/iptv_vod_group_navigation_test.dart
           test/widgets/episode_card_test.dart
           test/widgets/watched_indicator_test.dart
           test/widgets/tv_browse_rail_iptv_progress_test.dart
