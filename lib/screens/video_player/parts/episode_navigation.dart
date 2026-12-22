@@ -56,6 +56,7 @@ extension _VideoPlayerEpisodeNavigationMethods on VideoPlayerScreenState {
     // finished episode's last frame (#1867).
     final wasAtCompletion = _episode.completionLatch.triggered;
     _episode.iptvAutoAdvanceAfterCompletion = false;
+    _episode.iptvNaturalCompletionReached = false;
 
     _episode.autoPlayTimer?.cancel();
     _unfocusPlayNextPrompt();
