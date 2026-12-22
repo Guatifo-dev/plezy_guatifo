@@ -289,14 +289,14 @@ class IptvVodParser {
       value = value.substring(series.length).trimLeft();
     }
     value = value.replaceFirst(
-      RegExp(r'^(?:[-–—:|]+\\s*)+'),
+      RegExp(r'^(?:[-–—:|]+\s*)+'),
       '',
     );
-    final season = seasonNumber == null ? r'\\d+' : '0*${seasonNumber}';
-    final episode = episodeNumber == null ? r'\\d+' : '0*${episodeNumber}';
+    final season = seasonNumber == null ? r'\d+' : '0*${seasonNumber}';
+    final episode = episodeNumber == null ? r'\d+' : '0*${episodeNumber}';
     value = value.replaceFirst(
       RegExp(
-        '^(?:S$season\\s*E$episode|$season\\s*[xX]\\s*$episode)\\s*[-–—:|.]?\\s*',
+        '^(?:S$season\s*E$episode|$season\s*[xX]\s*$episode)\s*[-–—:|.]?\s*',
         caseSensitive: false,
       ),
       '',
