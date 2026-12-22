@@ -57,6 +57,8 @@ extension _VideoPlayerEpisodeNavigationMethods on VideoPlayerScreenState {
     final wasAtCompletion = _episode.completionLatch.triggered;
     _episode.iptvAutoAdvanceAfterCompletion = false;
     _episode.iptvNaturalCompletionReached = false;
+    _episode.iptvNextEpisodeDismissed = false;
+    _chromeController.setSuppressed(false);
 
     _episode.autoPlayTimer?.cancel();
     _unfocusPlayNextPrompt();
