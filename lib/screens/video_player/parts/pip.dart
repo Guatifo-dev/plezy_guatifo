@@ -5,6 +5,12 @@ const MethodChannel _visionIptvPipNative = MethodChannel('com.plezy/vision_inter
 extension _VideoPlayerPipMethods on VideoPlayerScreenState {
   Future<void> _openIptvPip() async {
     if (!mounted || !Platform.isAndroid || widget.isLive || widget.iptvVodUrl != null || _isExiting.value) return;
+    if (_visionIptvPipActive) {
+      try {
+        await _visionIptvPipNative.invokeMethod<bool>('focus', {'generation': _visionIptvPipGeneration});
+      } catch (_) {}
+      return;
+    }
     final hadVisiblePip = _visionIptvPipActive;
     if (hadVisiblePip) {
       try {
@@ -38,7 +44,9 @@ extension _VideoPlayerPipMethods on VideoPlayerScreenState {
     _visionIptvPipDeadline?.cancel();
     _visionIptvPipNative.setMethodCallHandler((call) async {
       if (!mounted || generation != _visionIptvPipGeneration || call.arguments != generation) return;
-      if (call.method == 'ready') {
+      if (call.method == 'focusReleased') {
+        _screenFocusNode.requestFocus();
+      } else if (call.method == 'ready') {
         _visionIptvPipDeadline?.cancel();
         _visionIptvPipDeadline = null;
         _visionIptvPipActive = true;

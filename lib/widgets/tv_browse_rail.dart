@@ -730,7 +730,21 @@ class TvBrowseRailState extends State<TvBrowseRail> with TickerProviderStateMixi
     if (hub == null) return;
     var followedFocusedItem = false;
     if (_hubKey(hub) != oldActiveHubKey) {
+      // The active row may have disappeared entirely (for example, the last
+      // item was marked watched and Continue Watching was removed). The old
+      // row's item index belongs to a different hub; carrying it forward can
+      // land on that hub's trailing action instead of a media card. Restore
+      // the replacement hub's own remembered selection, or its first valid
+      // slot, before rebuilding the focus model.
       _displacedFocusItem = null;
+      final replacementCount = _totalItemCount(hub);
+      _itemIndex = replacementCount == 0
+          ? 0
+          : widget.focusMemory.getForHubOnly(
+              _hubKey(hub),
+              replacementCount,
+              fallback: _defaultSlotFor(hub),
+            );
     } else if (_hasUserInteracted) {
       // Keep the selection on the media it was on when the active hub's items
       // reorder underneath it — a Continue Watching refresh after playback

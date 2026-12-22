@@ -4,8 +4,11 @@ import android.app.Activity
 import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
 import android.view.Gravity
+import android.view.KeyEvent
 import android.view.TextureView
+import android.view.View
 import android.widget.FrameLayout
+import android.widget.TextView
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
@@ -32,14 +35,41 @@ internal class VisionIptvPip(private val activity:Activity){
     private var focused=false
     private var moving=false
     private var focusColor=Color.WHITE
+    private var audioEnabled=false
+    private var large=false
+    private var currentGeneration=0
+    private var controlsHint:TextView?=null
     private fun updateDecoration(){
         val frame=overlay?:return
         val root=frame.parent as? FrameLayout?:return
         val params=frame.layoutParams as FrameLayout.LayoutParams
+        val width=(root.width*(if(large)0.42f else 0.30f)).toInt().coerceAtLeast(160)
+        params.width=width;params.height=width*9/16
         params.gravity=(if(corner%2==0)Gravity.LEFT else Gravity.RIGHT) or (if(corner<2)Gravity.TOP else Gravity.BOTTOM)
         val x=(root.width*0.025f).toInt();val y=(root.height*0.045f).toInt()
         params.setMargins(x,y,x,y);frame.layoutParams=params
         border?.background=GradientDrawable().apply{setColor(Color.TRANSPARENT);setStroke((activity.resources.displayMetrics.density*3).toInt().coerceAtLeast(2),if(focused||moving)focusColor else Color.WHITE)}
+        controlsHint?.visibility=if(focused)View.VISIBLE else View.GONE
+    }
+    private fun enterFocus(){
+        val frame=overlay?:return
+        focused=true;frame.isFocusable=true;frame.isFocusableInTouchMode=true;frame.requestFocus();updateDecoration()
+    }
+    private fun leaveFocus(){
+        val frame=overlay?:return
+        audioEnabled=false;player?.volume=0f;focused=false
+        frame.clearFocus();frame.isFocusable=false;frame.isFocusableInTouchMode=false
+        updateDecoration();events?.invokeMethod("focusReleased",currentGeneration)
+    }
+    private fun handleFocusedKey(keyCode:Int):Boolean{
+        when(keyCode){
+            KeyEvent.KEYCODE_DPAD_CENTER,KeyEvent.KEYCODE_ENTER,KeyEvent.KEYCODE_NUMPAD_ENTER->{audioEnabled=!audioEnabled;player?.volume=if(audioEnabled)1f else 0f;updateDecoration();return true}
+            KeyEvent.KEYCODE_DPAD_LEFT->{corner=if(corner%2==0)corner+1 else corner-1;updateDecoration();return true}
+            KeyEvent.KEYCODE_DPAD_RIGHT->{corner=if(corner%2==0)corner+1 else corner-1;updateDecoration();return true}
+            KeyEvent.KEYCODE_DPAD_UP,KeyEvent.KEYCODE_DPAD_DOWN->{large=!large;updateDecoration();return true}
+            KeyEvent.KEYCODE_BACK,KeyEvent.KEYCODE_ESCAPE->{leaveFocus();return true}
+        }
+        return false
     }
     fun register(messenger:BinaryMessenger){
         events=MethodChannel(messenger,"com.plezy/vision_internal_pip")
@@ -51,8 +81,10 @@ internal class VisionIptvPip(private val activity:Activity){
                         result.success(true)
                     }
                     "close"->{close();result.success(null)}
-                    "visible"->{overlay?.visibility=if(call.argument<Boolean>("value")==true)android.view.View.VISIBLE else android.view.View.INVISIBLE;result.success(null)}
-                    "audio"->{player?.volume=if(call.argument<Boolean>("enabled")==true)1f else 0f;result.success(null)}
+                    "focus"->{enterFocus();result.success(true)}
+                    "unfocus"->{leaveFocus();result.success(null)}
+                    "visible"->{overlay?.visibility=if(call.argument<Boolean>("value")==true)View.VISIBLE else View.INVISIBLE;result.success(null)}
+                    "audio"->{audioEnabled=call.argument<Boolean>("enabled")==true;player?.volume=if(audioEnabled)1f else 0f;result.success(null)}
                     "decoration"->{corner=(call.argument<Int>("corner")?:corner).coerceIn(0,3);focused=call.argument<Boolean>("focused")==true;moving=call.argument<Boolean>("moving")==true;focusColor=call.argument<Int>("focusColor")?:focusColor;updateDecoration();result.success(null)}
                     else->result.notImplemented()
                 }
@@ -61,9 +93,10 @@ internal class VisionIptvPip(private val activity:Activity){
     }
     private fun open(url:String,dash:Boolean,license:String?,licenseUrl:String?,generation:Int){
         close()
+        currentGeneration=generation;audioEnabled=false;large=false;focused=false
         require(url.startsWith("http://")||url.startsWith("https://"))
         val root=activity.findViewById<FrameLayout>(android.R.id.content)
-        val frame=FrameLayout(activity).apply{setBackgroundColor(Color.BLACK);isClickable=false;isFocusable=false}
+        val frame=FrameLayout(activity).apply{setBackgroundColor(Color.BLACK);isClickable=true;isFocusable=false}
         val texture=TextureView(activity)
         frame.addView(texture,FrameLayout.LayoutParams(-1,-1,Gravity.CENTER))
         val width=(root.width*0.30f).toInt().coerceAtLeast(160)
@@ -73,6 +106,9 @@ internal class VisionIptvPip(private val activity:Activity){
         }
         val outline=android.view.View(activity).apply{isClickable=false;isFocusable=false}
         frame.addView(outline,FrameLayout.LayoutParams(-1,-1));border=outline
+        val hint=TextView(activity).apply{ text="OK: audio IPTV  ·  ←/→: mover  ·  ↑/↓: tamaño  ·  Atrás: salir";setTextColor(Color.WHITE);textSize=10f;setBackgroundColor(0xCC000000.toInt());setPadding(8,4,8,4);visibility=View.GONE }
+        frame.addView(hint,FrameLayout.LayoutParams(-1,-2,Gravity.TOP));controlsHint=hint
+        frame.setOnKeyListener{_,keyCode,event->event.action==KeyEvent.ACTION_DOWN&&focused&&handleFocusedKey(keyCode)}
         root.addView(frame,params);overlay=frame;updateDecoration()
         val p=ExoPlayer.Builder(activity).build()
         player=p
@@ -108,6 +144,6 @@ internal class VisionIptvPip(private val activity:Activity){
         val old=player;player=null
         try{old?.release()}catch(_:Exception){}
         overlay?.let{(it.parent as? android.view.ViewGroup)?.removeView(it)}
-        overlay=null;border=null
+        overlay=null;border=null;controlsHint=null;focused=false;audioEnabled=false;large=false
     }
 }
