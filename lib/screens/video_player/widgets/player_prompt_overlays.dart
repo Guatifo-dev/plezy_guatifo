@@ -548,65 +548,20 @@ class _VideoPlayerPromptShell extends StatelessWidget {
         if (isInPip || !visible) {
           return const SizedBox.shrink();
         }
-        return _VideoPlayerPromptChromeSuppression(
-          controller: chromeController,
-          enabled: modal,
-          child: _VideoPlayerPromptPosition(
+        return _VideoPlayerPromptPosition(
+          chromeController: chromeController,
+          child: _VideoPlayerPromptInteractionHold(
             chromeController: chromeController,
-            child: _VideoPlayerPromptInteractionHold(
-              chromeController: chromeController,
-              focusNodes: focusNodes,
-              child: _VideoPlayerPromptCard(
-                backdrop: backdrop,
-                child: Column(mainAxisSize: .min, crossAxisAlignment: .start, children: children),
-              ),
+            focusNodes: focusNodes,
+            child: _VideoPlayerPromptCard(
+              backdrop: backdrop,
+              child: Column(mainAxisSize: .min, crossAxisAlignment: .start, children: children),
             ),
           ),
         );
       },
     );
   }
-}
-
-class _VideoPlayerPromptChromeSuppression extends StatefulWidget {
-  final PlayerChromeController controller;
-  final bool enabled;
-  final Widget child;
-
-  const _VideoPlayerPromptChromeSuppression({
-    required this.controller,
-    required this.enabled,
-    required this.child,
-  });
-
-  @override
-  State<_VideoPlayerPromptChromeSuppression> createState() => _VideoPlayerPromptChromeSuppressionState();
-}
-
-class _VideoPlayerPromptChromeSuppressionState extends State<_VideoPlayerPromptChromeSuppression> {
-  @override
-  void initState() {
-    super.initState();
-    widget.controller.setSuppressed(widget.enabled);
-  }
-
-  @override
-  void didUpdateWidget(_VideoPlayerPromptChromeSuppression oldWidget) {
-    super.didUpdateWidget(oldWidget);
-    if (oldWidget.controller != widget.controller) {
-      oldWidget.controller.setSuppressed(false);
-    }
-    widget.controller.setSuppressed(widget.enabled);
-  }
-
-  @override
-  void dispose() {
-    widget.controller.setSuppressed(false);
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) => widget.child;
 }
 
 class _VideoPlayerPromptActions extends StatelessWidget {
