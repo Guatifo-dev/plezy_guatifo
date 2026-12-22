@@ -3357,7 +3357,7 @@ class _MediaDetailScreenState extends State<MediaDetailScreen>
                 context,
                 metadata: episode,
                 isOffline: widget.isOffline,
-                onRefresh: () => unawaited(_refreshItemInPlace(episode)),
+                onRefresh: () => _refreshItemInPlace(episode),
                 isLaunchCurrent: () => _canUseDetail,
               );
             }
@@ -3392,7 +3392,7 @@ class _MediaDetailScreenState extends State<MediaDetailScreen>
             context,
             metadata: episode,
             isOffline: widget.isOffline,
-            onRefresh: () => unawaited(_refreshItemInPlace(episode)),
+            onRefresh: () => _refreshItemInPlace(episode),
             isLaunchCurrent: () => _canUseDetail,
           ),
           onRefresh: widget.isOffline ? null : _refreshItemInPlace,
@@ -5879,7 +5879,7 @@ class _MediaDetailScreenState extends State<MediaDetailScreen>
         context,
         metadata: item,
         isOffline: widget.isOffline,
-        onRefresh: () => unawaited(_refreshItemInPlace(item)),
+        onRefresh: () => _refreshItemInPlace(item),
         isLaunchCurrent: () => _canUseDetail,
       );
       return true;
