@@ -148,7 +148,7 @@ extension _VideoPlayerPipMethods on VideoPlayerScreenState {
   }
 
   void _disposeVisionIptvPip() {
-    await _setIptvPipSource(false);
+    unawaited(_setIptvPipSource(false));
     _visionIptvPipGeneration++;
     _visionIptvPipDeadline?.cancel();
     _visionIptvPipDeadline = null;
