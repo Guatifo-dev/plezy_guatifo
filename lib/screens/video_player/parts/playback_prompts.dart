@@ -19,6 +19,7 @@ extension _VideoPlayerPlaybackPromptMethods on VideoPlayerScreenState {
         _episode.showPlayNextDialog ||
         _showStillWatchingPrompt ||
         _episode.completionLatch.triggered ||
+        _episode.iptvNextEpisodeDismissed ||
         PipService().isPipActive.value ||
         SleepTimerService().isEndOfVideoMode) {
       return;
@@ -54,6 +55,9 @@ extension _VideoPlayerPlaybackPromptMethods on VideoPlayerScreenState {
     final autoPlayEnabled = !serverStopped && settings.read(SettingsService.autoPlayNextEpisode);
     final countdownSeconds = settings.read(SettingsService.playNextCountdown);
 
+    // Suppress the chrome before presenting the modal. Holds used by focused
+    // prompt buttons must never raise the OSD while this lock is active.
+    _chromeController.setSuppressed(widget.iptvVodUrl != null);
     appLogger.i(
       'IPTV next-episode prompt: showing with '
       '${((currentDurationMs - currentPositionMs) / 1000).round()}s remaining',
@@ -131,6 +135,11 @@ extension _VideoPlayerPlaybackPromptMethods on VideoPlayerScreenState {
       _logVideoCompleted('sleepTimer');
       _episode.completionLatch.latch();
       sleepTimerService.notifyVideoCompleted();
+      return;
+    }
+    if (widget.iptvVodUrl != null && _episode.iptvNextEpisodeDismissed) {
+      _episode.completionLatch.latch();
+      _logVideoCompleted('iptvPromptDismissed');
       return;
     }
     if (!_canNavigateMediaItems()) {
@@ -282,8 +291,10 @@ extension _VideoPlayerPlaybackPromptMethods on VideoPlayerScreenState {
           );
           if (decision == IptvNextEpisodePolicyAction.advance) {
             _episode.iptvAutoAdvanceAfterCompletion = false;
+            _chromeController.setSuppressed(false);
             _playNext();
           } else {
+            _chromeController.setSuppressed(false);
             // The early IPTV prompt is only a heads-up. Hide it now, but keep
             // the current stream playing until its own completion event.
             _unfocusPlayNextPrompt();
@@ -422,8 +433,12 @@ extension _VideoPlayerPlaybackPromptMethods on VideoPlayerScreenState {
   void _cancelAutoPlay() {
     if (_shuttingDown) return;
     _episode.autoPlayTimer?.cancel();
+    _episode.autoPlayTimer = null;
     _unfocusPlayNextPrompt();
     if (widget.iptvVodUrl != null) {
+      if (_episode.iptvNextEpisodeDismissed) return;
+      _episode.iptvNextEpisodeDismissed = true;
+      _chromeController.setSuppressed(false);
       // Cancel/Back dismisses the early prompt and opts out of autoplay for
       // this episode. Keep the player and current stream untouched.
       _episode.iptvAutoAdvanceAfterCompletion = false;
