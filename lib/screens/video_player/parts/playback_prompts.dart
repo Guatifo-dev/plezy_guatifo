@@ -1,6 +1,82 @@
 part of '../../video_player_screen.dart';
 
 extension _VideoPlayerPlaybackPromptMethods on VideoPlayerScreenState {
+  /// IPTV providers generally include the credits in the episode duration.
+  /// Show the next-episode prompt during those credits rather than waiting
+  /// for EOF, leaving the existing countdown time to start the next episode.
+  Future<void> _maybePresentIptvNextEpisodePrompt({
+    required int positionMs,
+    required int durationMs,
+  }) async {
+    const promptLeadMs = 20000;
+    if (widget.iptvVodUrl == null ||
+        durationMs <= 0 ||
+        durationMs - positionMs > promptLeadMs ||
+        positionMs >= durationMs ||
+        !_canNavigateMediaItems() ||
+        _episode.next == null ||
+        _episode.isLoadingNext ||
+        _episode.showPlayNextDialog ||
+        _showStillWatchingPrompt ||
+        _episode.completionLatch.triggered ||
+        PipService().isPipActive.value ||
+        SleepTimerService().isEndOfVideoMode) {
+      return;
+    }
+
+    // Latch before awaiting settings so successive position ticks cannot
+    // schedule duplicate prompts. IPTV uses the same latch for the early
+    // prompt and the eventual EOF signal.
+    _episode.completionLatch.latch();
+    final expectedPlayer = player;
+    final isKeyboardMode = PlatformDetector.isTV() && InputModeTracker.isKeyboardMode(context, listen: false);
+    final settings = await SettingsService.getInstance();
+    if (!mounted || expectedPlayer == null || player != expectedPlayer ||
+        _episode.isLoadingNext || _episode.showPlayNextDialog) {
+      return;
+    }
+
+    // A seek or source change during the settings read may have moved away
+    // from the end. In that case release the latch so a later approach works.
+    final nativeDurationMs = expectedPlayer.state.duration.inMilliseconds;
+    final metadataDurationMs = _currentMetadata.durationMs ?? widget.metadata.durationMs ?? 0;
+    final currentDurationMs = nativeDurationMs > metadataDurationMs ? nativeDurationMs : metadataDurationMs;
+    final currentPositionMs = expectedPlayer.state.position.inMilliseconds;
+    if (currentDurationMs <= 0 ||
+        currentDurationMs - currentPositionMs > promptLeadMs ||
+        currentPositionMs >= currentDurationMs ||
+        _episode.next == null) {
+      _episode.completionLatch.reset();
+      return;
+    }
+
+    final serverStopped = _progressTracker?.stoppedByServer ?? false;
+    final autoPlayEnabled = !serverStopped && settings.read(SettingsService.autoPlayNextEpisode);
+    final countdownSeconds = settings.read(SettingsService.playNextCountdown);
+
+    if (autoPlayEnabled && countdownSeconds == 0) {
+      appLogger.i('IPTV next-episode prompt: countdown disabled; advancing with 20s remaining');
+      unawaited(_playNext());
+      return;
+    }
+
+    appLogger.i(
+      'IPTV next-episode prompt: showing with '
+      '${((currentDurationMs - currentPositionMs) / 1000).round()}s remaining',
+    );
+    _setPlayerState(() {
+      _episode.showPlayNextDialog = true;
+      _episode.autoPlayCountdown.value = autoPlayEnabled ? countdownSeconds : -1;
+    });
+
+    if (isKeyboardMode) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _playNextConfirmFocusNode.requestFocus();
+      });
+    }
+    if (autoPlayEnabled) _startAutoPlayTimer();
+  }
+
   void _onVideoCompleted(bool completed, {bool skipAutoPlayCountdown = false}) async {
     if (!completed) return;
     // Live TV streams are continuous — ignore transient EOF events while an
