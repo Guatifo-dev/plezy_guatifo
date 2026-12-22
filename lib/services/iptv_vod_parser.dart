@@ -242,7 +242,14 @@ class IptvVodParser {
         result.add(IptvVodItem(
           id: id, sourceId: sourceId, sourceType: IptvVodSourceType.xtream,
           kind: IptvVodKind.episode,
-          title: title.isEmpty ? 'Episodio ${episodeNumber ?? ''}' : title,
+          title: title.isEmpty
+              ? 'Episodio ${episodeNumber ?? ''}'
+              : _episodeDisplayTitle(
+                  title,
+                  seriesTitle: seriesTitle,
+                  seasonNumber: season,
+                  episodeNumber: episodeNumber,
+                ),
           streamUrl: '$root/series/$username/$password/$id${ext.isEmpty ? '' : '.$ext'}',
           posterUrl: _firstNonEmptyString([
              info['movie_image'], info['cover'], info['cover_big'], info['cover_tmdb'],
@@ -265,6 +272,38 @@ class IptvVodParser {
       }
     }
     return _deduplicate(result);
+  }
+
+  /// Removes the provider's repeated series name and technical episode
+  /// code, leaving only the actual episode title for detail and poster cards.
+  static String _episodeDisplayTitle(
+    String rawTitle, {
+    required String seriesTitle,
+    int? seasonNumber,
+    int? episodeNumber,
+  }) {
+    var value = rawTitle.trim();
+    final series = seriesTitle.trim();
+    if (series.isNotEmpty &&
+        value.toLowerCase().startsWith(series.toLowerCase())) {
+      value = value.substring(series.length).trimLeft();
+    }
+    value = value.replaceFirst(
+      RegExp(r'^(?:[-–—:|]+\\s*)+'),
+      '',
+    );
+    final season = seasonNumber == null ? r'\\d+' : '0*${seasonNumber}';
+    final episode = episodeNumber == null ? r'\\d+' : '0*${episodeNumber}';
+    value = value.replaceFirst(
+      RegExp(
+        '^(?:S$season\\s*E$episode|$season\\s*[xX]\\s*$episode)\\s*[-–—:|.]?\\s*',
+        caseSensitive: false,
+      ),
+      '',
+    );
+    return value.trim().isEmpty
+        ? (episodeNumber == null ? 'Episodio' : 'Episodio $episodeNumber')
+        : value.trim();
   }
 
   static String _baseRoot(String value) {
