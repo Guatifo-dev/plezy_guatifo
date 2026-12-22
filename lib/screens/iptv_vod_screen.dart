@@ -46,6 +46,7 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
   List<IptvVodItem> _continueWatchingSeries = const [];
   final Map<String, Set<String>> _seriesEpisodeIdsByKey = {};
   Set<String> _continueWatchingSeriesKeys = <String>{};
+  int _continueWatchingRefreshGeneration = 0;
   final ValueNotifier<String> _selectedGroupNotifier = ValueNotifier<String>('__all__');
   String? _visibleCacheKey;
   List<IptvVodItem> _visibleCache = const [];
@@ -136,6 +137,12 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
     return sorted;
   }
 
+  List<String> _groupOrderForCurrentTab() => <String>[
+    if (_tab == 1) '__continue_watching__',
+    if (_showAllGroup) '__all__',
+    ..._derivedGroups,
+  ];
+
   List<IptvVodItem> _visibleItemsForSelection() {
     final key = '$_tab|$_sortMode|$_selectedGroup|$_searchQuery';
     if (_visibleCacheKey == key) return _visibleCache;
@@ -181,6 +188,12 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
     if (order.isEmpty || !_showGroups) return;
     final targetIndex = ((index % order.length) + order.length) % order.length;
     final targetKey = order[targetIndex];
+    if (targetKey == '__continue_watching__') {
+      // Rebuild this synthetic group from the latest eligible-series snapshot
+      // whenever it is revisited, rather than relying on a stale row cache.
+      _sortedGroupItems.remove(targetKey);
+      _visibleCacheKey = null;
+    }
     if (_selectedGroup != targetKey) {
       final item = _itemsForGroup(targetKey).firstOrNull;
       // Keep the poster catalogue and spotlight synchronized with the
@@ -195,6 +208,8 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
       _selectedGroupNotifier.value = targetKey;
       if (item != null) _scheduleDetails(item);
       _scheduleGroupPosterPrecache(targetKey);
+    } else if (targetKey == '__continue_watching__' && _continueWatchingSeries.isEmpty) {
+      unawaited(_refreshContinueWatchingProgress());
     }
     _scheduleGroupPanelScroll(order);
   }
@@ -372,8 +387,15 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
   void _chooseSelectedGroup(List<String> order) {
     final key = order.contains(_selectedGroup) ? _selectedGroup : order.firstOrNull;
     if (key == null) return;
+    if (key == '__continue_watching__') {
+      _sortedGroupItems.remove(key);
+      _visibleCacheKey = null;
+    }
     final items = _itemsForGroup(key);
-    if (items.isEmpty) return;
+    if (items.isEmpty) {
+      if (key == '__continue_watching__') unawaited(_refreshContinueWatchingProgress());
+      return;
+    }
     final query = _searchQuery.toLowerCase();
     final matchingItems = query.isEmpty
         ? items
@@ -463,14 +485,27 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
     });
   }
 
-  void _focusPosterInAdjacentGroup(List<String> groups, List<IptvVodItem> allItems,
-      {required bool next, required int column}) {
-    if (groups.isEmpty) return;
-    final currentIndex = groups.indexOf(_selectedGroup);
-    final safeCurrent = currentIndex < 0 ? 0 : currentIndex;
-    final targetGroup = groups[(safeCurrent + (next ? 1 : groups.length - 1)) % groups.length];
+  void _focusPosterInAdjacentGroup(
+    List<String> groupOrder, {
+    required bool next,
+    required int column,
+  }) {
+    if (groupOrder.length < 2) return;
+    final currentIndex = groupOrder.indexOf(_selectedGroup);
+    if (currentIndex < 0) return;
+
+    String? targetGroup;
+    for (var step = 1; step < groupOrder.length; step++) {
+      final targetIndex = (currentIndex + (next ? step : -step) + groupOrder.length) % groupOrder.length;
+      final candidate = groupOrder[targetIndex];
+      if (_itemsForGroup(candidate).isNotEmpty) {
+        targetGroup = candidate;
+        break;
+      }
+    }
+    if (targetGroup == null) return;
+
     final targetItems = _itemsForGroup(targetGroup);
-    if (targetItems.isEmpty) return;
     final targetRow = next ? 0 : (targetItems.length - 1) ~/ 7;
     final targetIndex = (next
         ? column.clamp(0, targetItems.length - 1)
@@ -479,7 +514,7 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
     final generation = ++_gridRowScrollGeneration;
     setState(() {
       _gridRowScrolling = true;
-      _selectedGroup = targetGroup;
+      _selectedGroup = targetGroup!;
       _selectedGroupNotifier.value = targetGroup;
       _visibleGridRow = 0;
       _focusedItem = _detailsCache[item.stableKey] ?? item;
@@ -513,6 +548,7 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
       });
     });
   }
+
   FocusNode _posterNode(IptvVodItem item, int index) => _posterFocusNodes.putIfAbsent(
     item.stableKey, () => index == 0 ? _firstPosterFocus : FocusNode(debugLabel: 'VOD poster ${item.stableKey}'));
   final FocusNode _firstPosterFocus = FocusNode(debugLabel: 'VOD primer cartel');
@@ -521,6 +557,10 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
   @override
   void initState() {
     super.initState();
+    if (_tab == 1) {
+      _selectedGroup = '__continue_watching__';
+      _selectedGroupNotifier.value = _selectedGroup;
+    }
     unawaited(_refreshContinueWatchingProgress());
     _sortFocusNode.addListener(_onSortFocusChanged);
     _searchFocusNode.onKeyEvent = (node, event) {
@@ -540,15 +580,16 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
 
 
   Future<void> _refreshContinueWatchingProgress() async {
+    final generation = ++_continueWatchingRefreshGeneration;
     final progress = await IptvVodProgressStore().loadAllProgress();
-    if (!mounted) return;
+    if (!mounted || generation != _continueWatchingRefreshGeneration) return;
     _vodProgress = progress;
 
     // Wait for the catalogue so we can resolve each started series against
     // its real episode inventory. A series is unfinished when at least one
     // episode has been started and at least one episode remains unwatched.
     final catalog = await _catalog;
-    if (!mounted) return;
+    if (!mounted || generation != _continueWatchingRefreshGeneration) return;
     _prepareDerivedCatalog(catalog);
     final candidates = _derivedAllItems.where((item) {
       final prefix = 'iptv:${item.stableKey}:episode:';
@@ -593,7 +634,7 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
       }
     }
 
-    if (!mounted) return;
+    if (!mounted || generation != _continueWatchingRefreshGeneration) return;
     setState(() {
       _continueWatchingSeriesKeys = eligibleKeys;
       _deriveContinueWatchingSeries();
@@ -625,7 +666,7 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
     // the saved visibility preference is being restored. When "All" is hidden,
     // start from the first real category so Discover never opens an invisible
     // all-items catalogue.
-    if (!showAll) {
+    if (!showAll && _tab == 0) {
       final loadedItems = await _catalog;
       if (!mounted) return;
       final kind = _tab == 0 ? IptvVodKind.movie : IptvVodKind.series;
@@ -912,7 +953,7 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
         }
         _visibleGridRow = _gridRowBeforeGroups;
       }
-      final order = <String>[if (_tab == 1) '__continue_watching__', if (_showAllGroup) '__all__', ..._derivedGroups];
+      final order = _groupOrderForCurrentTab();
       _scheduleGroupPanelScroll(order);
       _groupPanelFocusNode.requestFocus();
     });
@@ -921,7 +962,7 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
   // The AppBar is only reachable from the first row of the group panel.
   // Its Down edge always returns to the first group, never to the poster grid.
   void _focusFirstGroupPanel() {
-    final order = <String>[if (_tab == 1) '__continue_watching__', if (_showAllGroup) '__all__', ..._derivedGroups];
+    final order = _groupOrderForCurrentTab();
     if (order.isEmpty) return;
     final firstKey = order.first;
     final firstItem = _itemsForGroup(firstKey).firstOrNull;
@@ -1255,65 +1296,69 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
         surfaceTintColor: Colors.transparent,
         elevation: 0,
         scrolledUnderElevation: 0,
-        title: const SizedBox.shrink(),
-        actions: [
-          FocusableButton(
-            focusNode: _searchFocusNode,
-            onBack: () {},
-            onNavigateLeft: () {},
-            onNavigateRight: _sortFocusNode.requestFocus,
-            onNavigateDown: _focusFirstGroupPanel,
-            onPressed: _openSearch,
-            focusBorderRadius: 10,
-            child: const Padding(
-              padding: EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-              child: Icon(Icons.search),
+        titleSpacing: 0,
+        centerTitle: false,
+        title: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            FocusableButton(
+              focusNode: _searchFocusNode,
+              onBack: () {},
+              onNavigateLeft: () {},
+              onNavigateRight: _sortFocusNode.requestFocus,
+              onNavigateDown: _focusFirstGroupPanel,
+              onPressed: _openSearch,
+              focusBorderRadius: 10,
+              child: const Padding(
+                padding: EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                child: Icon(Icons.search),
+              ),
             ),
-          ),
-          FocusableButton(
-            focusNode: _sortFocusNode,
-            onBack: () {},
-            onNavigateLeft: _searchFocusNode.requestFocus,
-            onNavigateRight: _groupsConfigFocusNode.requestFocus,
-            onNavigateDown: _focusFirstGroupPanel,
-            onPressed: _openCatalogSortMenu,
-            focusBorderRadius: 10,
-            onFocusChange: (focused) {
-              if (mounted) setState(() => _sortHasFocus = focused);
-            },
-            child: Container(
-              key: _sortMenuAnchorKey,
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-              child: const Icon(Icons.sort),
+            FocusableButton(
+              focusNode: _sortFocusNode,
+              onBack: () {},
+              onNavigateLeft: _searchFocusNode.requestFocus,
+              onNavigateRight: _groupsConfigFocusNode.requestFocus,
+              onNavigateDown: _focusFirstGroupPanel,
+              onPressed: _openCatalogSortMenu,
+              focusBorderRadius: 10,
+              onFocusChange: (focused) {
+                if (mounted) setState(() => _sortHasFocus = focused);
+              },
+              child: Container(
+                key: _sortMenuAnchorKey,
+                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                child: const Icon(Icons.sort),
+              ),
             ),
-          ),
-          FocusableButton(
-            focusNode: _groupsConfigFocusNode,
-            onBack: () {},
-            onNavigateLeft: _sortFocusNode.requestFocus,
-            onNavigateRight: _refreshFocusNode.requestFocus,
-            onNavigateDown: _focusFirstGroupPanel,
-            onPressed: _configureGroups,
-            focusBorderRadius: 10,
-            child: const Padding(
-              padding: EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-              child: Icon(Icons.filter_list),
+            FocusableButton(
+              focusNode: _groupsConfigFocusNode,
+              onBack: () {},
+              onNavigateLeft: _sortFocusNode.requestFocus,
+              onNavigateRight: _refreshFocusNode.requestFocus,
+              onNavigateDown: _focusFirstGroupPanel,
+              onPressed: _configureGroups,
+              focusBorderRadius: 10,
+              child: const Padding(
+                padding: EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                child: Icon(Icons.filter_list),
+              ),
             ),
-          ),
-          FocusableButton(
-            focusNode: _refreshFocusNode,
-            onBack: () {},
-            onNavigateLeft: _groupsConfigFocusNode.requestFocus,
-            onNavigateRight: () {},
-            onNavigateDown: _focusFirstGroupPanel,
-            onPressed: _refresh,
-            focusBorderRadius: 10,
-            child: const Padding(
-              padding: EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-              child: Icon(Icons.refresh),
+            FocusableButton(
+              focusNode: _refreshFocusNode,
+              onBack: () {},
+              onNavigateLeft: _groupsConfigFocusNode.requestFocus,
+              onNavigateRight: () {},
+              onNavigateDown: _focusFirstGroupPanel,
+              onPressed: _refresh,
+              focusBorderRadius: 10,
+              child: const Padding(
+                padding: EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                child: Icon(Icons.refresh),
+              ),
             ),
-          ),
-        ],
+          ],
+        ),
       ),
       body: Column(children: [
         Expanded(child: FutureBuilder<List<IptvVodItem>>(
@@ -1333,8 +1378,7 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
             // and series never leak into the movies view.
             _prepareDerivedCatalog(snapshot.data ?? const <IptvVodItem>[]);
             final allItems = _derivedAllItems;
-            final groups = _derivedGroups;
-            final groupOrder = <String>[if (_tab == 1) '__continue_watching__', if (_showAllGroup) '__all__', ...groups];
+            final groupOrder = _groupOrderForCurrentTab();
             final visibleItems = _visibleItemsForSelection();
             _currentVisibleItems = visibleItems;
             final selectedBase = _focusedItem != null && visibleItems.any((item) => item.stableKey == _focusedItem!.stableKey)
@@ -1483,20 +1527,22 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
                                       onNavigateLeft: index % 7 == 0
                                           ? _revealGroups
                                           : () => unawaited(_moveFocusToPoster(visibleItems[index - 1], index - 1)),
-                                      onNavigateRight: index % 7 == 6 && index + 1 < visibleItems.length
-                                          ? () => unawaited(_moveFocusToPoster(visibleItems[index + 1], index + 1))
-                                          : null,
+                                      onNavigateRight: index == visibleItems.length - 1
+                                          ? () {}
+                                          : (index % 7 == 6 && index + 1 < visibleItems.length
+                                              ? () => unawaited(_moveFocusToPoster(visibleItems[index + 1], index + 1))
+                                              : null),
                                       // The remote's Back key returns to this poster's selected group.
                                       onBack: _revealGroups,
                                       onNavigateUp: index >= 7
                                           ? () => unawaited(_moveFocusToPoster(visibleItems[index - 7], index - 7))
                                           : (_selectedGroup == groupOrder.firstOrNull
                                               ? _revealGroups
-                                              : () => _focusPosterInAdjacentGroup(groups, allItems, next: false, column: index % 7)),
+                                              : () => _focusPosterInAdjacentGroup(groupOrder, next: false, column: index % 7)),
                                       onNavigateDown: index + 7 < visibleItems.length
                                           ? () => unawaited(_moveFocusToPoster(visibleItems[index + 7], index + 7))
-                                          : (_selectedGroup != '__all__' && groups.length > 1
-                                              ? () => _focusPosterInAdjacentGroup(groups, allItems, next: true, column: index % 7)
+                                          : (_selectedGroup != '__all__' && groupOrder.length > 1
+                                              ? () => _focusPosterInAdjacentGroup(groupOrder, next: true, column: index % 7)
                                               : null),
                                       onFocusChange: (focused) {
                                         if (focused && mounted) {
