@@ -82,6 +82,27 @@ extension _VideoPlayerEpisodeQueueMethods on VideoPlayerScreenState {
     if (!mounted || widget.isLive) return;
 
     final targetMetadata = metadata ?? _currentMetadata;
+    if (widget.iptvVodUrl != null) {
+      final episodes = widget.iptvEpisodeQueue;
+      final index = episodes.indexWhere((episode) => episode.id == targetMetadata.id);
+      if (index < 0) {
+        _commitAdjacentEpisodes(targetMetadata, const AdjacentEpisodes.unavailable(), attempt);
+        return;
+      }
+      final previous = index > 0 ? episodes[index - 1] : null;
+      final next = index + 1 < episodes.length ? episodes[index + 1] : null;
+      _commitAdjacentEpisodes(
+        targetMetadata,
+        AdjacentEpisodes(
+          next: next,
+          previous: previous,
+          nextStatus: next == null ? QueueNavigationStatus.boundary : QueueNavigationStatus.found,
+          previousStatus: previous == null ? QueueNavigationStatus.boundary : QueueNavigationStatus.found,
+        ),
+        attempt,
+      );
+      return;
+    }
     try {
       final adjacentEpisodes = _offlineLibraryMode
           ? _loadAdjacentEpisodesOffline(targetMetadata)

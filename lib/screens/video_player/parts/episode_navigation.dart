@@ -141,6 +141,35 @@ extension _VideoPlayerEpisodeNavigationMethods on VideoPlayerScreenState {
   /// [MediaReloadOutcome.rejected]: no in-place reload ran.
   Future<MediaReloadOutcome> _navigateToEpisode(MediaItem episodeMetadata) async {
     _episode.lastReloadFailureReason = null;
+
+    // Xtream episodes are provider URLs, not media-server items. Replace the
+    // player route with another direct IPTV player so EOF autoplay and manual
+    // Next use the same screen/countdown without entering the Plex resolver.
+    if (widget.iptvVodUrl != null && widget.iptvEpisodeQueue.isNotEmpty) {
+      final rawUrl = episodeMetadata.raw?['iptvStreamUrl'];
+      final nextUrl = rawUrl is String ? rawUrl.trim() : '';
+      if (nextUrl.isEmpty) {
+        showErrorSnackBar(context, 'No hay una URL de reproducción disponible para el siguiente episodio.');
+        return MediaReloadOutcome.failed;
+      }
+      _episode.autoPlayTimer?.cancel();
+      _unfocusPlayNextPrompt();
+      _dismissStillWatching();
+      unawaited(
+        Navigator.of(context).pushReplacement<bool, bool>(
+          MaterialPageRoute<bool>(
+            builder: (_) => VideoPlayerScreen(
+              metadata: episodeMetadata,
+              iptvVodUrl: nextUrl,
+              iptvEpisodeQueue: widget.iptvEpisodeQueue,
+              initialPosition: Duration.zero,
+            ),
+          ),
+        ),
+      );
+      return MediaReloadOutcome.opened;
+    }
+
     final currentPlayer = player;
     if (currentPlayer == null) {
       if (mounted) unawaited(_replaceScreenWithPlayer(episodeMetadata));

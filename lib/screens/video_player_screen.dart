@@ -494,6 +494,10 @@ class VideoPlayerScreen extends StatefulWidget {
   /// Direct provider URL for IPTV VOD; bypasses the Plex/Jellyfin resolver.
   final String? iptvVodUrl;
 
+  /// Ordered provider episodes for sequential IPTV series playback.
+  /// Empty for movies and launches without a known series queue.
+  final List<MediaItem> iptvEpisodeQueue;
+
   /// The Watch Together room's file this launch opens, when the room asked
   /// for it.
   final WatchCopy? watchTogetherCopy;
@@ -528,6 +532,7 @@ class VideoPlayerScreen extends StatefulWidget {
     this.preferredVersionSignature,
     this.isOffline = false,
     this.iptvVodUrl,
+    this.iptvEpisodeQueue = const <MediaItem>[],
     this.selectedQualityPreset,
     this.selectedAudioStreamId,
     this.live,

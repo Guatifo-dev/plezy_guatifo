@@ -484,6 +484,7 @@ class _MediaDetailScreenState extends State<MediaDetailScreen>
   bool _movieInitialFocusScheduled = false;
   int _iptvVodResumeOffsetMs = 0;
   final Map<String, Future<({int offsetMs, int durationMs})>> _iptvEpisodeProgressFutures = {};
+  List<MediaItem> _iptvSeriesEpisodes = const <MediaItem>[];
   bool _movieTransitioning = false;
   int _movieExitDirection = 0;
   final _hubFocusMemory = HubFocusMemory();
@@ -1140,6 +1141,12 @@ class _MediaDetailScreenState extends State<MediaDetailScreen>
           : details.episodesBySeason[seasons[selectedIndex].id] ?? const <MediaItem>[];
       final showEpisodesDirectly = seasons.length <= 1;
       setStateIfMounted(() {
+        _iptvSeriesEpisodes = List<MediaItem>.unmodifiable(
+          orderedEpisodes.where((episode) {
+            final rawUrl = episode.raw?['iptvStreamUrl'];
+            return rawUrl is String && rawUrl.trim().isNotEmpty;
+          }),
+        );
         _fullMetadata = details.metadata;
         _isLoadingMetadata = false;
         _seasons = seasons;
@@ -4871,6 +4878,9 @@ class _MediaDetailScreenState extends State<MediaDetailScreen>
       builder: (_) => VideoPlayerScreen(
         metadata: episode,
         iptvVodUrl: url,
+        iptvEpisodeQueue: _iptvSeriesEpisodes.isNotEmpty
+            ? _iptvSeriesEpisodes
+            : <MediaItem>[episode],
         initialPosition: startOffset > 0
             ? Duration(milliseconds: startOffset)
             : Duration.zero,
