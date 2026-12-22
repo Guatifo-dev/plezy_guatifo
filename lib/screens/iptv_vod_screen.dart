@@ -44,6 +44,8 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
   final Map<String, int> _groupCounts = {};
   Map<String, ({int offsetMs, int durationMs})> _vodProgress = const {};
   List<IptvVodItem> _continueWatchingSeries = const [];
+  final Map<String, Set<String>> _seriesEpisodeIdsByKey = {};
+  Set<String> _continueWatchingSeriesKeys = <String>{};
   final ValueNotifier<String> _selectedGroupNotifier = ValueNotifier<String>('__all__');
   String? _visibleCacheKey;
   List<IptvVodItem> _visibleCache = const [];
@@ -112,15 +114,9 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
       _continueWatchingSeries = const [];
       return;
     }
-    final series = _derivedAllItems.where((item) {
-      final episodePrefix = 'iptv:${item.stableKey}:episode:';
-      return _vodProgress.entries.any((entry) {
-        if (!entry.key.startsWith(episodePrefix)) return false;
-        final offset = entry.value.offsetMs;
-        final duration = entry.value.durationMs;
-        return offset > 0 && (duration <= 0 || offset / duration < 0.9);
-      });
-    }).toList(growable: false);
+    final series = _derivedAllItems
+        .where((item) => _continueWatchingSeriesKeys.contains(item.stableKey))
+        .toList(growable: false);
     _continueWatchingSeries = List.unmodifiable(_sortItems(series));
     _sortedGroupItems.remove('__continue_watching__');
   }
@@ -546,8 +542,60 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
   Future<void> _refreshContinueWatchingProgress() async {
     final progress = await IptvVodProgressStore().loadAllProgress();
     if (!mounted) return;
+    _vodProgress = progress;
+
+    // Wait for the catalogue so we can resolve each started series against
+    // its real episode inventory. A series is unfinished when at least one
+    // episode has been started and at least one episode remains unwatched.
+    final catalog = await _catalog;
+    if (!mounted) return;
+    _prepareDerivedCatalog(catalog);
+    final candidates = _derivedAllItems.where((item) {
+      final prefix = 'iptv:${item.stableKey}:episode:';
+      return progress.entries.any((entry) => entry.key.startsWith(prefix) && entry.value.offsetMs > 0);
+    }).toList(growable: false);
+
+    final eligibleKeys = <String>{};
+    for (final item in candidates) {
+      try {
+        var episodeIds = _seriesEpisodeIdsByKey[item.stableKey];
+        if (episodeIds == null) {
+          final details = await _service.loadSeriesDetails(item);
+          episodeIds = details.episodesBySeason.values
+              .expand((episodes) => episodes)
+              .map((episode) => episode.id)
+              .toSet();
+          _seriesEpisodeIdsByKey[item.stableKey] = episodeIds;
+        }
+        if (episodeIds.isEmpty) continue;
+
+        final hasStartedEpisode = episodeIds.any((id) => (progress[id]?.offsetMs ?? 0) > 0);
+        final hasUnwatchedEpisode = episodeIds.any((id) {
+          final saved = progress[id];
+          if (saved == null || saved.offsetMs <= 0) return true;
+          if (saved.durationMs <= 0) return true;
+          return saved.offsetMs / saved.durationMs < 0.9;
+        });
+        if (hasStartedEpisode && hasUnwatchedEpisode) {
+          eligibleKeys.add(item.stableKey);
+        }
+      } catch (_) {
+        // If provider details are temporarily unavailable, retain only series
+        // with a clearly unfinished episode; never infer completion from a
+        // missing inventory response.
+        final prefix = 'iptv:${item.stableKey}:episode:';
+        final hasUnfinishedSavedEpisode = progress.entries.any((entry) {
+          if (!entry.key.startsWith(prefix) || entry.value.offsetMs <= 0) return false;
+          final duration = entry.value.durationMs;
+          return duration <= 0 || entry.value.offsetMs / duration < 0.9;
+        });
+        if (hasUnfinishedSavedEpisode) eligibleKeys.add(item.stableKey);
+      }
+    }
+
+    if (!mounted) return;
     setState(() {
-      _vodProgress = progress;
+      _continueWatchingSeriesKeys = eligibleKeys;
       _deriveContinueWatchingSeries();
       _visibleCacheKey = null;
     });
@@ -864,7 +912,7 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
         }
         _visibleGridRow = _gridRowBeforeGroups;
       }
-      final order = <String>[if (_showAllGroup) '__all__', if (_tab == 1) '__continue_watching__', ..._derivedGroups];
+      final order = <String>[if (_tab == 1) '__continue_watching__', if (_showAllGroup) '__all__', ..._derivedGroups];
       _scheduleGroupPanelScroll(order);
       _groupPanelFocusNode.requestFocus();
     });
@@ -873,7 +921,7 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
   // The AppBar is only reachable from the first row of the group panel.
   // Its Down edge always returns to the first group, never to the poster grid.
   void _focusFirstGroupPanel() {
-    final order = <String>[if (_showAllGroup) '__all__', if (_tab == 1) '__continue_watching__', ..._derivedGroups];
+    final order = <String>[if (_tab == 1) '__continue_watching__', if (_showAllGroup) '__all__', ..._derivedGroups];
     if (order.isEmpty) return;
     final firstKey = order.first;
     final firstItem = _itemsForGroup(firstKey).firstOrNull;
@@ -953,6 +1001,10 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
         throw StateError('No se encuentra la serie seleccionada en el catálogo IPTV.');
       }
       final details = await _service.loadSeriesDetails(sourceItem);
+      _seriesEpisodeIdsByKey[sourceItem.stableKey] = details.episodesBySeason.values
+          .expand((episodes) => episodes)
+          .map((episode) => episode.id)
+          .toSet();
       // Preserve the exact poster URL already rendered by the catalogue grid.
       // Provider detail responses can contain stale alternate cover URLs.
       final cataloguePoster = sourceItem.posterUrl?.trim();
@@ -1282,7 +1334,7 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
             _prepareDerivedCatalog(snapshot.data ?? const <IptvVodItem>[]);
             final allItems = _derivedAllItems;
             final groups = _derivedGroups;
-            final groupOrder = <String>[if (_showAllGroup) '__all__', if (_tab == 1) '__continue_watching__', ...groups];
+            final groupOrder = <String>[if (_tab == 1) '__continue_watching__', if (_showAllGroup) '__all__', ...groups];
             final visibleItems = _visibleItemsForSelection();
             _currentVisibleItems = visibleItems;
             final selectedBase = _focusedItem != null && visibleItems.any((item) => item.stableKey == _focusedItem!.stableKey)
@@ -1366,7 +1418,11 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
                               Expanded(child: Text(
                                 _searchQuery.isNotEmpty
                                     ? 'Búsqueda: "$_searchQuery"'
-                                    : _displayVodName(_selectedGroup == '__all__' ? 'Todas las ${_tab == 0 ? 'películas' : 'series'}' : _selectedGroup),
+                                    : _selectedGroup == '__continue_watching__'
+                                        ? 'Seguir viendo…'
+                                        : _displayVodName(_selectedGroup == '__all__'
+                                            ? 'Todas las ${_tab == 0 ? 'películas' : 'series'}'
+                                            : _selectedGroup),
                                 maxLines: 1, overflow: TextOverflow.ellipsis,
                                 style: Theme.of(context).textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w700),
                               )),
