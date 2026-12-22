@@ -309,6 +309,7 @@ class VideoPlayerPlayNextOverlay extends StatelessWidget {
   final PlayerChromeController chromeController;
   final VoidCallback onCancel;
   final VoidCallback onPlayNext;
+  final bool modal;
 
   const VideoPlayerPlayNextOverlay({
     super.key,
@@ -320,6 +321,7 @@ class VideoPlayerPlayNextOverlay extends StatelessWidget {
     required this.chromeController,
     required this.onCancel,
     required this.onPlayNext,
+    this.modal = false,
   });
 
   @override
@@ -334,6 +336,7 @@ class VideoPlayerPlayNextOverlay extends StatelessWidget {
       visible: visible,
       chromeController: chromeController,
       focusNodes: [cancelFocusNode, confirmFocusNode],
+      modal: modal,
       backdrop: backdrop,
       children: [
         // Clear region that keeps the still visible above the scrimmed text.
@@ -522,6 +525,7 @@ class _VideoPlayerPromptShell extends StatelessWidget {
   final bool visible;
   final PlayerChromeController chromeController;
   final List<FocusNode> focusNodes;
+  final bool modal;
 
   /// Full-bleed artwork painted behind [children] under a darkening scrim.
   final Widget? backdrop;
@@ -531,6 +535,7 @@ class _VideoPlayerPromptShell extends StatelessWidget {
     required this.visible,
     required this.chromeController,
     required this.focusNodes,
+    this.modal = false,
     this.backdrop,
     required this.children,
   });
@@ -543,6 +548,7 @@ class _VideoPlayerPromptShell extends StatelessWidget {
         if (isInPip || !visible) {
           return const SizedBox.shrink();
         }
+        if (modal) chromeController.hide(ignoreHolds: true);
         return _VideoPlayerPromptPosition(
           chromeController: chromeController,
           child: _VideoPlayerPromptInteractionHold(
