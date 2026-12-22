@@ -212,13 +212,16 @@ jobs:
           print("Generated 5 transparent launcher icons and 3 centered 16:9 banners")
           PY
 
-      - name: Test IPTV VOD progress, watched check and in-place rail refresh
+      - name: Test IPTV VOD progress, watched check, player prompt and OSD behavior
         run: >
           flutter test
           test/services/iptv_vod_progress_store_test.dart
           test/widgets/episode_card_test.dart
           test/widgets/watched_indicator_test.dart
           test/widgets/tv_browse_rail_iptv_progress_test.dart
+          test/widgets/player_chrome_controller_test.dart
+          test/screens/video_player/player_prompt_overlays_test.dart
+          test/screens/video_player/iptv_next_episode_policy_test.dart
 
       - name: Build release APK (persistent signing)
         env:
