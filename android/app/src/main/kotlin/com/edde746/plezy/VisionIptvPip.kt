@@ -24,7 +24,7 @@ import androidx.media3.exoplayer.drm.LocalMediaDrmCallback
 import io.flutter.plugin.common.BinaryMessenger
 import io.flutter.plugin.common.MethodChannel
 
-/** Separate, muted Media3 instance. Never touches the main player's core or surface. */
+/** Independent Media3 surface for IPTV PiP; audio is muted until the viewer enables it. */
 @androidx.media3.common.util.UnstableApi
 internal class VisionIptvPip(private val activity:Activity){
     private var player:ExoPlayer?=null
@@ -54,7 +54,7 @@ internal class VisionIptvPip(private val activity:Activity){
         val fitHeight=minOf(params.height,(width/videoAspect).toInt()).coerceAtLeast(1)
         videoTexture?.layoutParams=FrameLayout.LayoutParams(fitWidth,fitHeight,Gravity.CENTER)
         border?.background=GradientDrawable().apply{setColor(Color.TRANSPARENT);setStroke((activity.resources.displayMetrics.density*3).toInt().coerceAtLeast(2),if(focused||moving)focusColor else Color.WHITE)}
-        controlsHint?.text="OK: audio IPTV ${if(audioEnabled)"activado" else "desactivado"}  ·  ←/→: mover  ·  ↑/↓: tamaño  ·  Atrás: salir"
+        controlsHint?.text="OK: audio IPTV ${if(audioEnabled)"activado" else "desactivado"}  ·  ←/→: mover  ·  ↑/↓: tamaño  ·  Atrás: salir  ·  Menú: cerrar"
         controlsHint?.visibility=if(focused)View.VISIBLE else View.GONE
     }
     private fun enterFocus(){
@@ -75,6 +75,7 @@ internal class VisionIptvPip(private val activity:Activity){
             KeyEvent.KEYCODE_DPAD_LEFT->{corner=(corner+3)%4;updateDecoration();return true}
             KeyEvent.KEYCODE_DPAD_RIGHT->{corner=(corner+1)%4;updateDecoration();return true}
             KeyEvent.KEYCODE_DPAD_UP,KeyEvent.KEYCODE_DPAD_DOWN->{large=!large;updateDecoration();return true}
+            KeyEvent.KEYCODE_MENU->{events?.invokeMethod("closeRequested",currentGeneration);return true}
             KeyEvent.KEYCODE_BACK,KeyEvent.KEYCODE_ESCAPE->{leaveFocus();return true}
         }
         return false
@@ -115,7 +116,7 @@ internal class VisionIptvPip(private val activity:Activity){
         }
         val outline=android.view.View(activity).apply{isClickable=false;isFocusable=false}
         frame.addView(outline,FrameLayout.LayoutParams(-1,-1));border=outline
-        val hint=TextView(activity).apply{ text="OK: audio IPTV  ·  ←/→: mover  ·  ↑/↓: tamaño  ·  Atrás: salir";setTextColor(Color.WHITE);textSize=10f;setBackgroundColor(0xCC000000.toInt());setPadding(8,4,8,4);visibility=View.GONE }
+        val hint=TextView(activity).apply{ text="OK: audio IPTV  ·  ←/→: mover  ·  ↑/↓: tamaño  ·  Atrás: salir  ·  Menú: cerrar";setTextColor(Color.WHITE);textSize=10f;setBackgroundColor(0xCC000000.toInt());setPadding(8,4,8,4);visibility=View.GONE }
         frame.addView(hint,FrameLayout.LayoutParams(-1,-2,Gravity.TOP));controlsHint=hint
         frame.setOnKeyListener{_,keyCode,event->event.action==KeyEvent.ACTION_DOWN&&focused&&handleFocusedKey(keyCode)}
         root.addView(frame,params);overlay=frame;updateDecoration()
