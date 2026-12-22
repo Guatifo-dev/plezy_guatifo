@@ -745,6 +745,26 @@ void main() {
       expect(season.displayTitle, 'Breaking Bad');
     });
 
+    test('strips a trailing country code while preserving the release year', () {
+      final show = testMediaItem(
+        id: 'show-country',
+        backend: MediaBackend.plex,
+        kind: MediaKind.show,
+        title: 'Example Series (2026) (US)',
+      );
+      final episode = testMediaItem(
+        id: 'episode-country',
+        backend: MediaBackend.plex,
+        kind: MediaKind.episode,
+        title: 'Pilot',
+        grandparentTitle: 'Example Series (2026) (KR)',
+      );
+
+      expect(show.displayTitle, 'Example Series (2026)');
+      expect(episode.displayTitle, 'Example Series (2026)');
+      expect(show.title, 'Example Series (2026) (US)', reason: 'raw metadata is preserved');
+    });
+
     test('movie returns its own title with no subtitle', () {
       final movie = _movie(title: 'Inception');
       expect(movie.displayTitle, 'Inception');
