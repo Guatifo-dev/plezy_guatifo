@@ -5446,6 +5446,21 @@ class _MediaDetailScreenState extends State<MediaDetailScreen>
                       child: MediaContextMenu(
                         key: _seasonContextMenuKeys.putIfAbsent(i, () => GlobalKey<MediaContextMenuState>()),
                         item: _seasons[i],
+                        hideWatchActions: widget.isIptv,
+                        extraEntries: widget.isIptv
+                            ? [
+                                MediaMenuExtraEntry(
+                                  icon: Symbols.check_circle_outline_rounded,
+                                  label: t.mediaMenu.markAsWatched,
+                                  onSelected: () => unawaited(_setIptvSeasonWatched(i, true)),
+                                ),
+                                MediaMenuExtraEntry(
+                                  icon: Symbols.remove_circle_outline_rounded,
+                                  label: t.mediaMenu.markAsUnwatched,
+                                  onSelected: () => unawaited(_setIptvSeasonWatched(i, false)),
+                                ),
+                              ]
+                            : const [],
                         onRefresh: (source) {
                           _watchStateChanged = true;
                           unawaited(_refreshItemInPlace(source));
