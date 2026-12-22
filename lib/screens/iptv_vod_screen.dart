@@ -21,6 +21,7 @@ import 'media_detail_screen.dart';
 import '../widgets/tv_spotlight_background.dart';
 import '../services/iptv_vod_catalog_service.dart';
 import '../services/iptv_vod_progress_store.dart';
+import 'iptv_vod_group_navigation.dart';
 import 'livetv/vision_iptv_screen.dart' as vision_theme;
 
 class IptvVodScreen extends StatefulWidget {
@@ -84,6 +85,7 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
   final FocusNode _refreshFocusNode = FocusNode(debugLabel: 'VOD actualizar catálogo');
   final GlobalKey _sortMenuAnchorKey = GlobalKey(debugLabel: 'VOD menú de ordenación');
   bool _groupPanelHasFocus = false;
+  bool _hasManuallySelectedGroup = false;
   bool _sortHasFocus = false;
   final Map<String, File> _posterLocalFiles = <String, File>{};
   Future<Directory>? _posterCacheDirectoryFuture;
@@ -137,11 +139,12 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
     return sorted;
   }
 
-  List<String> _groupOrderForCurrentTab() => <String>[
-    if (_tab == 1) '__continue_watching__',
-    if (_showAllGroup) '__all__',
-    ..._derivedGroups,
-  ];
+  List<String> _groupOrderForCurrentTab() => buildIptvVodGroupOrder(
+    isSeriesTab: _tab == 1,
+    hasContinueWatching: _continueWatchingSeries.isNotEmpty,
+    showAllGroup: _showAllGroup,
+    categories: _derivedGroups,
+  );
 
   List<IptvVodItem> _visibleItemsForSelection() {
     final key = '$_tab|$_sortMode|$_selectedGroup|$_searchQuery';
@@ -186,6 +189,7 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
 
   void _focusGroupAt(List<String> order, int index) {
     if (order.isEmpty || !_showGroups) return;
+    _hasManuallySelectedGroup = true;
     final targetIndex = ((index % order.length) + order.length) % order.length;
     final targetKey = order[targetIndex];
     if (targetKey == '__continue_watching__') {
@@ -386,6 +390,7 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
   }
 
   void _chooseSelectedGroup(List<String> order) {
+    _hasManuallySelectedGroup = true;
     final key = order.contains(_selectedGroup) ? _selectedGroup : order.firstOrNull;
     if (key == null) return;
     if (key == '__continue_watching__') {
@@ -492,6 +497,7 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
     required int column,
   }) {
     if (groupOrder.length < 2) return;
+    _hasManuallySelectedGroup = true;
     final currentIndex = groupOrder.indexOf(_selectedGroup);
     if (currentIndex < 0) return;
 
@@ -559,10 +565,6 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
   @override
   void initState() {
     super.initState();
-    if (_tab == 1) {
-      _selectedGroup = '__continue_watching__';
-      _selectedGroupNotifier.value = _selectedGroup;
-    }
     unawaited(_refreshContinueWatchingProgress());
     _sortFocusNode.addListener(_onSortFocusChanged);
     _searchFocusNode.onKeyEvent = (node, event) {
@@ -637,11 +639,75 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
     }
 
     if (!mounted || generation != _continueWatchingRefreshGeneration) return;
+    final previousOrder = _groupOrderForCurrentTab();
+    final previousSelectedGroup = _selectedGroup;
+    var selectionChanged = false;
+    IptvVodItem? replacementItem;
+    List<String> nextOrder = const [];
     setState(() {
       _continueWatchingSeriesKeys = eligibleKeys;
       _deriveContinueWatchingSeries();
-      _visibleCacheKey = null;
+      nextOrder = _groupOrderForCurrentTab();
+      final resolved = resolveIptvVodGroupSelection(
+        previousOrder: previousOrder,
+        selectedGroup: previousSelectedGroup,
+        nextOrder: nextOrder,
+        preferContinueWatching: !_hasManuallySelectedGroup &&
+            _tab == 1 && _continueWatchingSeries.isNotEmpty,
+      );
+      if (resolved != null && resolved != _selectedGroup) {
+        selectionChanged = true;
+        _selectedGroup = resolved;
+        _selectedGroupNotifier.value = resolved;
+        _visibleCacheKey = null;
+        _visibleGridRow = 0;
+        _focusedPosterKey = null;
+        final candidates = _itemsForGroup(resolved);
+        final remembered = _lastFocusedItemByGroup[resolved];
+        replacementItem = remembered == null
+            ? candidates.firstOrNull
+            : candidates.where((item) => item.stableKey == remembered.stableKey).firstOrNull
+                ?? candidates.firstOrNull;
+        _focusedItem = replacementItem == null
+            ? null
+            : (_detailsCache[replacementItem!.stableKey] ?? replacementItem);
+        _lastFocusedPosterIndex = 0;
+      } else {
+        _visibleCacheKey = null;
+      }
     });
+    if (!selectionChanged) return;
+    final item = replacementItem;
+    if (item != null) _scheduleDetails(item);
+    if (_showGroups) {
+      _scheduleGroupPanelScroll(nextOrder);
+      if (_groupPanelHasFocus || _groupPanelFocusNode.hasFocus) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted && _showGroups) _groupPanelFocusNode.requestFocus();
+        });
+      }
+    } else {
+      WidgetsBinding.instance.addPostFrameCallback((_) async {
+        await WidgetsBinding.instance.endOfFrame;
+        if (!mounted || _showGroups || _selectedGroup == previousSelectedGroup) return;
+        final visible = _currentVisibleItems;
+        if (visible.isEmpty) {
+          setState(() => _showGroups = true);
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (mounted) _groupPanelFocusNode.requestFocus();
+          });
+          return;
+        }
+        final target = visible.first;
+        _focusedItem = _detailsCache[target.stableKey] ?? target;
+        _focusedPosterKey = target.stableKey;
+        _lastFocusedItemByGroup[_selectedGroup] = target;
+        _lastFocusedPosterIndex = 0;
+        if (_catalogScrollController.hasClients) _catalogScrollController.jumpTo(0);
+        await WidgetsBinding.instance.endOfFrame;
+        if (mounted && !_showGroups) await _moveFocusToPoster(target, 0);
+      });
+    }
   }
 
   Future<void> _refreshCatalogInBackgroundIfDue() async {
@@ -930,6 +996,7 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
   }
 
   void _focusFirstPosterOfGroup(String groupKey, List<IptvVodItem> allItems) {
+    _hasManuallySelectedGroup = true;
     final groupItems = _sortItems(allItems.where((item) =>
       (item.categoryName?.trim().isNotEmpty == true
           ? item.categoryName!.trim()
@@ -985,6 +1052,7 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
   // The AppBar is only reachable from the first row of the group panel.
   // Its Down edge always returns to the first group, never to the poster grid.
   void _focusFirstGroupPanel() {
+    _hasManuallySelectedGroup = true;
     final order = _groupOrderForCurrentTab();
     if (order.isEmpty) return;
     final firstKey = order.first;
