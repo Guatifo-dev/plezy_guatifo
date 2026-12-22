@@ -15,6 +15,29 @@ class IptvVodProgressStore {
 
   Future<void> _waitForPendingWrites() => _pendingWrites;
 
+  /// Snapshot of all locally stored IPTV VOD offsets, keyed by media item id.
+  /// Used to derive the series-level Continue Watching group without server calls.
+  Future<Map<String, ({int offsetMs, int durationMs})>> loadAllProgress() async {
+    await _waitForPendingWrites();
+    final prefs = await SharedPreferences.getInstance();
+    final raw = prefs.getString(_key);
+    if (raw == null) return const {};
+    try {
+      final values = jsonDecode(raw) as Map<String, dynamic>;
+      return {
+        for (final entry in values.entries)
+          if (entry.value is Map)
+            entry.key: (
+              offsetMs: ((entry.value as Map)['offsetMs'] as num?)?.toInt() ?? 0,
+              durationMs: ((entry.value as Map)['durationMs'] as num?)?.toInt() ?? 0,
+            ),
+      };
+    } catch (error, stack) {
+      debugPrint('[IPTV VOD DIAG] LOAD_ALL_PROGRESS ERROR=$error $stack');
+      return const {};
+    }
+  }
+
   Future<int> loadOffset(String itemId) async {
     await _waitForPendingWrites();
     final prefs = await SharedPreferences.getInstance();
