@@ -41,6 +41,8 @@ class EpisodeSessionState {
   bool iptvAutoAdvanceAfterCompletion = false;
   /// True once EOF arrives while the early IPTV prompt/countdown is active.
   bool iptvNaturalCompletionReached = false;
+  /// The viewer dismissed the early IPTV prompt; do not offer it again for this item.
+  bool iptvNextEpisodeDismissed = false;
 
   Timer? autoPlayTimer;
   final ValueNotifier<int> autoPlayCountdown = ValueNotifier<int>(5);
