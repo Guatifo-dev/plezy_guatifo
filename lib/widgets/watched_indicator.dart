@@ -81,6 +81,15 @@ class WatchedIndicator extends StatelessWidget {
     final bool showCount = showUnwatchedCount ?? SettingsService.instance.read(SettingsService.showUnwatchedCount);
     final bool showWatched = SettingsService.instance.read(SettingsService.showWatchedIndicators);
     final hasActiveProgress = item.hasActiveProgress;
+    final progressRatio = item.kind == MediaKind.episode &&
+            item.durationMs != null &&
+            item.durationMs! > 0 &&
+            item.viewOffsetMs != null
+        ? item.viewOffsetMs! / item.durationMs!
+        : null;
+    // Episodes at or beyond 90% are considered watched for their thumbnail,
+    // even if the server has not yet flipped Plex's viewCount flag.
+    final isNearCompleteEpisode = progressRatio != null && progressRatio >= 0.9;
     final unwatched = item.unwatchedCount;
     final barRadius = BorderRadius.only(
       bottomLeft: Radius.circular(size.barRadius),
@@ -90,18 +99,23 @@ class WatchedIndicator extends StatelessWidget {
     return Stack(
       children: [
         // Watched checkmark
-        if (showWatched && item.isWatched && !hasActiveProgress)
+        if (showWatched && (item.isWatched && !hasActiveProgress || isNearCompleteEpisode))
           Positioned(
             top: size.checkInset,
             right: size.checkInset,
             child: Container(
               padding: EdgeInsets.all(size.checkPadding),
               decoration: BoxDecoration(
-                color: tokens(context).text,
+                color: isNearCompleteEpisode ? Colors.green.shade600 : tokens(context).text,
                 shape: BoxShape.circle,
                 boxShadow: [BoxShadow(color: Colors.black.withValues(alpha: 0.3), blurRadius: 4)],
               ),
-              child: AppIcon(Symbols.check_rounded, fill: 1, color: tokens(context).bg, size: size.checkIconSize),
+              child: AppIcon(
+                Symbols.check_rounded,
+                fill: 1,
+                color: isNearCompleteEpisode ? Colors.white : tokens(context).bg,
+                size: size.checkIconSize,
+              ),
             ),
           ),
         // Unwatched count for shows/seasons
@@ -116,7 +130,7 @@ class WatchedIndicator extends StatelessWidget {
             child: UnwatchedCountBadge(count: unwatched, size: size.badgeSize, fontSize: size.badgeFontSize),
           ),
         // Progress bar for partially watched content (episodes/movies)
-        if (hasActiveProgress)
+        if (hasActiveProgress && !isNearCompleteEpisode)
           Positioned(
             bottom: 0,
             left: 0,
