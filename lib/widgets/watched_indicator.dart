@@ -88,8 +88,11 @@ class WatchedIndicator extends StatelessWidget {
         ? item.viewOffsetMs! / item.durationMs!
         : null;
     // Episodes at or beyond 90% are considered watched for their thumbnail,
-    // even if the server has not yet flipped Plex's viewCount flag.
+    // even if the server has not yet flipped Plex's viewCount flag. A server-
+    // acknowledged watched episode remains green after its offset is cleared.
     final isNearCompleteEpisode = progressRatio != null && progressRatio >= 0.9;
+    final isWatchedEpisode = item.kind == MediaKind.episode &&
+        (item.isWatched && !hasActiveProgress || isNearCompleteEpisode);
     final unwatched = item.unwatchedCount;
     final barRadius = BorderRadius.only(
       bottomLeft: Radius.circular(size.barRadius),
@@ -106,14 +109,14 @@ class WatchedIndicator extends StatelessWidget {
             child: Container(
               padding: EdgeInsets.all(size.checkPadding),
               decoration: BoxDecoration(
-                color: isNearCompleteEpisode ? Colors.green.shade600 : tokens(context).text,
+                color: isWatchedEpisode ? Colors.green.shade600 : tokens(context).text,
                 shape: BoxShape.circle,
                 boxShadow: [BoxShadow(color: Colors.black.withValues(alpha: 0.3), blurRadius: 4)],
               ),
               child: AppIcon(
                 Symbols.check_rounded,
                 fill: 1,
-                color: isNearCompleteEpisode ? Colors.white : tokens(context).bg,
+                color: isWatchedEpisode ? Colors.white : tokens(context).bg,
                 size: size.checkIconSize,
               ),
             ),

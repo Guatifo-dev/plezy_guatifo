@@ -52,6 +52,24 @@ void main() {
     expect(check.color, Colors.white);
   });
 
+  testWidgets('server-watched episode keeps a green check after its offset is cleared', (tester) async {
+    final episode = testMediaItem(
+      id: 'episode-server-watched',
+      kind: MediaKind.episode,
+      viewCount: 1,
+    );
+
+    await pump(tester, WatchedIndicator(item: episode));
+
+    expect(find.byIcon(Symbols.check_rounded), findsOneWidget);
+    final check = tester.widget<Icon>(find.byIcon(Symbols.check_rounded));
+    expect(check.color, Colors.white);
+    final badge = tester.widget<Container>(
+      find.ancestor(of: find.byIcon(Symbols.check_rounded), matching: find.byType(Container)).first,
+    );
+    expect((badge.decoration as BoxDecoration).color, Colors.green.shade600);
+  });
+
   testWidgets('episode progress below 90 percent keeps the progress bar', (tester) async {
     final episode = testMediaItem(
       id: 'episode-89',
