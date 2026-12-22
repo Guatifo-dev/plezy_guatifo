@@ -445,7 +445,9 @@ extension _VideoPlayerPlaybackPromptMethods on VideoPlayerScreenState {
     if (widget.iptvVodUrl != null) {
       if (_episode.iptvNextEpisodeDismissed) return;
       _episode.iptvNextEpisodeDismissed = true;
-      _chromeController.setSuppressed(false);
+      // Keep suppression through the current remote key dispatch. Otherwise
+      // the same OK/Back event can bubble to the player surface after the
+      // prompt unmounts and immediately raise the OSD again.
       // Cancel/Back dismisses the early prompt and opts out of autoplay for
       // this episode. Keep the player and current stream untouched.
       _episode.iptvAutoAdvanceAfterCompletion = false;
@@ -453,6 +455,9 @@ extension _VideoPlayerPlaybackPromptMethods on VideoPlayerScreenState {
       _setPlayerState(() {
         _episode.showPlayNextDialog = false;
         _episode.autoPlayCountdown.value = -1;
+      });
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && !_episode.showPlayNextDialog) _chromeController.setSuppressed(false);
       });
       return;
     }
