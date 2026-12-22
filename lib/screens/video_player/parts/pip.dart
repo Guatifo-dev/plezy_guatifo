@@ -99,9 +99,16 @@ extension _VideoPlayerPipMethods on VideoPlayerScreenState {
     }
   }
 
-  Future<void> _setIptvPipSource(bool useIptvAudio) async {
+  Future<void> _setIptvPipSource(bool useIptvAudio) {
+    final next = _visionIptvPipAudioQueue.then((_) => _applyIptvPipSource(useIptvAudio));
+    _visionIptvPipAudioQueue = next.catchError((Object _) {});
+    return next;
+  }
+
+  Future<void> _applyIptvPipSource(bool useIptvAudio) async {
     final currentPlayer = player;
     if (currentPlayer == null) return;
+    final source = useIptvAudio ? 'iptv' : 'plex';
     if (useIptvAudio) {
       if (_visionIptvPipSavedPlexMute == null) {
         try {
@@ -132,6 +139,14 @@ extension _VideoPlayerPipMethods on VideoPlayerScreenState {
       _visionIptvPipSavedPlexMute = null;
       _visionIptvPipSavedPlexVolume = null;
     }
+    // Native keeps ExoPlayer muted during the hand-off. Enable the selected
+    // source only after the Plex mute state has been applied successfully.
+    try {
+      await _visionIptvPipNative.invokeMethod<void>('activateSource', {
+        'value': source,
+        'generation': _visionIptvPipGeneration,
+      });
+    } catch (_) {}
   }
 
   Future<void> _closeIptvPip() async {

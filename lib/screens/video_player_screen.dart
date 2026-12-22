@@ -1043,6 +1043,7 @@ class VideoPlayerScreenState extends State<VideoPlayerScreen>
   bool _visionIptvPipActive = false;
   double? _visionIptvPipSavedPlexVolume;
   String? _visionIptvPipSavedPlexMute;
+  Future<void> _visionIptvPipAudioQueue = Future<void>.value();
   Timer? _visionIptvPipDeadline;
   ShaderService? _shaderService;
   AmbientLightingService? _ambientLightingService;

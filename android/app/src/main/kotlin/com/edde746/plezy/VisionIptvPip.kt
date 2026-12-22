@@ -90,7 +90,9 @@ internal class VisionIptvPip(private val activity: Activity) {
     private fun selectSource(source: String) {
         if (selectedSource == source) return
         selectedSource = source
-        player?.volume = if (source == "iptv") 1f else 0f
+        // Keep IPTV silent until Dart confirms Plex has been muted/restored.
+        // This prevents even a short overlap while the two players switch.
+        player?.volume = 0f
         events?.invokeMethod(
             "sourceChanged",
             mapOf("generation" to currentGeneration, "source" to source)
@@ -176,6 +178,14 @@ internal class VisionIptvPip(private val activity: Activity) {
                     "unfocus" -> { leavePositioning(); result.success(null) }
                     "visible" -> { overlay?.visibility = if (call.argument<Boolean>("value") == true) View.VISIBLE else View.INVISIBLE; result.success(null) }
                     "source" -> { selectSource(call.argument<String>("value") ?: "plex"); result.success(null) }
+                    "activateSource" -> {
+                        val source = call.argument<String>("value") ?: "plex"
+                        val generation = call.argument<Int>("generation") ?: -1
+                        if (generation == currentGeneration && source == selectedSource) {
+                            player?.volume = if (source == "iptv") 1f else 0f
+                        }
+                        result.success(null)
+                    }
                     "decoration" -> {
                         corner = (call.argument<Int>("corner") ?: corner).coerceIn(0, 3)
                         positioning = call.argument<Boolean>("moving") == true
