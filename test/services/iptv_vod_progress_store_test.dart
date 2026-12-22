@@ -37,6 +37,18 @@ void main() {
     expect(await store.loadOffset('episode-89'), 89999);
   });
 
+  test('loads a snapshot of all stored episode progress entries', () async {
+    final store = IptvVodProgressStore();
+
+    await store.save('episode-a', 25000, 100000);
+    await store.save('episode-b', 90000, 100000);
+
+    expect(await store.loadAllProgress(), {
+      'episode-a': (offsetMs: 25000, durationMs: 100000),
+      'episode-b': (offsetMs: 90000, durationMs: 100000),
+    });
+  });
+
   test('removes an episode progress entry when marked unwatched', () async {
     final store = IptvVodProgressStore();
 
