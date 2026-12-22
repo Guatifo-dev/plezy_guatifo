@@ -29,6 +29,43 @@ ValueNotifier<int> _countdown([int value = -1]) {
 }
 
 void main() {
+  testWidgets('modal IPTV play next prompt hides OSD and holds focus on actions', (tester) async {
+    PipService().isPipActive.value = false;
+    final chromeController = PlayerChromeController();
+    final cancelFocusNode = FocusNode(debugLabel: 'TestCancel');
+    final confirmFocusNode = FocusNode(debugLabel: 'TestConfirm');
+    addTearDown(chromeController.dispose);
+    addTearDown(cancelFocusNode.dispose);
+    addTearDown(confirmFocusNode.dispose);
+
+    chromeController.show(restartAutoHide: false);
+    await tester.pumpWidget(
+      _wrapPrompt(
+        VideoPlayerPlayNextOverlay(
+          visible: true,
+          nextEpisode: _episode(),
+          autoPlayCountdown: _countdown(5),
+          cancelFocusNode: cancelFocusNode,
+          confirmFocusNode: confirmFocusNode,
+          chromeController: chromeController,
+          onCancel: () {},
+          onPlayNext: () {},
+          modal: true,
+        ),
+      ),
+    );
+    await tester.pump();
+
+    expect(chromeController.controlsVisible, isFalse);
+    expect(_promptPosition(tester).bottom, 24);
+
+    confirmFocusNode.requestFocus();
+    await tester.pump();
+    expect(confirmFocusNode.hasFocus, isTrue);
+    expect(chromeController.controlsVisible, isFalse);
+    expect(chromeController.isHeld(PlayerChromeHold.promptInteraction), isTrue);
+  });
+
   testWidgets('play next prompt tracks chrome visibility for vertical position', (tester) async {
     PipService().isPipActive.value = false;
     final chromeController = PlayerChromeController();
