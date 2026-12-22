@@ -5,6 +5,12 @@ const MethodChannel _visionIptvPipNative = MethodChannel('com.plezy/vision_inter
 extension _VideoPlayerPipMethods on VideoPlayerScreenState {
   Future<void> _openIptvPip() async {
     if (!mounted || !Platform.isAndroid || widget.isLive || widget.iptvVodUrl != null || _isExiting.value) return;
+    final hadVisiblePip = _visionIptvPipActive;
+    if (hadVisiblePip) {
+      try {
+        await _visionIptvPipNative.invokeMethod<void>('visible', {'value': false});
+      } catch (_) {}
+    }
     final selection = await Navigator.of(context).push<Map<String, dynamic>>(
       MaterialPageRoute<Map<String, dynamic>>(
         builder: (_) => VisionIptvScreen(
@@ -13,7 +19,15 @@ extension _VideoPlayerPipMethods on VideoPlayerScreenState {
         ),
       ),
     );
-    if (!mounted || selection == null) return;
+    if (!mounted) return;
+    if (selection == null) {
+      if (hadVisiblePip && _visionIptvPipActive) {
+        try {
+          await _visionIptvPipNative.invokeMethod<void>('visible', {'value': true});
+        } catch (_) {}
+      }
+      return;
+    }
     if (selection['action'] == 'close') {
       await _closeIptvPip();
       return;

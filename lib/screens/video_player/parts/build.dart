@@ -298,7 +298,7 @@ extension _VideoPlayerBuildMethods on VideoPlayerScreenState {
                         sourcePartId: _currentMediaInfo?.partId,
                         onPlaybackSourceChanged: _switchPlaybackSource,
                         onTogglePIPMode: _togglePIPMode,
-                        onOpenIptvPip: _openIptvPip,
+                        onOpenIptvPip: widget.iptvVodUrl == null ? _openIptvPip : null,
                         boxFitMode: _videoFilterManager?.boxFitMode ?? 0,
                         videoZoomScale: _videoFilterManager?.zoomScale ?? 1.0,
                         onCycleBoxFitMode: _visualEffects.cycleBoxFitMode,
