@@ -148,11 +148,16 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
 
   List<String> _freshGroupOrder(List<String> candidate) {
     final current = _groupOrderForCurrentTab();
-    if (candidate.length != current.length) return current;
-    for (var index = 0; index < current.length; index++) {
-      if (candidate[index] != current[index]) return current;
-    }
+    if (!_sameGroupOrder(candidate, current)) return current;
     return candidate;
+  }
+
+  bool _sameGroupOrder(List<String> first, List<String> second) {
+    if (first.length != second.length) return false;
+    for (var index = 0; index < first.length; index++) {
+      if (first[index] != second[index]) return false;
+    }
+    return true;
   }
 
   List<IptvVodItem> _visibleItemsForSelection() {
@@ -508,6 +513,7 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
     required bool next,
     required int column,
   }) {
+    groupOrder = _freshGroupOrder(groupOrder);
     if (groupOrder.length < 2) return;
     _hasManuallySelectedGroup = true;
     final currentIndex = groupOrder.indexOf(_selectedGroup);
@@ -689,11 +695,7 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
       }
     });
     if (!selectionChanged) return;
-    if (previousOrder.length != nextOrder.length ||
-        List.generate(previousOrder.length, (index) => previousOrder[index])
-            .where((key) => nextOrder.indexOf(key) >= 0).length != previousOrder.length) {
-      _stopGroupRepeat();
-    }
+    if (!_sameGroupOrder(previousOrder, nextOrder)) _stopGroupRepeat();
     final item = replacementItem;
     if (item != null) _scheduleDetails(item);
     if (_showGroups) {
