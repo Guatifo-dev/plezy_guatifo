@@ -2554,6 +2554,71 @@ void main() {
     expect(focusedItemIds.last, movieB.id);
   });
 
+  testWidgets('focus moves to a valid hub when the active Continue Watching row disappears', (tester) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(1280, 720);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    addTearDown(tester.view.resetPhysicalSize);
+
+    final serverManager = MultiServerManager();
+    final multiServerProvider = testMultiServerProvider(serverManager);
+    addTearDown(multiServerProvider.dispose);
+
+    final movieA = testMediaItem(id: 'movie_a', backend: MediaBackend.plex, kind: MediaKind.movie, title: 'Movie A');
+    final movieB = testMediaItem(id: 'movie_b', backend: MediaBackend.plex, kind: MediaKind.movie, title: 'Movie B');
+    final movieC = testMediaItem(id: 'movie_c', backend: MediaBackend.plex, kind: MediaKind.movie, title: 'Movie C');
+    final nextMovie = testMediaItem(id: 'next_movie', backend: MediaBackend.plex, kind: MediaKind.movie, title: 'Next Movie');
+    final continueHub = MediaHub(
+      id: 'continue_watching',
+      title: 'Continue Watching',
+      type: 'mixed',
+      items: [movieA, movieB, movieC],
+      size: 3,
+    );
+    final moviesHub = MediaHub(id: 'movies', title: 'Movies', type: 'movie', items: [nextMovie], size: 1);
+    final focusedItemIds = <String>[];
+
+    Widget buildRail(List<MediaHub> hubs) => ChangeNotifierProvider<MultiServerProvider>.value(
+      value: multiServerProvider,
+      child: InputModeTracker(
+        child: MaterialApp(
+          theme: monoTheme(MonoPalette.dark),
+          home: Scaffold(
+            body: SizedBox(
+              width: 1280,
+              height: 720,
+              child: TvBrowseRail(
+                focusMemory: focusMemory,
+                key: const ValueKey('rail'),
+                hubs: hubs,
+                autofocus: true,
+                iconForHub: (_, _) => Icons.tv_rounded,
+                onFocusedItemChanged: (item) => focusedItemIds.add(item.id),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+
+    await tester.pumpWidget(buildRail([continueHub, moviesHub]));
+    await tester.pumpAndSettle();
+
+    // Move to the final Continue Watching item, then remove that entire row.
+    for (var i = 0; i < 2; i++) {
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.arrowRight);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.arrowRight);
+      await tester.pumpAndSettle();
+    }
+    expect(focusedItemIds.last, movieC.id);
+
+    await tester.pumpWidget(buildRail([moviesHub]));
+    await tester.pumpAndSettle();
+
+    // The old row's index must not be reused in the replacement hub.
+    expect(focusedItemIds.last, nextMovie.id);
+  });
+
   testWidgets('selection follows the series when a finished episode is replaced by the next one', (tester) async {
     tester.view.devicePixelRatio = 1;
     tester.view.physicalSize = const Size(1280, 720);
