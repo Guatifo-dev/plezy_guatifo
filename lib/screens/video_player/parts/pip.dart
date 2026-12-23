@@ -58,7 +58,7 @@ extension _VideoPlayerPipMethods on VideoPlayerScreenState {
         if (args is Map && args['generation'] == generation) {
           _setIptvPipAudio(args['enabled'] == true);
         }
-        return;
+        return null;
       }
       if (call.method == 'zapRequested') {
         final args = call.arguments;
