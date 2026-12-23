@@ -3330,6 +3330,49 @@ class _VisionIptvScreenState extends State<VisionIptvScreen> implements Focusabl
           ['dash', 'mpd'].contains(channel.manifestType);
       final url = _visionSplitEligible(channel, true, false) ? await _visionSplitUrl(channel.url) : channel.url;
       if (!mounted) return;
+
+      // Keep the selected group as the PiP zap list. Prepare only channels
+      // whose provider still has an available connection; the current PiP
+      // stream is replaced, not added as a second connection.
+      final zapChannels = <Map<String, dynamic>>[];
+      for (final candidate in rows) {
+        final candidateProvider = _visionRecorder.provider(candidate.url);
+        final candidateConnections = <String>{candidate.url};
+        for (final job in _visionRecorder.jobs.values) {
+          final jobUrl = job['url'];
+          final state = job['state'];
+          if (jobUrl is String &&
+              _visionRecorder.provider(jobUrl) == candidateProvider &&
+              (state == 'recording' ||
+                  state == 'stopping' ||
+                  (state == 'scheduled' &&
+                      (job['start'] as num? ?? 0) <= DateTime.now().millisecondsSinceEpoch + 15000))) {
+            candidateConnections.add(jobUrl);
+          }
+        }
+        if (candidateConnections.length > _visionRecorder.channelLimit(candidate)) continue;
+        try {
+          String? candidateLicense;
+          String? candidateLicenseUrl;
+          if (['clearkey', 'org.w3.clearkey'].contains(candidate.drmType)) {
+            (candidateLicense, candidateLicenseUrl) = _visionClearKeyLicense(candidate.drmLicense);
+          }
+          final candidateDash = Uri.parse(candidate.url).path.toLowerCase().endsWith('.mpd') ||
+              ['dash', 'mpd'].contains(candidate.manifestType);
+          zapChannels.add({
+            'favoriteId': candidate.favoriteId,
+            'name': candidate.name,
+            'url': candidate.url,
+            'split': _visionSplitEligible(candidate, true, false),
+            'dash': candidateDash,
+            'license': candidateLicense,
+            'licenseUrl': candidateLicenseUrl,
+          });
+        } catch (_) {
+          // A malformed DRM entry is skipped rather than breaking PiP playback.
+        }
+      }
+      final zapIndex = zapChannels.indexWhere((item) => item['favoriteId'] == channel.favoriteId);
       Navigator.of(context).pop<Map<String, dynamic>>({
         'action': 'open',
         'name': channel.name,
@@ -3337,6 +3380,8 @@ class _VisionIptvScreenState extends State<VisionIptvScreen> implements Focusabl
         'dash': dash,
         'license': license,
         'licenseUrl': licenseUrl,
+        'zapChannels': zapChannels,
+        'zapIndex': zapIndex,
       });
       return;
     }
