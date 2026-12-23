@@ -73,6 +73,41 @@ extension _VideoPlayerPipMethods on VideoPlayerScreenState {
         }
         return false;
       }
+      if (call.method == 'swapRequested') {
+        if (_visionIptvPipSwapBusy) return false;
+        _visionIptvPipSwapBusy = true;
+        try {
+          if (_visionIptvPipSwapped) {
+            // Native swaps the frozen Plex image out and mutes IPTV before
+            // Plex audio is restored, preventing any overlap.
+            final applied = await _visionIptvPipNative.invokeMethod<bool>('swap');
+            if (applied != true || !mounted || generation != _visionIptvPipGeneration) return false;
+            _visionIptvPipSwapped = false;
+            _setIptvPipAudio(false);
+            final currentPlayer = player;
+            if (_visionIptvPipResumePlexOnUnfocus && currentPlayer != null) {
+              try {
+                await _playWithPlaybackIntent(currentPlayer);
+              } catch (error, stackTrace) {
+                appLogger.w('Could not resume Plex after restoring fullscreen', error: error, stackTrace: stackTrace);
+              }
+            }
+          } else {
+            // Plex was paused when IPTV PiP received focus. PixelCopy captures
+            // that exact frame; the native player session itself stays alive.
+            final applied = await _visionIptvPipNative.invokeMethod<bool>('swap');
+            if (applied != true || !mounted || generation != _visionIptvPipGeneration) return false;
+            _visionIptvPipSwapped = true;
+          }
+          return true;
+        } catch (error, stackTrace) {
+          appLogger.w('Could not swap Plex and IPTV screens', error: error, stackTrace: stackTrace);
+          if (mounted) showErrorSnackBar(context, 'No se pudieron intercambiar las pantallas');
+          return false;
+        } finally {
+          _visionIptvPipSwapBusy = false;
+        }
+      }
       if (call.method == 'audioChanged') {
         final args = call.arguments;
         if (args is Map && args['generation'] == generation) {
@@ -95,6 +130,7 @@ extension _VideoPlayerPipMethods on VideoPlayerScreenState {
           if (mounted) _screenFocusNode.requestFocus();
         }());
       } else if (call.method == 'focusReleased') {
+        _visionIptvPipSwapped = false;
         await _resumePlexAfterIptvPipFocus();
         if (mounted) _screenFocusNode.requestFocus();
       } else if (call.method == 'ready') {
@@ -108,6 +144,7 @@ extension _VideoPlayerPipMethods on VideoPlayerScreenState {
         _visionIptvPipDeadline?.cancel();
         _visionIptvPipDeadline = null;
         _visionIptvPipActive = false;
+        _visionIptvPipSwapped = false;
         _visionIptvPipZapChannels = <Map<String, dynamic>>[];
         _visionIptvPipZapIndex = -1;
         _visionIptvPipGeneration++;
@@ -191,6 +228,8 @@ extension _VideoPlayerPipMethods on VideoPlayerScreenState {
 
   Future<void> _closeIptvPip() async {
     _visionIptvPipGeneration++;
+    _visionIptvPipSwapped = false;
+    _visionIptvPipSwapBusy = false;
     _visionIptvPipDeadline?.cancel();
     _visionIptvPipDeadline = null;
     try {
@@ -201,6 +240,8 @@ extension _VideoPlayerPipMethods on VideoPlayerScreenState {
     await _resumePlexAfterIptvPipFocus();
     _visionIptvPipNative.setMethodCallHandler(null);
     _visionIptvPipActive = false;
+    _visionIptvPipSwapped = false;
+    _visionIptvPipSwapBusy = false;
     _visionIptvPipZapChannels = <Map<String, dynamic>>[];
     _visionIptvPipZapIndex = -1;
     _visionIptvPipZapBusy = false;
