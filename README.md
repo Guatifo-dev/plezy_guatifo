@@ -14,7 +14,77 @@ Cliente de Plex basado en [Plezy](https://github.com/edde746/plezy), adaptado y 
 
 ---
 
-## Nueva versión 2.2.0 — Deportes en Discover, PiP y mejoras de IPTV
+## Nueva versión 2.3.0 — PiP Plex + TV en vivo, VOD y fútbol
+
+### Picture-in-Picture entre Plex y TV en vivo
+
+Plezy Vision permite mantener Plex y un canal IPTV activos dentro de la misma sesión y alternar cuál ocupa la pantalla principal.
+
+<p align="center"><img src="media/pip-plex-iptv-2.3.0.jpg" alt="Reproducción Plex a pantalla completa con un canal IPTV en PiP" width="920"></p>
+
+- Durante la reproducción de Plex, abre los controles del reproductor, selecciona **PiP** y elige el canal IPTV.
+- Pulsa **OK brevemente** sobre la ventana PiP enfocada para intercambiar las pantallas: IPTV pasa a pantalla completa y Plex queda en PiP pausado.
+- Pulsa **OK brevemente** de nuevo para devolver Plex a pantalla completa y reanudarlo.
+- Usa **Arriba / Abajo** para cambiar de canal IPTV mientras la ventana PiP tiene el foco.
+- Mantén **OK** pulsado para editar la posición; utiliza las **flechas** para mover la ventana y pulsa **OK** para confirmar.
+- Pulsa **Atrás** para cancelar la edición o cerrar PiP.
+
+El intercambio conserva las sesiones de reproducción: no es necesario cerrar ni volver a abrir los reproductores.
+
+### Catálogo VOD: navegación, temporadas y progreso
+
+<p align="center"><img src="media/catalogo-vod-2.3.0.jpg" alt="Catálogo VOD con panel de grupos y pósteres" width="920"></p>
+
+- El catálogo separa películas y series y permite recorrer los grupos desde el panel lateral con **Arriba / Abajo**.
+- Pulsa **Derecha** u **OK** sobre un grupo para seleccionarlo.
+- En la cuadrícula de pósteres, utiliza las **flechas** para desplazarte y **OK** para abrir la ficha. **Atrás** devuelve el foco al panel de grupos.
+- En la barra superior, los controles permiten abrir **Búsqueda**, **Ordenación**, **Configuración de grupos/filtros** y **Actualizar catálogo**; selecciónalos con el mando y confirma con **OK**.
+
+<p align="center"><img src="media/ficha-serie-temporadas-2.3.0.jpg" alt="Ficha de serie con selector de temporadas y episodios" width="920"></p>
+
+- En las fichas de series, selecciona temporadas y episodios con las **flechas** y confirma con **OK**.
+- El progreso de reproducción se guarda automáticamente. Los episodios sin terminar pueden aparecer en **Seguir viendo**; al alcanzar el umbral de finalización se marcan como vistos.
+- Las acciones de temporada permiten **Marcar como visto** o **Marcar como no visto** desde las opciones disponibles en la ficha.
+- Cuando aparece el aviso del siguiente episodio, pulsa **OK** para reproducirlo o **Atrás** para cerrar el aviso.
+
+### Marcadores y avisos de fútbol
+
+Los marcadores combinan API-Football como fuente principal, Football-Data.org como fuente complementaria y ESPN como fuente adicional sin clave.
+
+<p align="center"><img src="media/marcadores-futbol-2.3.0.jpg" alt="Centro de resultados y marcadores de fútbol" width="920"></p>
+
+**Activación y configuración**
+
+1. Entra en **Ajustes IPTV → Deportes → Marcadores de fútbol**.
+2. Activa **Activar marcadores** e introduce la clave de API-Football en **Clave API-Football**.
+3. Utiliza **Comprobar conexión API** y **Probar partidos en directo** para verificar la configuración.
+4. Si quieres utilizar la fuente complementaria, introduce también la clave en **Clave Football-Data.org** y pulsa **Comprobar Football-Data.org**.
+5. ESPN puede activarse con **Activar ESPN**; no requiere clave.
+
+**Cómo obtener las claves**
+
+- **API-Football:** crea una cuenta o inicia sesión en [dashboard.api-football.com/register](https://dashboard.api-football.com/register). En el panel, entra en **Account → My Access**, copia tu API key y pégala en **Clave API-Football**. El plan gratuito tiene límites de uso que pueden cambiar; consulta las condiciones vigentes de tu cuenta.
+- **Football-Data.org:** regístrate en [football-data.org/client/register](https://www.football-data.org/client/register). Copia la clave que se facilita al completar el registro e introdúcela en **Clave Football-Data.org**. Las competiciones y llamadas disponibles dependen del plan contratado.
+
+Las claves se almacenan protegidas en el dispositivo y no se incluyen en las copias de seguridad portátiles. Tras reinstalar la aplicación puede ser necesario introducirlas de nuevo.
+
+<p align="center"><img src="media/ajustes-deportes-2.3.0.jpg" alt="Configuración de Deportes y marcadores en Ajustes IPTV" width="920"></p>
+
+- Configura los deportes y competiciones que quieres mostrar desde los ajustes de **Deportes** y **Competiciones favoritas**.
+- En el centro de resultados, mantén pulsado **MENÚ** para acceder a la selección de competiciones favoritas.
+- Desplázate por jornadas y partidos con las **flechas** y utiliza **OK** para abrir o seleccionar las opciones disponibles.
+- En **Avisos de goles** puedes activar las notificaciones y elegir en qué pantallas se muestran.
+- Los diagnósticos de las fuentes deportivas permiten revisar la conexión, los datos de los partidos y los avisos procesados.
+
+### Eventos deportivos en Discover
+
+<p align="center"><img src="media/deportes-discover-2.3.0.jpg" alt="Fila de próximos eventos deportivos en Discover" width="920"></p>
+
+La fila de eventos deportivos muestra encuentros en directo y próximos con sus tarjetas, horarios e información disponible. Al seleccionar un evento en directo se accede al canal asociado, respetando las prioridades de IPTV.
+
+---
+
+## Versión 2.2.0 — Deportes en Discover, PiP y mejoras de IPTV
 
 - **Deportes en Discover:** eventos en directo y próximos, con pósteres, selección de deportes, horizonte de hasta siete días, recordatorios e información de fuentes.
 - **PiP IPTV:** dos canales y control de foco, audio y posición mediante el mando.

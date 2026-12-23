@@ -1,5 +1,34 @@
 # Changelog — Plezy Vision
 
+## 2.3.0 — 24 de diciembre de 2026
+
+### PiP entre Plex y TV en vivo
+- Intercambio de pantalla entre Plex y un canal IPTV sin cerrar las sesiones de reproducción.
+- Gestión coordinada de foco, audio y pausa/reanudación de Plex al intercambiar las ventanas.
+- Cambio de canal IPTV desde PiP y edición de la posición con el mando.
+
+### Catálogo VOD
+- Mejoras de navegación por grupos, pósteres, temporadas y episodios con mando a distancia.
+- Acciones para marcar temporadas como vistas o no vistas.
+- Conservación y presentación del progreso de reproducción y mejoras en «Seguir viendo».
+- Mejoras en los avisos para reproducir el siguiente episodio.
+
+### Marcadores y fútbol
+- Integración de API-Football, Football-Data.org y ESPN para resultados y datos deportivos.
+- Configuración de claves API, comprobaciones de conexión y herramientas de diagnóstico.
+- Competiciones favoritas y avisos de goles configurables por pantalla.
+- Documentación de registro y obtención de claves de los proveedores.
+
+### Documentación
+- Guía ampliada de navegación con el mando y capturas del catálogo VOD, deportes, marcadores y PiP.
+
+### Compatibilidad
+- APK ARM32 (armeabi-v7a), firmado con la clave habitual para actualizar la instalación anterior.
+- La disponibilidad de resultados deportivos depende de las claves, los planes y los límites de cada proveedor.
+
+Gracias a [David dobleM](https://github.com/davidmuma) por su EPG y a [edde746](https://github.com/edde746/plezy) por el proyecto original.
+
+
 ## 2.2.0 — 11 de diciembre de 2026
 
 ### Deportes en Discover — novedad destacada
