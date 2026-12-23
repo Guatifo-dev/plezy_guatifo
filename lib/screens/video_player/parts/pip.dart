@@ -46,9 +46,29 @@ extension _VideoPlayerPipMethods on VideoPlayerScreenState {
       if (!mounted || generation != _visionIptvPipGeneration) return null;
       if (call.method == 'focusRequested') {
         if (call.arguments == generation) {
-          // Mute Plex first; the native PiP player starts its audio only after
-          // this acknowledgement, preserving the no-overlap guarantee.
+          final currentPlayer = player;
+          final shouldResumePlex = currentPlayer?.state.playing == true;
+          _visionIptvPipResumePlexOnUnfocus = shouldResumePlex;
+
+          // Mute Plex before pausing it. The native PiP player enables its
+          // audio only after this acknowledgement, so the two audio streams
+          // can never overlap while focus changes.
           _setIptvPipAudio(true);
+          if (shouldResumePlex && currentPlayer != null) {
+            try {
+              await _pauseWithPlaybackIntent(currentPlayer);
+            } catch (error, stackTrace) {
+              _visionIptvPipResumePlexOnUnfocus = false;
+              _setIptvPipAudio(false);
+              appLogger.w('Could not pause Plex while entering IPTV PiP focus', error: error, stackTrace: stackTrace);
+              return false;
+            }
+            if (!mounted || generation != _visionIptvPipGeneration || player != currentPlayer) {
+              _visionIptvPipResumePlexOnUnfocus = false;
+              _setIptvPipAudio(false);
+              return false;
+            }
+          }
           return true;
         }
         return false;
@@ -75,7 +95,8 @@ extension _VideoPlayerPipMethods on VideoPlayerScreenState {
           if (mounted) _screenFocusNode.requestFocus();
         }());
       } else if (call.method == 'focusReleased') {
-        _screenFocusNode.requestFocus();
+        await _resumePlexAfterIptvPipFocus();
+        if (mounted) _screenFocusNode.requestFocus();
       } else if (call.method == 'ready') {
         _visionIptvPipDeadline?.cancel();
         _visionIptvPipDeadline = null;
@@ -83,6 +104,7 @@ extension _VideoPlayerPipMethods on VideoPlayerScreenState {
         _setPlayerState(() {});
       } else if (call.method == 'failed') {
         _setIptvPipAudio(false);
+        await _resumePlexAfterIptvPipFocus();
         _visionIptvPipDeadline?.cancel();
         _visionIptvPipDeadline = null;
         _visionIptvPipActive = false;
@@ -168,13 +190,15 @@ extension _VideoPlayerPipMethods on VideoPlayerScreenState {
   }
 
   Future<void> _closeIptvPip() async {
-    _setIptvPipAudio(false);
     _visionIptvPipGeneration++;
     _visionIptvPipDeadline?.cancel();
     _visionIptvPipDeadline = null;
     try {
       await _visionIptvPipNative.invokeMethod<void>('close');
     } catch (_) {}
+    // Close the PiP audio source before restoring Plex volume and playback.
+    _setIptvPipAudio(false);
+    await _resumePlexAfterIptvPipFocus();
     _visionIptvPipNative.setMethodCallHandler(null);
     _visionIptvPipActive = false;
     _visionIptvPipZapChannels = <Map<String, dynamic>>[];
@@ -183,8 +207,21 @@ extension _VideoPlayerPipMethods on VideoPlayerScreenState {
     if (mounted) _setPlayerState(() {});
   }
 
+  Future<void> _resumePlexAfterIptvPipFocus() async {
+    if (!_visionIptvPipResumePlexOnUnfocus) return;
+    _visionIptvPipResumePlexOnUnfocus = false;
+    final currentPlayer = player;
+    if (!mounted || currentPlayer == null) return;
+    try {
+      await _playWithPlaybackIntent(currentPlayer);
+    } catch (error, stackTrace) {
+      appLogger.w('Could not resume Plex after leaving IPTV PiP focus', error: error, stackTrace: stackTrace);
+    }
+  }
+
   void _disposeVisionIptvPip() {
     _setIptvPipAudio(false);
+    _visionIptvPipResumePlexOnUnfocus = false;
     _visionIptvPipGeneration++;
     _visionIptvPipDeadline?.cancel();
     _visionIptvPipDeadline = null;
