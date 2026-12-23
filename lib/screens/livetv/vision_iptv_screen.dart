@@ -7954,23 +7954,31 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
     }finally{_pipControlBusy=false;}
   }
   KeyEventResult? _pipKey(KeyEvent event){
-    final key=event.logicalKey;
+    return _pipHandleKey(
+      event.logicalKey,
+      down:event is KeyDownEvent,
+      up:event is KeyUpEvent,
+      repeat:event is KeyRepeatEvent,
+    );
+  }
+  KeyEventResult? _pipHandleKey(LogicalKeyboardKey key,{required bool down,required bool up,required bool repeat}){
     final ok=key==LogicalKeyboardKey.select||key==LogicalKeyboardKey.enter||key==LogicalKeyboardKey.numpadEnter;
     final back=key==LogicalKeyboardKey.goBack||key==LogicalKeyboardKey.escape||key==LogicalKeyboardKey.browserBack;
-    final left=key==LogicalKeyboardKey.arrowLeft,right=key==LogicalKeyboardKey.arrowRight,up=key==LogicalKeyboardKey.arrowUp,down=key==LogicalKeyboardKey.arrowDown;
+    final left=key==LogicalKeyboardKey.arrowLeft,right=key==LogicalKeyboardKey.arrowRight,upKey=key==LogicalKeyboardKey.arrowUp,downKey=key==LogicalKeyboardKey.arrowDown;
     if(_pipMoving){
-      if(ok){if(event is KeyUpEvent){if(_pipLong){_pipLong=false;_pipOkDown=false;}else _pipMoveEnd(save:true);}return KeyEventResult.handled;}
-      if(back){if(event is KeyUpEvent)_pipMoveEnd(save:false);return KeyEventResult.handled;}
-      if(left||right||up||down){if(event is KeyDownEvent){setState(()=>_pipCorner=left?_pipCorner&2:right?(_pipCorner&2)|1:up?_pipCorner&1:(_pipCorner&1)|2);unawaited(_pipDecoration());}return KeyEventResult.handled;}
+      if(ok){if(up){if(_pipLong){_pipLong=false;_pipOkDown=false;}else _pipMoveEnd(save:true);}return KeyEventResult.handled;}
+      if(back){if(up)_pipMoveEnd(save:false);return KeyEventResult.handled;}
+      if(left||right||upKey||downKey){if(down||repeat){setState(()=>_pipCorner=left?_pipCorner&2:right?(_pipCorner&2)|1:upKey?_pipCorner&1:(_pipCorner&1)|2);unawaited(_pipDecoration());}return KeyEventResult.handled;}
       return KeyEventResult.handled;
     }
     if(ok&&_pipAudio){
-      if(event is KeyDownEvent){_pipOkDown=true;_pipLong=false;_pipOkHold?.cancel();_pipOkHold=Timer(const Duration(milliseconds:500),(){if(mounted&&_pipOkDown&&_pipAudio&&_pipChannel!=null){setState((){_pipLong=true;_pipMoving=true;_pipOriginalCorner=_pipCorner;_showName=false;});unawaited(_pipDecoration());}});}
-      if(event is KeyUpEvent){_pipOkHold?.cancel();final short=_pipOkDown&&!_pipLong;_pipOkDown=false;_pipLong=false;if(short&&!_pipControlBusy&&!_pipBusy){_pipControlBusy=true;unawaited(_pipAction(3).whenComplete(()=>_pipControlBusy=false));}}
+      if(down&&!repeat){_pipOkDown=true;_pipLong=false;_pipOkHold?.cancel();_pipOkHold=Timer(const Duration(milliseconds:500),(){if(mounted&&_pipOkDown&&_pipAudio&&_pipChannel!=null){setState((){_pipLong=true;_pipMoving=true;_pipOriginalCorner=_pipCorner;_showName=false;});unawaited(_pipDecoration());}});}
+      if(up){_pipOkHold?.cancel();final short=_pipOkDown&&!_pipLong;_pipOkDown=false;_pipLong=false;if(short&&!_pipControlBusy&&!_pipBusy){_pipControlBusy=true;unawaited(_pipAction(3).whenComplete(()=>_pipControlBusy=false));}}
       return KeyEventResult.handled;
     }
-    if(left||right){if(event is KeyDownEvent&&!_pipControlBusy){_pipControlBusy=true;_timer?.cancel();setState(()=>_showName=false);unawaited(_pipFocus(!_pipAudio).whenComplete(()=>_pipControlBusy=false));}return KeyEventResult.handled;}
-    if(up||down){if(event is KeyDownEvent)unawaited(_pipZap(up?1:-1));return KeyEventResult.handled;}
+    if(left||right){if(down&&!repeat&&!_pipControlBusy){_pipControlBusy=true;_timer?.cancel();setState(()=>_showName=false);unawaited(_pipFocus(!_pipAudio).whenComplete(()=>_pipControlBusy=false));}return KeyEventResult.handled;}
+    if(upKey||downKey){if(down||repeat)unawaited(_pipZap(upKey?1:-1));return KeyEventResult.handled;}
+    if(back&&_pipAudio){if(up)_pipFocus(false);return KeyEventResult.handled;}
     return null;
   }
   bool _pipAllowed(_Channel source,{_Channel? primary}){
@@ -8045,7 +8053,28 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
     if(!mounted||_closing!=null||_backgrounded)return;
     final generation=++_pipGeneration;
     _pipNative.setMethodCallHandler((call)async{
-      if(!mounted||call.arguments!=_pipGeneration)return;
+      if(!mounted)return;
+      if(call.method=='key'){
+        final args=call.arguments;
+        if(args is! Map||args['generation']!=_pipGeneration)return;
+        final code=args['keyCode'] as int? ?? -1;
+        final key=switch(code){
+          19=>LogicalKeyboardKey.arrowUp,
+          20=>LogicalKeyboardKey.arrowDown,
+          21=>LogicalKeyboardKey.arrowLeft,
+          22=>LogicalKeyboardKey.arrowRight,
+          23||66||160=>LogicalKeyboardKey.select,
+          4||111=>LogicalKeyboardKey.goBack,
+          82=>LogicalKeyboardKey.contextMenu,
+          _=>LogicalKeyboardKey.none,
+        };
+        if(key!=LogicalKeyboardKey.none){
+          final action=args['action'] as int? ?? -1;
+          _pipHandleKey(key,down:action==0,up:action==1,repeat:(args['repeatCount'] as int? ?? 0)>0);
+        }
+        return;
+      }
+      if(call.arguments!=_pipGeneration)return;
       if(call.method=='ready'){_pipDeadline?.cancel();setState(()=>_pipBusy=false);}
       if(call.method=='failed'){await _closeInternalPip();if(mounted)_tsNotify('No se pudo reproducir el canal PiP');}
     });
