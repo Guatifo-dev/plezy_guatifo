@@ -34,6 +34,7 @@ internal class VisionIptvPip(private val activity: Activity) {
     // 0=top-left, 1=top-right, 2=bottom-left, 3=bottom-right.
     private var corner = 1
     private var positioning = false
+    private var focused = false
     private var focusColor = Color.WHITE
     private var large = false
     private var selectedSource = "plex"
@@ -63,7 +64,7 @@ internal class VisionIptvPip(private val activity: Activity) {
             setColor(Color.TRANSPARENT)
             setStroke(
                 (activity.resources.displayMetrics.density * 3).toInt().coerceAtLeast(2),
-                if (positioning) focusColor else if (selectedSource == "iptv") 0xFFFFB347.toInt() else Color.WHITE
+                if (positioning || focused) focusColor else if (selectedSource == "iptv") 0xFFFFB347.toInt() else Color.WHITE
             )
         }
         controlsHint?.text = if (positioning) {
@@ -99,63 +100,13 @@ internal class VisionIptvPip(private val activity: Activity) {
         updateDecoration()
     }
 
-    /** Called before Flutter dispatch so PiP owns remote navigation while visible. */
-    fun handleActivityKey(event: KeyEvent): Boolean {
-        if (player == null || overlay == null) return false
-        val key = event.keyCode
-        if (key == KeyEvent.KEYCODE_DPAD_CENTER || key == KeyEvent.KEYCODE_ENTER ||
-            key == KeyEvent.KEYCODE_NUMPAD_ENTER) {
-            if (event.action == KeyEvent.ACTION_DOWN) {
-                if (event.repeatCount == 0) okDownAt = event.downTime
-                if (positioning) return true
-                if (event.eventTime - okDownAt >= 550L) enterPositioning()
-                return true
-            }
-            if (event.action == KeyEvent.ACTION_UP) {
-                if (!positioning && okDownAt > 0L && event.eventTime - okDownAt >= 550L) enterPositioning()
-                okDownAt = 0L
-                return true
-            }
-            return true
-        }
-        if (event.action != KeyEvent.ACTION_DOWN && event.action != KeyEvent.ACTION_UP) return false
-        if (event.action == KeyEvent.ACTION_UP) {
-            return key == KeyEvent.KEYCODE_DPAD_LEFT || key == KeyEvent.KEYCODE_DPAD_RIGHT ||
-                key == KeyEvent.KEYCODE_DPAD_UP || key == KeyEvent.KEYCODE_DPAD_DOWN ||
-                key == KeyEvent.KEYCODE_BACK || key == KeyEvent.KEYCODE_ESCAPE ||
-                key == KeyEvent.KEYCODE_MENU
-        }
-        if (event.repeatCount > 0 && key != KeyEvent.KEYCODE_BACK && key != KeyEvent.KEYCODE_ESCAPE &&
-            key != KeyEvent.KEYCODE_MENU) return true
-        when (key) {
-            KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_DPAD_RIGHT -> {
-                if (positioning) {
-                    corner = if (key == KeyEvent.KEYCODE_DPAD_LEFT) (corner + 3) % 4 else (corner + 1) % 4
-                    updateDecoration()
-                } else {
-                    selectSource(if (key == KeyEvent.KEYCODE_DPAD_LEFT) "plex" else "iptv")
-                }
-                return true
-            }
-            KeyEvent.KEYCODE_DPAD_UP, KeyEvent.KEYCODE_DPAD_DOWN -> {
-                if (positioning) {
-                    large = key == KeyEvent.KEYCODE_DPAD_UP
-                    updateDecoration()
-                }
-                return true
-            }
-            KeyEvent.KEYCODE_BACK, KeyEvent.KEYCODE_ESCAPE -> {
-                if (positioning) leavePositioning()
-                else events?.invokeMethod("closeRequested", currentGeneration)
-                return true
-            }
-            KeyEvent.KEYCODE_MENU -> {
-                events?.invokeMethod("closeRequested", currentGeneration)
-                return true
-            }
-        }
-        return false
-    }
+    /**
+     * Directional keys belong to the Flutter TV focus handler. Consuming them here
+     * prevents _pipKey from receiving them, so Plex keeps reacting to the remote.
+     * Native only owns the keys while Flutter has explicitly entered positioning
+     * through the channel; the Flutter handler already handles that state itself.
+     */
+    fun handleActivityKey(event: KeyEvent): Boolean = false
 
     fun register(messenger: BinaryMessenger) {
         events = MethodChannel(messenger, "com.plezy/vision_internal_pip")
@@ -173,8 +124,15 @@ internal class VisionIptvPip(private val activity: Activity) {
                         result.success(true)
                     }
                     "close" -> { close(); result.success(null) }
-                    "focus" -> { enterPositioning(); result.success(true) }
-                    "unfocus" -> { leavePositioning(); result.success(null) }
+                    "focus" -> { focused = true; enterPositioning(); result.success(true) }
+                    "unfocus" -> { leavePositioning(); focused = false; updateDecoration(); result.success(null) }
+                    "audio" -> {
+                        val enabled = call.argument<Boolean>("enabled") == true
+                        focused = enabled
+                        player?.volume = if (enabled) 1f else 0f
+                        updateDecoration()
+                        result.success(null)
+                    }
                     "visible" -> { overlay?.visibility = if (call.argument<Boolean>("value") == true) View.VISIBLE else View.INVISIBLE; result.success(null) }
                     "source" -> { selectSource(call.argument<String>("value") ?: "plex"); result.success(null) }
                     "activateSource" -> {
@@ -188,6 +146,7 @@ internal class VisionIptvPip(private val activity: Activity) {
                     "decoration" -> {
                         corner = (call.argument<Int>("corner") ?: corner).coerceIn(0, 3)
                         positioning = call.argument<Boolean>("moving") == true
+                        focused = call.argument<Boolean>("focused") ?: focused
                         focusColor = call.argument<Int>("focusColor") ?: focusColor
                         updateDecoration()
                         result.success(null)
@@ -207,6 +166,7 @@ internal class VisionIptvPip(private val activity: Activity) {
         selectedSource = "plex"
         large = false
         positioning = false
+        focused = false
         require(url.startsWith("http://") || url.startsWith("https://"))
         val root = activity.findViewById<FrameLayout>(android.R.id.content)
         val frame = FrameLayout(activity).apply { setBackgroundColor(Color.BLACK); isClickable = false; isFocusable = false }
@@ -291,6 +251,7 @@ internal class VisionIptvPip(private val activity: Activity) {
         controlsHint = null
         videoTexture = null
         positioning = false
+        focused = false
         selectedSource = "plex"
         large = false
         videoAspect = 16f / 9f
