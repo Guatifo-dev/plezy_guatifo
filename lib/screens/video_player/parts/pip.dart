@@ -96,8 +96,19 @@ extension _VideoPlayerPipMethods on VideoPlayerScreenState {
               }
             }
           } else {
-            // Plex was paused when IPTV PiP received focus. PixelCopy captures
-            // that exact frame; the native player session itself stays alive.
+            // Enforce the media hand-off at the exact moment Plex enters PiP.
+            // Do not rely only on focusRequested: that callback can have run
+            // earlier, or its playback state can be stale during rapid swaps.
+            final currentPlayer = player;
+            if (currentPlayer != null) {
+              _visionIptvPipResumePlexOnUnfocus = true;
+              await _setIptvPipAudio(true);
+              await _pausePlexAndConfirmForIptvPip(currentPlayer);
+            }
+            // Explicitly enable the native IPTV decoder's audio output too;
+            // muting Plex alone does not guarantee IPTV is audible.
+            await _visionIptvPipNative.invokeMethod<void>('audio', {'enabled': true});
+            if (!mounted || generation != _visionIptvPipGeneration) return false;
             final applied = await _visionIptvPipNative.invokeMethod<bool>('swap');
             if (applied != true || !mounted || generation != _visionIptvPipGeneration) return false;
             _visionIptvPipSwapped = true;
@@ -234,6 +245,20 @@ extension _VideoPlayerPipMethods on VideoPlayerScreenState {
         if (!release.isCompleted) release.complete();
       }
     }();
+  }
+
+  /// Pause Plex immediately before its frame is captured for the IPTV swap.
+  /// Verify mpv's native pause property rather than trusting a possibly stale
+  /// Flutter playback snapshot; otherwise the frozen PiP can hide live audio.
+  Future<void> _pausePlexAndConfirmForIptvPip(Player currentPlayer) async {
+    await _pauseWithPlaybackIntent(currentPlayer);
+    for (var attempt = 0; attempt < 8; attempt++) {
+      final pauseState = await currentPlayer.getProperty('pause');
+      final normalized = pauseState?.trim().toLowerCase();
+      if (normalized == 'yes' || normalized == 'true' || normalized == '1') return;
+      await Future<void>.delayed(const Duration(milliseconds: 75));
+    }
+    throw StateError('Plex did not confirm the paused state before entering IPTV PiP');
   }
 
   Future<void> _setIptvPipAudio(bool enabled) {
