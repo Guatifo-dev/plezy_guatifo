@@ -445,11 +445,11 @@ class MediaContextMenuState extends State<MediaContextMenu> {
       position = renderBox.localToGlobal(Offset.zero, ancestor: overlay);
     }
 
-    // On TV, anchor IPTV episode actions to the poster rather than opening
+    // On TV, anchor IPTV episode/season watch actions to the poster rather than opening
     // the generic bottom sheet. Lift the popup so it does not cover the
     // watched-state toast shown immediately after the selection.
     final menuEntries = _menuEntries(menuActions);
-    final selected = isLocalIptvEpisode && PlatformDetector.isTV()
+    final selected = isLocalIptvWatchOnlyItem && PlatformDetector.isTV()
         ? await showAppMenu<String>(
             this.context,
             entries: menuEntries,
