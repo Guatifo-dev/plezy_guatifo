@@ -5,6 +5,8 @@ import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
 import android.view.Gravity
 import android.view.KeyEvent
+import android.os.Handler
+import android.os.Looper
 import android.view.TextureView
 import android.view.View
 import android.widget.FrameLayout
@@ -41,6 +43,16 @@ internal class VisionIptvPip(private val activity:Activity){
     private var controlsHint:TextView?=null
     private var videoTexture:TextureView?=null
     private var videoAspect=16f/9f
+    private var showControlsHint=false
+    private var originalCorner=1
+    private var okDown=false
+    private var okLong=false
+    private val keyHandler=Handler(Looper.getMainLooper())
+    private val okHold=Runnable{
+        if(okDown&&focused&&!moving){
+            okLong=true;moving=true;originalCorner=corner;updateDecoration()
+        }
+    }
     private fun updateDecoration(){
         val frame=overlay?:return
         val root=frame.parent as? FrameLayout?:return
@@ -54,22 +66,31 @@ internal class VisionIptvPip(private val activity:Activity){
         val fitHeight=minOf(params.height,(width/videoAspect).toInt()).coerceAtLeast(1)
         videoTexture?.layoutParams=FrameLayout.LayoutParams(fitWidth,fitHeight,Gravity.CENTER)
         border?.background=GradientDrawable().apply{setColor(Color.TRANSPARENT);setStroke((activity.resources.displayMetrics.density*3).toInt().coerceAtLeast(2),if(focused||moving)focusColor else Color.WHITE)}
-        controlsHint?.let { hint ->
-            hint.text="OK: audio IPTV  ·  ←/→: mover  ·  ↑/↓: tamaño  ·  Atrás: salir  ·  Menú: cerrar"
-            val hintGravity=(if(corner%2==0)Gravity.LEFT else Gravity.RIGHT) or (if(corner<2)Gravity.TOP else Gravity.BOTTOM)
-            val hintParams=FrameLayout.LayoutParams(width,-2,hintGravity)
-            val adjacent=y+params.height+(activity.resources.displayMetrics.density*8).toInt()
-            if(corner<2) hintParams.setMargins(x,adjacent,x,y)
-            else hintParams.setMargins(x,y,x,adjacent)
-            hint.layoutParams=hintParams
-            hint.visibility=if(focused)View.VISIBLE else View.GONE
-        }
+        controlsHint?.visibility=if(showControlsHint&&moving)View.VISIBLE else View.GONE
     }
     fun hasOverlay():Boolean = overlay != null
+    fun isFocused():Boolean = focused
     fun handleMenuShortcut():Boolean{
         if(overlay==null)return false
-        if(focused)events?.invokeMethod("closeRequested",currentGeneration) else enterFocus()
+        if(focused)events?.invokeMethod("closeRequested",currentGeneration) else requestFocusWithAudio()
         return true
+    }
+    fun handleFocusShortcut():Boolean{
+        if(overlay==null||focused)return false
+        requestFocusWithAudio()
+        return true
+    }
+    private fun requestFocusWithAudio(){
+        val generation=currentGeneration
+        events?.invokeMethod("focusRequested",generation,object:MethodChannel.Result{
+            override fun success(result:Any?){
+                if(result==true&&overlay!=null&&currentGeneration==generation){
+                    enterFocus();audioEnabled=true;player?.volume=1f;updateDecoration()
+                }
+            }
+            override fun error(code:String,message:String?,details:Any?){}
+            override fun notImplemented(){}
+        })
     }
     private fun enterFocus(){
         val frame=overlay?:return
@@ -77,20 +98,68 @@ internal class VisionIptvPip(private val activity:Activity){
     }
     private fun leaveFocus(){
         val frame=overlay?:return
+        keyHandler.removeCallbacks(okHold);okDown=false;okLong=false
         val hadAudio=audioEnabled
         audioEnabled=false;player?.volume=0f;focused=false
         if(hadAudio)events?.invokeMethod("audioChanged",mapOf("generation" to currentGeneration,"enabled" to false))
         frame.clearFocus();frame.isFocusable=false;frame.isFocusableInTouchMode=false
         updateDecoration();events?.invokeMethod("focusReleased",currentGeneration)
     }
-    private fun handleFocusedKey(keyCode:Int):Boolean{
+    private fun saveCorner(){
+        activity.getSharedPreferences("FlutterSharedPreferences",Activity.MODE_PRIVATE)
+            .edit().putInt("flutter.vision_iptv_pip_corner",corner).apply()
+    }
+    private fun handleFocusedKey(keyCode:Int,event:KeyEvent):Boolean{
+        val ok=keyCode==KeyEvent.KEYCODE_DPAD_CENTER||keyCode==KeyEvent.KEYCODE_ENTER||keyCode==KeyEvent.KEYCODE_NUMPAD_ENTER
+        if(ok){
+            if(event.action==KeyEvent.ACTION_DOWN){
+                if(!okDown){
+                    okDown=true;okLong=false
+                    if(!moving)keyHandler.postDelayed(okHold,500L)
+                }
+                return true
+            }
+            if(event.action==KeyEvent.ACTION_UP){
+                keyHandler.removeCallbacks(okHold)
+                if(okDown){
+                    val wasLong=okLong
+                    okDown=false;okLong=false
+                    if(moving&&!wasLong){moving=false;saveCorner();updateDecoration()}
+                }
+                return true
+            }
+            return true
+        }
+        if(event.action!=KeyEvent.ACTION_DOWN&&event.action!=KeyEvent.ACTION_UP)return true
+        if(keyCode==KeyEvent.KEYCODE_MENU){
+            if(event.action==KeyEvent.ACTION_UP)events?.invokeMethod("closeRequested",currentGeneration)
+            return true
+        }
+        if(keyCode==KeyEvent.KEYCODE_BACK||keyCode==KeyEvent.KEYCODE_ESCAPE){
+            if(event.action==KeyEvent.ACTION_UP){
+                if(moving){corner=originalCorner;moving=false;updateDecoration()}
+                else leaveFocus()
+            }
+            return true
+        }
+        if(moving){
+            if(event.action==KeyEvent.ACTION_DOWN){
+                when(keyCode){
+                    KeyEvent.KEYCODE_DPAD_LEFT->corner=corner and 2
+                    KeyEvent.KEYCODE_DPAD_RIGHT->corner=(corner and 2) or 1
+                    KeyEvent.KEYCODE_DPAD_UP->corner=corner and 1
+                    KeyEvent.KEYCODE_DPAD_DOWN->corner=(corner and 1) or 2
+                }
+                updateDecoration()
+            }
+            return true
+        }
         when(keyCode){
-            KeyEvent.KEYCODE_DPAD_CENTER,KeyEvent.KEYCODE_ENTER,KeyEvent.KEYCODE_NUMPAD_ENTER->{audioEnabled=!audioEnabled;player?.volume=if(audioEnabled)1f else 0f;events?.invokeMethod("audioChanged",mapOf("generation" to currentGeneration,"enabled" to audioEnabled));updateDecoration();return true}
-            KeyEvent.KEYCODE_DPAD_LEFT->{corner=(corner+3)%4;updateDecoration();return true}
-            KeyEvent.KEYCODE_DPAD_RIGHT->{corner=(corner+1)%4;updateDecoration();return true}
-            KeyEvent.KEYCODE_DPAD_UP,KeyEvent.KEYCODE_DPAD_DOWN->{large=!large;updateDecoration();return true}
-            KeyEvent.KEYCODE_MENU->{events?.invokeMethod("closeRequested",currentGeneration);return true}
-            KeyEvent.KEYCODE_BACK,KeyEvent.KEYCODE_ESCAPE->{leaveFocus();return true}
+            KeyEvent.KEYCODE_DPAD_LEFT,KeyEvent.KEYCODE_DPAD_RIGHT->{if(event.action==KeyEvent.ACTION_DOWN)leaveFocus();return true}
+            KeyEvent.KEYCODE_DPAD_UP,KeyEvent.KEYCODE_DPAD_DOWN->{
+                if(event.action==KeyEvent.ACTION_DOWN)events?.invokeMethod("zapRequested",mapOf("generation" to currentGeneration,"delta" to if(keyCode==KeyEvent.KEYCODE_DPAD_UP)1 else -1))
+                return true
+            }
         }
         return false
     }
@@ -100,11 +169,12 @@ internal class VisionIptvPip(private val activity:Activity){
             try{
                 when(call.method){
                     "open"->{
-                        open(call.argument<String>("url").orEmpty(),call.argument<Boolean>("dash")==true,call.argument<String>("license"),call.argument<String>("licenseUrl"),call.argument<Int>("generation")?:0)
+                        open(call.argument<String>("url").orEmpty(),call.argument<Boolean>("dash")==true,call.argument<String>("license"),call.argument<String>("licenseUrl"),call.argument<Int>("generation")?:0,call.argument<Boolean>("showHint")==true)
                         result.success(true)
                     }
+                    "switch"->{switchSource(call.argument<String>("url").orEmpty(),call.argument<Boolean>("dash")==true,call.argument<String>("license"),call.argument<String>("licenseUrl"),call.argument<Int>("generation")?:0);result.success(null)}
                     "close"->{close();result.success(null)}
-                    "focus"->{enterFocus();result.success(true)}
+                    "focus"->{requestFocusWithAudio();result.success(true)}
                     "unfocus"->{leaveFocus();result.success(null)}
                     "visible"->{overlay?.visibility=if(call.argument<Boolean>("value")==true)View.VISIBLE else View.INVISIBLE;result.success(null)}
                     "audio"->{audioEnabled=call.argument<Boolean>("enabled")==true;player?.volume=if(audioEnabled)1f else 0f;result.success(null)}
@@ -114,9 +184,9 @@ internal class VisionIptvPip(private val activity:Activity){
             }catch(e:Exception){close();result.error("PIP",e.javaClass.simpleName,null)}
         }
     }
-    private fun open(url:String,dash:Boolean,license:String?,licenseUrl:String?,generation:Int){
+    private fun open(url:String,dash:Boolean,license:String?,licenseUrl:String?,generation:Int,showHint:Boolean){
         close()
-        currentGeneration=generation;audioEnabled=false;large=false;focused=false
+        currentGeneration=generation;audioEnabled=false;large=false;focused=false;moving=false;showControlsHint=showHint
         require(url.startsWith("http://")||url.startsWith("https://"))
         val root=activity.findViewById<FrameLayout>(android.R.id.content)
         val frame=FrameLayout(activity).apply{setBackgroundColor(Color.BLACK);isClickable=true;isFocusable=false}
@@ -130,10 +200,19 @@ internal class VisionIptvPip(private val activity:Activity){
         }
         val outline=android.view.View(activity).apply{isClickable=false;isFocusable=false}
         frame.addView(outline,FrameLayout.LayoutParams(-1,-1));border=outline
-        val hint=TextView(activity).apply{ text="OK: audio IPTV  ·  ←/→: mover  ·  ↑/↓: tamaño  ·  Atrás: salir  ·  Menú: cerrar";setTextColor(Color.WHITE);textSize=10f;setBackgroundColor(0xCC000000.toInt());setPadding(8,4,8,4);visibility=View.GONE }
-        controlsHint=hint
-        frame.setOnKeyListener{_,keyCode,event->event.action==KeyEvent.ACTION_DOWN&&focused&&handleFocusedKey(keyCode)}
-        root.addView(frame,params);root.addView(hint,FrameLayout.LayoutParams(-2,-2));overlay=frame;updateDecoration()
+        if(showControlsHint){
+            val hint=TextView(activity).apply{
+                text="Flechas: mover PiP  ·  OK: confirmar  ·  Atrás: cancelar"
+                setTextColor(Color.WHITE);textSize=15f;setBackgroundColor(0xDD000000.toInt())
+                setPadding(16,8,16,8);visibility=View.GONE
+            }
+            controlsHint=hint
+            root.addView(hint,FrameLayout.LayoutParams(-2,-2,Gravity.TOP or Gravity.CENTER_HORIZONTAL).apply{
+                topMargin=(12*activity.resources.displayMetrics.density).toInt()
+            })
+        }
+        frame.setOnKeyListener{_,keyCode,event->focused&&handleFocusedKey(keyCode,event)}
+        root.addView(frame,params);overlay=frame;updateDecoration()
         val p=ExoPlayer.Builder(activity).build()
         player=p
         p.volume=0f
@@ -163,11 +242,30 @@ internal class VisionIptvPip(private val activity:Activity){
         }else p.setMediaItem(item.build())
         p.prepare();p.playWhenReady=true
     }
+    private fun switchSource(url:String,dash:Boolean,license:String?,licenseUrl:String?,generation:Int){
+        if(generation!=currentGeneration||player==null)return
+        require(url.startsWith("http://")||url.startsWith("https://"))
+        val p=player?:return
+        val item=MediaItem.Builder().setUri(url)
+        if(dash)item.setMimeType(MimeTypes.APPLICATION_MPD)
+        if(!license.isNullOrEmpty()||!licenseUrl.isNullOrEmpty()){
+            val drm=MediaItem.DrmConfiguration.Builder(C.CLEARKEY_UUID)
+            if(!licenseUrl.isNullOrEmpty())drm.setLicenseUri(licenseUrl)
+            item.setDrmConfiguration(drm.build())
+        }
+        if(dash&&!license.isNullOrEmpty()){
+            val manager=DefaultDrmSessionManager.Builder().setUuidAndExoMediaDrmProvider(C.CLEARKEY_UUID,FrameworkMediaDrm.DEFAULT_PROVIDER).build(LocalMediaDrmCallback(license.toByteArray(Charsets.UTF_8)))
+            p.setMediaSource(DashMediaSource.Factory(DefaultDataSource.Factory(activity)).setDrmSessionManagerProvider{manager}.createMediaSource(item.build()))
+        }else p.setMediaItem(item.build())
+        p.volume=if(audioEnabled)1f else 0f
+        p.prepare();p.playWhenReady=true
+    }
     fun close(){
+        keyHandler.removeCallbacks(okHold);okDown=false;okLong=false
         val old=player;player=null
         try{old?.release()}catch(_:Exception){}
         overlay?.let{(it.parent as? android.view.ViewGroup)?.removeView(it)}
         controlsHint?.let{(it.parent as? android.view.ViewGroup)?.removeView(it)}
-        overlay=null;border=null;controlsHint=null;videoTexture=null;focused=false;audioEnabled=false;large=false;videoAspect=16f/9f
+        overlay=null;border=null;controlsHint=null;videoTexture=null;focused=false;audioEnabled=false;large=false;moving=false;showControlsHint=false;videoAspect=16f/9f
     }
 }
