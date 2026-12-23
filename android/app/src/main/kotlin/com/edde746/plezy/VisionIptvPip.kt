@@ -257,7 +257,12 @@ internal class VisionIptvPip(private val activity:Activity){
                     "close"->{close();result.success(null)}
                     "focus"->{requestFocusWithAudio();result.success(true)}
                     "unfocus"->{leaveFocus();result.success(null)}
-                    "visible"->{overlay?.visibility=if(call.argument<Boolean>("value")==true)View.VISIBLE else View.INVISIBLE;result.success(null)}
+                    "visible"->{
+                        val visibility=if(call.argument<Boolean>("value")==true)View.VISIBLE else View.INVISIBLE
+                        videoFrame?.visibility=visibility
+                        snapshotFrame?.visibility=visibility
+                        result.success(null)
+                    }
                     "audio"->{audioEnabled=call.argument<Boolean>("enabled")==true;player?.volume=if(audioEnabled)1f else 0f;result.success(null)}
                     "swap"->{swapScreens(result)}
                     "decoration"->{corner=(call.argument<Int>("corner")?:corner).coerceIn(0,3);focused=call.argument<Boolean>("focused")==true;moving=call.argument<Boolean>("moving")==true;focusColor=call.argument<Int>("focusColor")?:focusColor;updateDecoration();result.success(null)}
