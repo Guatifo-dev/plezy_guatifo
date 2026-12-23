@@ -31,7 +31,7 @@ internal class VisionIptvPip(private val activity:Activity){
     private var overlay:FrameLayout?=null
     private var events:MethodChannel?=null
     private var border:android.view.View?=null
-    private var corner=3
+    private var corner=1
     private var focused=false
     private var moving=false
     private var focusColor=Color.WHITE
