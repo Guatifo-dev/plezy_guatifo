@@ -143,7 +143,7 @@ internal class VisionIptvPip(private val activity:Activity){
             return true
         }
         if(moving){
-            if(event.action==KeyEvent.ACTION_DOWN){
+            if(event.action==KeyEvent.ACTION_DOWN&&event.repeatCount==0){
                 when(keyCode){
                     KeyEvent.KEYCODE_DPAD_LEFT->corner=corner and 2
                     KeyEvent.KEYCODE_DPAD_RIGHT->corner=(corner and 2) or 1
@@ -157,7 +157,7 @@ internal class VisionIptvPip(private val activity:Activity){
         when(keyCode){
             KeyEvent.KEYCODE_DPAD_LEFT,KeyEvent.KEYCODE_DPAD_RIGHT->{if(event.action==KeyEvent.ACTION_DOWN)leaveFocus();return true}
             KeyEvent.KEYCODE_DPAD_UP,KeyEvent.KEYCODE_DPAD_DOWN->{
-                if(event.action==KeyEvent.ACTION_DOWN)events?.invokeMethod("zapRequested",mapOf("generation" to currentGeneration,"delta" to if(keyCode==KeyEvent.KEYCODE_DPAD_UP)1 else -1))
+                if(event.action==KeyEvent.ACTION_DOWN&&event.repeatCount==0)events?.invokeMethod("zapRequested",mapOf("generation" to currentGeneration,"delta" to if(keyCode==KeyEvent.KEYCODE_DPAD_UP)1 else -1))
                 return true
             }
         }
