@@ -345,6 +345,8 @@ void main() {
 
   playerTest('the focused OSD Play/Pause control still toggles playback', (tester) async {
     await setNavigationEnabled(false);
+    chrome.show();
+    await tester.pumpAndSettle();
     tester.state<DesktopVideoControlsState>(find.byType(DesktopVideoControls)).requestPlayPauseFocus();
     await tester.pumpAndSettle();
 
