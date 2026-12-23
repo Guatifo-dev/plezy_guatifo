@@ -54,8 +54,22 @@ internal class VisionIptvPip(private val activity:Activity){
         val fitHeight=minOf(params.height,(width/videoAspect).toInt()).coerceAtLeast(1)
         videoTexture?.layoutParams=FrameLayout.LayoutParams(fitWidth,fitHeight,Gravity.CENTER)
         border?.background=GradientDrawable().apply{setColor(Color.TRANSPARENT);setStroke((activity.resources.displayMetrics.density*3).toInt().coerceAtLeast(2),if(focused||moving)focusColor else Color.WHITE)}
-        controlsHint?.text="OK: audio IPTV ${if(audioEnabled)"activado" else "desactivado"}  ·  ←/→: mover  ·  ↑/↓: tamaño  ·  Atrás: salir  ·  Menú: cerrar"
-        controlsHint?.visibility=if(focused)View.VISIBLE else View.GONE
+        controlsHint?.let { hint ->
+            hint.text="OK: audio IPTV  ·  ←/→: mover  ·  ↑/↓: tamaño  ·  Atrás: salir  ·  Menú: cerrar"
+            val hintGravity=(if(corner%2==0)Gravity.LEFT else Gravity.RIGHT) or (if(corner<2)Gravity.TOP else Gravity.BOTTOM)
+            val hintParams=FrameLayout.LayoutParams(width,-2,hintGravity)
+            val adjacent=y+params.height+(activity.resources.displayMetrics.density*8).toInt()
+            if(corner<2) hintParams.setMargins(x,adjacent,x,y)
+            else hintParams.setMargins(x,y,x,adjacent)
+            hint.layoutParams=hintParams
+            hint.visibility=if(focused)View.VISIBLE else View.GONE
+        }
+    }
+    fun hasOverlay():Boolean = overlay != null
+    fun handleMenuShortcut():Boolean{
+        if(overlay==null)return false
+        if(focused)events?.invokeMethod("closeRequested",currentGeneration) else enterFocus()
+        return true
     }
     private fun enterFocus(){
         val frame=overlay?:return
@@ -117,9 +131,9 @@ internal class VisionIptvPip(private val activity:Activity){
         val outline=android.view.View(activity).apply{isClickable=false;isFocusable=false}
         frame.addView(outline,FrameLayout.LayoutParams(-1,-1));border=outline
         val hint=TextView(activity).apply{ text="OK: audio IPTV  ·  ←/→: mover  ·  ↑/↓: tamaño  ·  Atrás: salir  ·  Menú: cerrar";setTextColor(Color.WHITE);textSize=10f;setBackgroundColor(0xCC000000.toInt());setPadding(8,4,8,4);visibility=View.GONE }
-        frame.addView(hint,FrameLayout.LayoutParams(-1,-2,Gravity.TOP));controlsHint=hint
+        controlsHint=hint
         frame.setOnKeyListener{_,keyCode,event->event.action==KeyEvent.ACTION_DOWN&&focused&&handleFocusedKey(keyCode)}
-        root.addView(frame,params);overlay=frame;updateDecoration()
+        root.addView(frame,params);root.addView(hint,FrameLayout.LayoutParams(-2,-2));overlay=frame;updateDecoration()
         val p=ExoPlayer.Builder(activity).build()
         player=p
         p.volume=0f
@@ -153,6 +167,7 @@ internal class VisionIptvPip(private val activity:Activity){
         val old=player;player=null
         try{old?.release()}catch(_:Exception){}
         overlay?.let{(it.parent as? android.view.ViewGroup)?.removeView(it)}
+        controlsHint?.let{(it.parent as? android.view.ViewGroup)?.removeView(it)}
         overlay=null;border=null;controlsHint=null;videoTexture=null;focused=false;audioEnabled=false;large=false;videoAspect=16f/9f
     }
 }
