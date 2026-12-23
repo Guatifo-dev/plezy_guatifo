@@ -607,7 +607,7 @@ void main() {
       await press(tester, LogicalKeyboardKey.enter);
 
       expect(player.state.position, const Duration(seconds: 45));
-      expect(toggles, 0, reason: 'the binding outranks the Select toggle');
+      expect(toggles, 0, reason: 'the skip binding outranks the OSD reveal');
     });
 
     playerTest('rebinding the skip gives Enter back to OSD reveal without toggling', markers: [introMarker], (tester) async {
@@ -696,9 +696,8 @@ void main() {
 
     // Selecting Skip Intro removes the focused button from the tree. The
     // remote must land back on the player surface — otherwise focus falls out
-    // of the controls subtree, the screen node reclaims it, and its self-heal
-    // turns the next Select into a chrome-raise, so pausing takes two presses
-    // (#1890).
+    // of the controls subtree and the screen node reclaims it. The next Select
+    // should then reveal the OSD in one press (#1890).
     playerTest(
       'Select reveals the OSD without toggling after skipping the intro',
       markers: [MediaMarker(id: 1, type: 'intro', startTimeOffset: 10000, endTimeOffset: 45000)],
