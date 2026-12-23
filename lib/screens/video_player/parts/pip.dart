@@ -264,6 +264,8 @@ extension _VideoPlayerPipMethods on VideoPlayerScreenState {
     _setIptvPipAudio(false);
     _visionIptvPipResumePlexOnUnfocus = false;
     _visionIptvPipGeneration++;
+    _visionIptvPipSwapped = false;
+    _visionIptvPipSwapBusy = false;
     _visionIptvPipDeadline?.cancel();
     _visionIptvPipDeadline = null;
     _visionIptvPipNative.setMethodCallHandler(null);
