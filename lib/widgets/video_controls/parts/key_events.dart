@@ -71,11 +71,10 @@ extension _PlexVideoControlsKeyEventMethods on _PlexVideoControlsState {
       return;
     }
     // Skip-Intro is the primary action only while the chrome is down and the
-    // button is the sole affordance on screen; with the OSD up it is a real
-    // focusable control and Select must stay "toggle playback". The skip
-    // binding is the exception: Enter is its default, and on desktop merely
-    // moving the mouse raises the OSD, so otherwise the binding would never
-    // fire over a prompt the viewer can see (#2577).
+    // button is the sole affordance on screen. The skip binding is the
+    // exception: Enter is its default, and on desktop merely moving the mouse
+    // raises the OSD, so otherwise the binding would never fire over a prompt
+    // the viewer can see (#2577).
     if (_isSkipMarkerButtonVisible &&
         (!_showControls || (_keyboardService?.isBoundTo(event, ShortcutAction.skipMarker) ?? false))) {
       _activateSkipMarker();
