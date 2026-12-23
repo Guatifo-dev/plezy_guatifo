@@ -74,7 +74,11 @@ internal class VisionIptvPip(private val activity:Activity){
         params.setMargins(x,y,x,y);frame.layoutParams=params
         if(swapped){
             videoFrame?.layoutParams=FrameLayout.LayoutParams(-1,-1)
-            videoTexture?.layoutParams=FrameLayout.LayoutParams(-1,-1,Gravity.CENTER)
+            val fullWidth=root.width.coerceAtLeast(1)
+            val fullHeight=root.height.coerceAtLeast(1)
+            val fitWidth=minOf(fullWidth,(fullHeight*videoAspect).toInt()).coerceAtLeast(1)
+            val fitHeight=minOf(fullHeight,(fullWidth/videoAspect).toInt()).coerceAtLeast(1)
+            videoTexture?.layoutParams=FrameLayout.LayoutParams(fitWidth,fitHeight,Gravity.CENTER)
         }else{
             val fitWidth=minOf(width,(params.height*videoAspect).toInt()).coerceAtLeast(1)
             val fitHeight=minOf(params.height,(width/videoAspect).toInt()).coerceAtLeast(1)
