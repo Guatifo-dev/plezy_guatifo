@@ -609,9 +609,10 @@ class PlezyActivity : FlutterActivity() {
   private var visionMenuDown: KeyEvent? = null
 
   override fun dispatchKeyEvent(event: KeyEvent): Boolean {
-    // Defer MENU until release so short press still reaches Flutter normally
-    // and a long press never invokes the existing context-menu action.
-    if (event.keyCode == KeyEvent.KEYCODE_MENU && (visionFootballShortcut || visionMenuDown != null)) {
+    // Route MENU to the IPTV PiP overlay when present. A configured football
+    // shortcut keeps priority for long presses; a short press focuses PiP.
+    if (event.keyCode == KeyEvent.KEYCODE_MENU &&
+      (visionFootballShortcut || visionIptvPip?.hasOverlay() == true || visionMenuDown != null)) {
       if (event.action == KeyEvent.ACTION_DOWN) {
         if (event.repeatCount == 0) visionMenuDown = KeyEvent(event)
         return true
@@ -620,11 +621,15 @@ class PlezyActivity : FlutterActivity() {
         val down = visionMenuDown
         visionMenuDown = null
         if (down != null && !event.isCanceled) {
-          if (visionFootballShortcut && event.eventTime - down.eventTime >= 650L) {
+          val longPress = event.eventTime - down.eventTime >= 650L
+          if (visionFootballShortcut && longPress) {
             visionFootballChannel?.invokeMethod("open", null)
-          } else {
+          } else if (visionIptvPip?.handleMenuShortcut() != true) {
+            // Preserve original Flutter handling when no IPTV PiP exists.
             super.dispatchKeyEvent(down)
             super.dispatchKeyEvent(event)
+          } else {
+            Log.i(TAG, "MENU routed to IPTV PiP focus handler")
           }
         }
         return true
