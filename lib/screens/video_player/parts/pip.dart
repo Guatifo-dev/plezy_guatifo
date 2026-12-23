@@ -44,12 +44,29 @@ extension _VideoPlayerPipMethods on VideoPlayerScreenState {
     _visionIptvPipDeadline?.cancel();
     _visionIptvPipNative.setMethodCallHandler((call) async {
       if (!mounted || generation != _visionIptvPipGeneration) return;
+      if (call.method == 'focusRequested') {
+        if (call.arguments == generation) {
+          // Mute Plex first; the native PiP player starts its audio only after
+          // this acknowledgement, preserving the no-overlap guarantee.
+          _setIptvPipAudio(true);
+          return true;
+        }
+        return false;
+      }
       if (call.method == 'audioChanged') {
         final args = call.arguments;
         if (args is Map && args['generation'] == generation) {
           _setIptvPipAudio(args['enabled'] == true);
         }
         return;
+      }
+      if (call.method == 'zapRequested') {
+        final args = call.arguments;
+        if (args is Map && args['generation'] == generation) {
+          final delta = (args['delta'] as num?)?.toInt() ?? 0;
+          if (delta != 0) unawaited(_zapIptvPipChannel(delta));
+        }
+        return true;
       }
       if (call.arguments != generation) return;
       if (call.method == 'closeRequested') {
@@ -87,7 +104,13 @@ extension _VideoPlayerPipMethods on VideoPlayerScreenState {
         'license': selection['license'],
         'licenseUrl': selection['licenseUrl'],
         'generation': generation,
+        'showHint': true,
       });
+      final rawZapChannels = selection['zapChannels'];
+      _visionIptvPipZapChannels = rawZapChannels is List
+          ? rawZapChannels.whereType<Map>().map((item) => Map<String, dynamic>.from(item)).toList()
+          : <Map<String, dynamic>>[];
+      _visionIptvPipZapIndex = (selection['zapIndex'] as num?)?.toInt() ?? -1;
       if (!mounted || generation != _visionIptvPipGeneration) return;
       _visionIptvPipActive = true;
       _setPlayerState(() {});
@@ -96,6 +119,37 @@ extension _VideoPlayerPipMethods on VideoPlayerScreenState {
         await _closeIptvPip();
         if (mounted) showErrorSnackBar(context, 'No se pudo abrir el canal IPTV en PiP');
       }
+    }
+  }
+
+  Future<void> _zapIptvPipChannel(int delta) async {
+    final channels = _visionIptvPipZapChannels;
+    if (_visionIptvPipZapBusy || !_visionIptvPipActive || channels.length < 2) return;
+    _visionIptvPipZapBusy = true;
+    try {
+      final current = _visionIptvPipZapIndex < 0 ? 0 : _visionIptvPipZapIndex;
+      final next = (current + delta + channels.length) % channels.length;
+      final channel = channels[next];
+      var url = channel['url'] as String? ?? '';
+      if (url.isEmpty) return;
+      if (channel['split'] == true) {
+        url = await const MethodChannel('plezy/vision_recording')
+                .invokeMethod<String>('splitUrl', {'url': url}) ??
+            '';
+      }
+      if (url.isEmpty || !mounted) return;
+      await _visionIptvPipNative.invokeMethod<void>('switch', {
+        'url': url,
+        'dash': channel['dash'] == true,
+        'license': channel['license'],
+        'licenseUrl': channel['licenseUrl'],
+        'generation': _visionIptvPipGeneration,
+      });
+      _visionIptvPipZapIndex = next;
+    } catch (_) {
+      if (mounted) showErrorSnackBar(context, 'No se pudo cambiar el canal del PiP');
+    } finally {
+      _visionIptvPipZapBusy = false;
     }
   }
 
@@ -121,6 +175,9 @@ extension _VideoPlayerPipMethods on VideoPlayerScreenState {
     } catch (_) {}
     _visionIptvPipNative.setMethodCallHandler(null);
     _visionIptvPipActive = false;
+    _visionIptvPipZapChannels = <Map<String, dynamic>>[];
+    _visionIptvPipZapIndex = -1;
+    _visionIptvPipZapBusy = false;
     if (mounted) _setPlayerState(() {});
   }
 
@@ -134,6 +191,9 @@ extension _VideoPlayerPipMethods on VideoPlayerScreenState {
       unawaited(_visionIptvPipNative.invokeMethod<void>('close').then<void>((_) {}, onError: (_) {}));
     }
     _visionIptvPipActive = false;
+    _visionIptvPipZapChannels = <Map<String, dynamic>>[];
+    _visionIptvPipZapIndex = -1;
+    _visionIptvPipZapBusy = false;
   }
 
   void _attachPipStateListener() {
