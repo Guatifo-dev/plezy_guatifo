@@ -45,32 +45,33 @@ extension _VideoPlayerPipMethods on VideoPlayerScreenState {
     _visionIptvPipNative.setMethodCallHandler((call) async {
       if (!mounted || generation != _visionIptvPipGeneration) return null;
       if (call.method == 'focusRequested') {
-        if (call.arguments == generation) {
+        if (call.arguments != generation) return false;
+        return _serializeIptvPipFocus<bool>(() async {
+          // A previous unfocus may still be restoring Plex. Finish it before
+          // deciding whether Plex needs pausing for this new focus session.
+          await _visionIptvPipAudioTransition;
+          await _setIptvPipAudio(true);
           final currentPlayer = player;
           final shouldResumePlex = currentPlayer?.state.playing == true;
           _visionIptvPipResumePlexOnUnfocus = shouldResumePlex;
 
-          // Complete Plex muting before acknowledging focus. Native IPTV
-          // audio is enabled only after this Future resolves.
-          await _setIptvPipAudio(true);
           if (shouldResumePlex && currentPlayer != null) {
             try {
               await _pauseWithPlaybackIntent(currentPlayer);
             } catch (error, stackTrace) {
               _visionIptvPipResumePlexOnUnfocus = false;
-              _setIptvPipAudio(false);
+              await _setIptvPipAudio(false);
               appLogger.w('Could not pause Plex while entering IPTV PiP focus', error: error, stackTrace: stackTrace);
               return false;
             }
             if (!mounted || generation != _visionIptvPipGeneration || player != currentPlayer) {
               _visionIptvPipResumePlexOnUnfocus = false;
-              _setIptvPipAudio(false);
+              await _setIptvPipAudio(false);
               return false;
             }
           }
           return true;
-        }
-        return false;
+        });
       }
       if (call.method == 'swapRequested') {
         if (_visionIptvPipSwapBusy) return false;
@@ -130,7 +131,12 @@ extension _VideoPlayerPipMethods on VideoPlayerScreenState {
         }());
       } else if (call.method == 'focusReleased') {
         _visionIptvPipSwapped = false;
-        await _resumePlexAfterIptvPipFocus();
+        await _serializeIptvPipFocus<void>(() async {
+          // audioChanged(false) is sent immediately before focusReleased.
+          // Wait for that queued restore before restarting Plex.
+          await _visionIptvPipAudioTransition;
+          await _resumePlexAfterIptvPipFocus();
+        });
         if (mounted) _screenFocusNode.requestFocus();
       } else if (call.method == 'ready') {
         _visionIptvPipDeadline?.cancel();
@@ -211,6 +217,20 @@ extension _VideoPlayerPipMethods on VideoPlayerScreenState {
     } finally {
       _visionIptvPipZapBusy = false;
     }
+  }
+
+  Future<T> _serializeIptvPipFocus<T>(Future<T> Function() action) {
+    final previous = _visionIptvPipFocusTransition;
+    final release = Completer<void>();
+    _visionIptvPipFocusTransition = release.future;
+    return () async {
+      try {
+        await previous;
+        return await action();
+      } finally {
+        if (!release.isCompleted) release.complete();
+      }
+    }();
   }
 
   Future<void> _setIptvPipAudio(bool enabled) {
