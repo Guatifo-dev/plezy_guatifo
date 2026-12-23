@@ -1051,7 +1051,9 @@ class MpvPlayerCore private constructor(
         )
 
         surfaceContainer = PlayerSurfaceHost.createContainer(activity)
-        surfaceView = PlayerSurfaceHost.createVideoSurface(activity, this@MpvPlayerCore)
+        surfaceView = PlayerSurfaceHost.createVideoSurface(activity, this@MpvPlayerCore).apply {
+          tag = "plezy_mpv_video_surface"
+        }
         surfaceContainer!!.addView(surfaceView)
         if (usesMediaCodecVo) {
           osdSurfaceView = PlayerSurfaceHost.createOsdSurface(activity, osdSurfaceCallback, osdRenderScale)
