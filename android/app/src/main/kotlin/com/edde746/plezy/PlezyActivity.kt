@@ -620,7 +620,7 @@ class PlezyActivity : FlutterActivity() {
           if (visionPipFocusShortcutConsumed || visionIptvPip?.isFocused() != true) return true
           return super.dispatchKeyEvent(event)
         }
-        if (visionIptvPip?.hasOverlay() == true) {
+        if (visionIptvPip?.supportsPlayerControls() == true) {
           visionPipFocusShortcutKey = event.keyCode
           visionPipFocusShortcutConsumed = visionIptvPip?.isFocused() != true
           if (visionPipFocusShortcutConsumed) {
@@ -640,7 +640,7 @@ class PlezyActivity : FlutterActivity() {
     // Route MENU to the IPTV PiP overlay when present. A configured football
     // shortcut keeps priority for long presses; a short press focuses PiP.
     if (event.keyCode == KeyEvent.KEYCODE_MENU &&
-      (visionFootballShortcut || visionIptvPip?.hasOverlay() == true || visionMenuDown != null)) {
+      (visionFootballShortcut || visionIptvPip?.supportsPlayerControls() == true || visionMenuDown != null)) {
       if (event.action == KeyEvent.ACTION_DOWN) {
         if (event.repeatCount == 0) visionMenuDown = KeyEvent(event)
         return true
