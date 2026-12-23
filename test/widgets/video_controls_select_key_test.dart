@@ -31,13 +31,11 @@ import '../test_helpers/media_items.dart';
 import '../test_helpers/prefs.dart';
 import '../test_helpers/theme.dart';
 
-/// Pressing Enter on the player surface used to raise the chrome *and* drop
-/// focus onto Play/Pause, while the global input-mode tracker separately
-/// switched the whole app into keyboard mode — even with "Video Player
-/// Navigation" off. Enter activates whatever already has focus; it is not a
-/// request to start navigating, so it must leave focus where the viewer left it
-/// while still doing its job. Tab and a remote's OK remain the deliberate ways
-/// into the OSD.
+/// Pressing Enter or remote OK on the player surface reveals the OSD without
+/// toggling playback. Enter is not a request to start navigating, so it leaves
+/// focus where the viewer left it; a remote OK deliberately hands focus to the
+/// OSD. Playback remains controlled by the focused Play/Pause button or a
+/// dedicated transport key.
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
@@ -228,20 +226,21 @@ void main() {
       expect(focusLabel(), 'PlayerSurface');
     });
 
-    playerTest('Enter raises the chrome and toggles playback without taking focus', (tester) async {
+    playerTest('Enter raises the chrome without toggling playback or taking focus', (tester) async {
       await press(tester, LogicalKeyboardKey.enter);
 
       expect(chrome.controlsVisible, isTrue, reason: 'Select is the show-me-the-controls affordance');
-      expect(toggles, 1);
+      expect(toggles, 0, reason: 'surface Select only reveals the OSD');
       expect(focusLabel(), 'PlayerSurface', reason: 'a keyboard Enter must not start a focus session');
       expect(currentMode(tester), InputMode.pointer, reason: 'and must not arm focus chrome app-wide');
     });
 
-    playerTest('Enter keeps toggling once the chrome is up', (tester) async {
+    playerTest('Enter never toggles playback when the chrome is already up', (tester) async {
       await press(tester, LogicalKeyboardKey.enter);
       await press(tester, LogicalKeyboardKey.enter);
 
-      expect(toggles, 2, reason: 'Select must not become a one-shot key when the chrome is visible');
+      expect(chrome.controlsVisible, isTrue);
+      expect(toggles, 0, reason: 'surface Select only reveals the OSD');
       expect(focusLabel(), 'PlayerSurface');
     });
 
@@ -250,6 +249,7 @@ void main() {
 
       expect(chrome.controlsVisible, isTrue);
       expect(focusLabel(), 'PlayPause', reason: 'a remote has no pointer, so OK is a navigation request');
+      expect(toggles, 0, reason: 'remote OK reveals the OSD but does not activate Play/Pause');
       expect(currentMode(tester), InputMode.keyboard);
     });
 
@@ -279,11 +279,11 @@ void main() {
   group('player navigation enabled', () {
     setUp(() => setNavigationEnabled(true));
 
-    playerTest('Enter shows the chrome and toggles, leaving focus put', (tester) async {
+    playerTest('Enter shows the chrome without toggling, leaving focus put', (tester) async {
       await press(tester, LogicalKeyboardKey.enter);
 
       expect(chrome.controlsVisible, isTrue);
-      expect(toggles, 1);
+      expect(toggles, 0);
       // Opting into player navigation buys arrow keys, not a focus session from
       // a plain Enter: focus and input mode move together or not at all.
       expect(focusLabel(), 'PlayerSurface');
@@ -343,6 +343,16 @@ void main() {
     expect(focusLabel(), 'PlayPause');
   });
 
+  playerTest('the focused OSD Play/Pause control still toggles playback', (tester) async {
+    await setNavigationEnabled(false);
+    tester.state<DesktopVideoControlsState>(find.byType(DesktopVideoControls)).requestPlayPauseFocus();
+    await tester.pumpAndSettle();
+
+    expect(focusLabel(), 'PlayPause');
+    await press(tester, LogicalKeyboardKey.select);
+    expect(toggles, 1, reason: 'the explicit OSD control remains the playback toggle');
+  });
+
   playerTest('hiding in the frame gap after show cannot strand controlsPresented', (tester) async {
     chrome.show(restartAutoHide: false);
     // One pump: the subtree mounts at opacity 0 and the post-frame callback
@@ -373,10 +383,10 @@ void main() {
       expect(focusLabel(), 'PlayerSurface');
     });
 
-    playerTest('and Enter there toggles playback instead of raising a self-heal', (tester) async {
+    playerTest('and Enter there reveals the OSD without toggling playback', (tester) async {
       await press(tester, LogicalKeyboardKey.enter);
 
-      expect(toggles, 1);
+      expect(toggles, 0);
       expect(focusLabel(), 'PlayerSurface');
       expect(currentMode(tester), InputMode.pointer);
     });
@@ -600,7 +610,7 @@ void main() {
       expect(toggles, 0, reason: 'the binding outranks the Select toggle');
     });
 
-    playerTest('rebinding the skip gives Enter back to play/pause', markers: [introMarker], (tester) async {
+    playerTest('rebinding the skip gives Enter back to OSD reveal without toggling', markers: [introMarker], (tester) async {
       await settings.write(SettingsService.keyboardHotkeys, {
         ...settings.read(SettingsService.keyboardHotkeys),
         ShortcutAction.skipMarker.id: const HotKey(key: PhysicalKeyboardKey.digit9),
@@ -608,7 +618,7 @@ void main() {
       await showPromptUnderChrome(tester);
 
       await press(tester, LogicalKeyboardKey.enter);
-      expect(toggles, 1);
+      expect(toggles, 0, reason: 'Enter now only reveals the OSD');
       expect(player.state.position, const Duration(seconds: 15), reason: 'Enter is no longer the binding');
 
       await press(tester, LogicalKeyboardKey.digit9);
@@ -690,7 +700,7 @@ void main() {
     // turns the next Select into a chrome-raise, so pausing takes two presses
     // (#1890).
     playerTest(
-      'Select toggles playback on the first press after skipping the intro',
+      'Select reveals the OSD without toggling after skipping the intro',
       markers: [MediaMarker(id: 1, type: 'intro', startTimeOffset: 10000, endTimeOffset: 45000)],
       (tester) async {
         // A remote is non-pointer input, so the app is already in keyboard
@@ -708,7 +718,7 @@ void main() {
 
         await press(tester, LogicalKeyboardKey.select);
 
-        expect(toggles, 1, reason: 'one press must toggle playback, not merely raise the chrome');
+        expect(toggles, 0, reason: 'one press reveals the OSD and does not toggle playback');
       },
     );
   });
