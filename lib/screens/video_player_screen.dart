@@ -1043,6 +1043,7 @@ class VideoPlayerScreenState extends State<VideoPlayerScreen>
   bool _visionIptvPipActive = false;
   double? _visionIptvPipSavedPlexVolume;
   Future<void> _visionIptvPipAudioTransition = Future<void>.value();
+  Future<void> _visionIptvPipFocusTransition = Future<void>.value();
   bool _visionIptvPipResumePlexOnUnfocus = false;
   bool _visionIptvPipSwapped = false;
   bool _visionIptvPipSwapBusy = false;
