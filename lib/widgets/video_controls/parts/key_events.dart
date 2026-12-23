@@ -81,11 +81,10 @@ extension _PlexVideoControlsKeyEventMethods on _PlexVideoControlsState {
       _activateSkipMarker();
       return;
     }
-    // Raise the chrome *before* toggling: Select is the deliberate "show me the
-    // controls" affordance, and the visible chrome suppresses the transient
-    // transport disc that would otherwise flash underneath it.
+    // Select on the player surface only reveals the OSD. Playback changes
+    // remain the responsibility of the focused Play/Pause control or a
+    // dedicated transport key.
     _showControlsWithFocus(requestFocus: requestFocus);
-    unawaited(_playOrPause());
   }
 
   KeyEventResult _handleLocalPlayerNavigationKeyEvent(
