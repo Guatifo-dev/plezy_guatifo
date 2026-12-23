@@ -1,3 +1,7 @@
+# Este es un proyecto que he realizado para consumo propio y adaptado a mis intereses. Si te gusta, aprovéchalo.
+
+---
+
 <div align="center">
 
 # Plezy Vision
