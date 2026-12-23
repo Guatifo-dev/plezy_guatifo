@@ -133,13 +133,13 @@ internal class VisionIptvPip(private val activity:Activity){
         }
         if(event.action!=KeyEvent.ACTION_DOWN&&event.action!=KeyEvent.ACTION_UP)return true
         if(keyCode==KeyEvent.KEYCODE_MENU){
-            if(event.action==KeyEvent.ACTION_UP)events?.invokeMethod("closeRequested",currentGeneration)
+            if(event.action==KeyEvent.ACTION_UP)leaveFocus()
             return true
         }
         if(keyCode==KeyEvent.KEYCODE_BACK||keyCode==KeyEvent.KEYCODE_ESCAPE){
             if(event.action==KeyEvent.ACTION_UP){
                 if(moving){corner=originalCorner;moving=false;updateDecoration()}
-                else leaveFocus()
+                else events?.invokeMethod("closeRequested",currentGeneration)
             }
             return true
         }
@@ -156,7 +156,7 @@ internal class VisionIptvPip(private val activity:Activity){
             return true
         }
         when(keyCode){
-            KeyEvent.KEYCODE_DPAD_LEFT,KeyEvent.KEYCODE_DPAD_RIGHT->{if(event.action==KeyEvent.ACTION_DOWN)leaveFocus();return true}
+            KeyEvent.KEYCODE_DPAD_LEFT,KeyEvent.KEYCODE_DPAD_RIGHT->{return true}
             KeyEvent.KEYCODE_DPAD_UP,KeyEvent.KEYCODE_DPAD_DOWN->{
                 if(event.action==KeyEvent.ACTION_DOWN&&event.repeatCount==0)events?.invokeMethod("zapRequested",mapOf("generation" to currentGeneration,"delta" to if(keyCode==KeyEvent.KEYCODE_DPAD_UP)1 else -1))
                 return true
