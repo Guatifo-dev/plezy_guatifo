@@ -106,7 +106,38 @@ internal class VisionIptvPip(private val activity: Activity) {
      * Native only owns the keys while Flutter has explicitly entered positioning
      * through the channel; the Flutter handler already handles that state itself.
      */
-    fun handleActivityKey(event: KeyEvent): Boolean = false
+    /**
+     * PiP is a native overlay above Flutter. On Fire TV its DPAD events can be
+     * delivered to the underlying Plex player instead of Flutter's Focus tree.
+     * Capture them here and explicitly relay them over the PiP channel.
+     */
+    fun handleActivityKey(event: KeyEvent): Boolean {
+        if (player == null || overlay == null) return false
+        val key = event.keyCode
+        val supported = key == KeyEvent.KEYCODE_DPAD_LEFT ||
+            key == KeyEvent.KEYCODE_DPAD_RIGHT ||
+            key == KeyEvent.KEYCODE_DPAD_UP ||
+            key == KeyEvent.KEYCODE_DPAD_DOWN ||
+            key == KeyEvent.KEYCODE_DPAD_CENTER ||
+            key == KeyEvent.KEYCODE_ENTER ||
+            key == KeyEvent.KEYCODE_NUMPAD_ENTER ||
+            key == KeyEvent.KEYCODE_BACK ||
+            key == KeyEvent.KEYCODE_ESCAPE ||
+            key == KeyEvent.KEYCODE_MENU
+        if (!supported) return false
+        if (event.action == KeyEvent.ACTION_DOWN || event.action == KeyEvent.ACTION_UP) {
+            events?.invokeMethod(
+                "key",
+                mapOf(
+                    "generation" to currentGeneration,
+                    "keyCode" to key,
+                    "action" to event.action,
+                    "repeatCount" to event.repeatCount
+                )
+            )
+        }
+        return true
+    }
 
     fun register(messenger: BinaryMessenger) {
         events = MethodChannel(messenger, "com.plezy/vision_internal_pip")
