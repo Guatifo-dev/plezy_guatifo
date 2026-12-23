@@ -43,7 +43,7 @@ extension _VideoPlayerPipMethods on VideoPlayerScreenState {
     final generation = ++_visionIptvPipGeneration;
     _visionIptvPipDeadline?.cancel();
     _visionIptvPipNative.setMethodCallHandler((call) async {
-      if (!mounted || generation != _visionIptvPipGeneration) return;
+      if (!mounted || generation != _visionIptvPipGeneration) return null;
       if (call.method == 'focusRequested') {
         if (call.arguments == generation) {
           // Mute Plex first; the native PiP player starts its audio only after
@@ -68,7 +68,7 @@ extension _VideoPlayerPipMethods on VideoPlayerScreenState {
         }
         return true;
       }
-      if (call.arguments != generation) return;
+      if (call.arguments != generation) return null;
       if (call.method == 'closeRequested') {
         unawaited(() async {
           await _closeIptvPip();
