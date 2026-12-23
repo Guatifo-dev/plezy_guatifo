@@ -64,7 +64,7 @@ extension _VideoPlayerPipMethods on VideoPlayerScreenState {
             } catch (error, stackTrace) {
               _visionIptvPipResumePlexOnUnfocus = false;
               await _setIptvPipAudio(false);
-              appLogger.w('Could not pause Plex while entering IPTV PiP focus', error, stackTrace: stackTrace);
+              appLogger.w('Could not pause Plex while entering IPTV PiP focus', error: error, stackTrace: stackTrace);
               return false;
             }
             if (!mounted || generation != _visionIptvPipGeneration || player != currentPlayer) {
