@@ -8058,7 +8058,7 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
         final args=call.arguments;
         if(args is! Map||args['generation']!=_pipGeneration)return;
         final code=args['keyCode'] as int? ?? -1;
-        final key=switch(code){
+        final LogicalKeyboardKey? key=switch(code){
           19=>LogicalKeyboardKey.arrowUp,
           20=>LogicalKeyboardKey.arrowDown,
           21=>LogicalKeyboardKey.arrowLeft,
@@ -8066,9 +8066,9 @@ class _IptvPlayerState extends State<_IptvPlayer> with WidgetsBindingObserver {
           23||66||160=>LogicalKeyboardKey.select,
           4||111=>LogicalKeyboardKey.goBack,
           82=>LogicalKeyboardKey.contextMenu,
-          _=>LogicalKeyboardKey.none,
+          _=>null,
         };
-        if(key!=LogicalKeyboardKey.none){
+        if(key!=null){
           final action=args['action'] as int? ?? -1;
           _pipHandleKey(key,down:action==0,up:action==1,repeat:(args['repeatCount'] as int? ?? 0)>0);
         }
