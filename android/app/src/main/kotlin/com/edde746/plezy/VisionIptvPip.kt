@@ -347,6 +347,8 @@ internal class VisionIptvPip(private val activity:Activity){
         val old=player;player=null
         try{old?.release()}catch(_:Exception){}
         overlay?.let{(it.parent as? android.view.ViewGroup)?.removeView(it)}
+        videoFrame?.let{if(it!==overlay)(it.parent as? android.view.ViewGroup)?.removeView(it)}
+        snapshotFrame?.let{if(it!==overlay)(it.parent as? android.view.ViewGroup)?.removeView(it)}
         controlsHint?.let{(it.parent as? android.view.ViewGroup)?.removeView(it)}
         overlay=null;videoFrame=null;snapshotFrame=null;snapshotBitmap?.recycle();snapshotBitmap=null;swapped=false;swapBusy=false;border=null;controlsHint=null;videoTexture=null;focused=false;audioEnabled=false;large=false;moving=false;showControlsHint=false;videoAspect=16f/9f
     }
