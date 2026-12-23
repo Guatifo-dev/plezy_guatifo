@@ -3167,20 +3167,9 @@ class _MediaDetailScreenState extends State<MediaDetailScreen>
                 key: contextMenuKey,
                 item: season,
                 hideWatchActions: widget.isIptv,
-                extraEntries: widget.isIptv
-                    ? [
-                        MediaMenuExtraEntry(
-                          icon: Symbols.check_circle_outline_rounded,
-                          label: t.mediaMenu.markAsWatched,
-                          onSelected: () => unawaited(_setIptvSeasonWatched(index, true)),
-                        ),
-                        MediaMenuExtraEntry(
-                          icon: Symbols.remove_circle_outline_rounded,
-                          label: t.mediaMenu.markAsUnwatched,
-                          onSelected: () => unawaited(_setIptvSeasonWatched(index, false)),
-                        ),
-                      ]
-                    : const [],
+                onSetWatched: widget.isIptv
+                    ? (_, watched) => _setIptvSeasonWatched(index, watched)
+                    : null,
                 onRefresh: (source) {
                   _watchStateChanged = true;
                   unawaited(_refreshItemInPlace(source));
@@ -5447,20 +5436,9 @@ class _MediaDetailScreenState extends State<MediaDetailScreen>
                         key: _seasonContextMenuKeys.putIfAbsent(i, () => GlobalKey<MediaContextMenuState>()),
                         item: _seasons[i],
                         hideWatchActions: widget.isIptv,
-                        extraEntries: widget.isIptv
-                            ? [
-                                MediaMenuExtraEntry(
-                                  icon: Symbols.check_circle_outline_rounded,
-                                  label: t.mediaMenu.markAsWatched,
-                                  onSelected: () => unawaited(_setIptvSeasonWatched(i, true)),
-                                ),
-                                MediaMenuExtraEntry(
-                                  icon: Symbols.remove_circle_outline_rounded,
-                                  label: t.mediaMenu.markAsUnwatched,
-                                  onSelected: () => unawaited(_setIptvSeasonWatched(i, false)),
-                                ),
-                              ]
-                            : const [],
+                        onSetWatched: widget.isIptv
+                            ? (_, watched) => _setIptvSeasonWatched(i, watched)
+                            : null,
                         onRefresh: (source) {
                           _watchStateChanged = true;
                           unawaited(_refreshItemInPlace(source));
