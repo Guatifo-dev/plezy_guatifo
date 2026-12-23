@@ -36,7 +36,8 @@ internal class VisionIptvPip(private val activity:Activity){
     private var corner=1
     private var focused=false
     private var moving=false
-    private var focusColor=Color.WHITE
+    // Keep the focused VOD PiP outline visibly distinct from its unfocused state.
+    private var focusColor=Color.rgb(33,150,243)
     private var audioEnabled=false
     private var large=false
     private var currentGeneration=0
@@ -73,7 +74,7 @@ internal class VisionIptvPip(private val activity:Activity){
     fun isFocused():Boolean = focused
     fun handleMenuShortcut():Boolean{
         if(overlay==null||!showControlsHint)return false
-        if(focused)events?.invokeMethod("closeRequested",currentGeneration) else requestFocusWithAudio()
+        if(focused)leaveFocus() else requestFocusWithAudio()
         return true
     }
     fun handleFocusShortcut():Boolean{
