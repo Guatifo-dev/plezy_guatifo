@@ -1,15 +1,19 @@
 package com.edde746.plezy
 
 import android.app.Activity
+import android.graphics.Bitmap
 import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
 import android.view.Gravity
+import android.view.PixelCopy
+import android.view.SurfaceView
 import android.view.KeyEvent
 import android.os.Handler
 import android.os.Looper
 import android.view.TextureView
 import android.view.View
 import android.widget.FrameLayout
+import android.widget.ImageView
 import android.widget.TextView
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
@@ -31,6 +35,11 @@ import io.flutter.plugin.common.MethodChannel
 internal class VisionIptvPip(private val activity:Activity){
     private var player:ExoPlayer?=null
     private var overlay:FrameLayout?=null
+    private var videoFrame:FrameLayout?=null
+    private var snapshotFrame:FrameLayout?=null
+    private var snapshotBitmap:Bitmap?=null
+    private var swapped=false
+    private var swapBusy=false
     private var events:MethodChannel?=null
     private var border:android.view.View?=null
     private var corner=1
@@ -63,11 +72,79 @@ internal class VisionIptvPip(private val activity:Activity){
         params.gravity=(if(corner%2==0)Gravity.LEFT else Gravity.RIGHT) or (if(corner<2)Gravity.TOP else Gravity.BOTTOM)
         val x=(root.width*0.025f).toInt();val y=(root.height*0.045f).toInt()
         params.setMargins(x,y,x,y);frame.layoutParams=params
-        val fitWidth=minOf(width,(params.height*videoAspect).toInt()).coerceAtLeast(1)
-        val fitHeight=minOf(params.height,(width/videoAspect).toInt()).coerceAtLeast(1)
-        videoTexture?.layoutParams=FrameLayout.LayoutParams(fitWidth,fitHeight,Gravity.CENTER)
+        if(swapped){
+            videoFrame?.layoutParams=FrameLayout.LayoutParams(-1,-1)
+            videoTexture?.layoutParams=FrameLayout.LayoutParams(-1,-1,Gravity.CENTER)
+        }else{
+            val fitWidth=minOf(width,(params.height*videoAspect).toInt()).coerceAtLeast(1)
+            val fitHeight=minOf(params.height,(width/videoAspect).toInt()).coerceAtLeast(1)
+            videoTexture?.layoutParams=FrameLayout.LayoutParams(fitWidth,fitHeight,Gravity.CENTER)
+        }
         border?.background=GradientDrawable().apply{setColor(Color.TRANSPARENT);setStroke((activity.resources.displayMetrics.density*3).toInt().coerceAtLeast(2),if(focused||moving)focusColor else Color.WHITE)}
         controlsHint?.visibility=if(showControlsHint&&moving)View.VISIBLE else View.GONE
+    }
+    private fun restoreIptvLayout(){
+        val old=overlay
+        old?.clearFocus()
+        snapshotFrame?.let{(it.parent as? android.view.ViewGroup)?.removeView(it)}
+        snapshotFrame=null
+        val outline=border
+        if(outline!=null&&(outline.parent as? android.view.ViewGroup)!==videoFrame){
+            (outline.parent as? android.view.ViewGroup)?.removeView(outline)
+            videoFrame?.addView(outline,FrameLayout.LayoutParams(-1,-1))
+        }
+        overlay=videoFrame
+        videoFrame?.setOnKeyListener{_,keyCode,event->focused&&handleFocusedKey(keyCode,event)}
+        swapped=false
+        snapshotBitmap?.recycle();snapshotBitmap=null
+        if(focused)enterFocus()
+        updateDecoration()
+    }
+    private fun swapScreens(result:MethodChannel.Result){
+        if(swapBusy){result.error("SWAP_BUSY","A screen swap is already running",null);return}
+        if(swapped){
+            audioEnabled=false;player?.volume=0f
+            restoreIptvLayout()
+            result.success(true)
+            return
+        }
+        val root=activity.findViewById<FrameLayout>(android.R.id.content)
+        val surface=root.findViewWithTag<SurfaceView>("plezy_mpv_video_surface")
+        if(surface==null||surface.width<=0||surface.height<=0||!surface.holder.surface.isValid){
+            result.error("NO_PLEX_FRAME","Plex video surface is not ready",null);return
+        }
+        swapBusy=true
+        val bitmap=try{Bitmap.createBitmap(surface.width,surface.height,Bitmap.Config.ARGB_8888)}catch(e:Exception){
+            swapBusy=false;result.error("CAPTURE_FAILED",e.message,null);return
+        }
+        PixelCopy.request(surface,bitmap,{copyResult->
+            swapBusy=false
+            if(copyResult!=PixelCopy.SUCCESS||overlay==null){
+                bitmap.recycle()
+                result.error("CAPTURE_FAILED","Could not capture the paused Plex frame ($copyResult)",null)
+                return@request
+            }
+            val oldFrame=videoFrame?:run{bitmap.recycle();result.error("NO_IPTV_FRAME","IPTV surface is unavailable",null);return@request}
+            val image=ImageView(activity).apply{
+                setImageBitmap(bitmap);scaleType=ImageView.ScaleType.FIT_CENTER
+                setBackgroundColor(Color.BLACK);isFocusable=false
+            }
+            val pipFrame=FrameLayout(activity).apply{setBackgroundColor(Color.BLACK);isClickable=true;isFocusable=true}
+            pipFrame.addView(image,FrameLayout.LayoutParams(-1,-1,Gravity.CENTER))
+            val outline=border
+            if(outline!=null){
+                (outline.parent as? android.view.ViewGroup)?.removeView(outline)
+                pipFrame.addView(outline,FrameLayout.LayoutParams(-1,-1))
+            }
+            oldFrame.clearFocus()
+            oldFrame.layoutParams=FrameLayout.LayoutParams(-1,-1)
+            root.addView(pipFrame,FrameLayout.LayoutParams(160,90,Gravity.BOTTOM or Gravity.RIGHT))
+            snapshotFrame=pipFrame;snapshotBitmap=bitmap;overlay=pipFrame;swapped=true
+            pipFrame.setOnKeyListener{_,keyCode,event->focused&&handleFocusedKey(keyCode,event)}
+            if(focused)enterFocus()
+            updateDecoration()
+            result.success(true)
+        },Handler(Looper.getMainLooper()))
     }
     fun hasOverlay():Boolean = overlay != null
     fun supportsPlayerControls():Boolean = overlay != null && showControlsHint
@@ -99,10 +176,11 @@ internal class VisionIptvPip(private val activity:Activity){
         focused=true;frame.isFocusable=true;frame.isFocusableInTouchMode=true;frame.requestFocus();updateDecoration()
     }
     private fun leaveFocus(){
-        val frame=overlay?:return
         keyHandler.removeCallbacks(okHold);okDown=false;okLong=false
         val hadAudio=audioEnabled
         audioEnabled=false;player?.volume=0f;focused=false
+        if(swapped)restoreIptvLayout()
+        val frame=overlay?:return
         if(hadAudio)events?.invokeMethod("audioChanged",mapOf("generation" to currentGeneration,"enabled" to false))
         frame.clearFocus();frame.isFocusable=false;frame.isFocusableInTouchMode=false
         updateDecoration();events?.invokeMethod("focusReleased",currentGeneration)
@@ -127,6 +205,7 @@ internal class VisionIptvPip(private val activity:Activity){
                     val wasLong=okLong
                     okDown=false;okLong=false
                     if(moving&&!wasLong){moving=false;saveCorner();updateDecoration()}
+                    else if(!wasLong)events?.invokeMethod("swapRequested",currentGeneration)
                 }
                 return true
             }
@@ -180,6 +259,7 @@ internal class VisionIptvPip(private val activity:Activity){
                     "unfocus"->{leaveFocus();result.success(null)}
                     "visible"->{overlay?.visibility=if(call.argument<Boolean>("value")==true)View.VISIBLE else View.INVISIBLE;result.success(null)}
                     "audio"->{audioEnabled=call.argument<Boolean>("enabled")==true;player?.volume=if(audioEnabled)1f else 0f;result.success(null)}
+                    "swap"->{swapScreens(result)}
                     "decoration"->{corner=(call.argument<Int>("corner")?:corner).coerceIn(0,3);focused=call.argument<Boolean>("focused")==true;moving=call.argument<Boolean>("moving")==true;focusColor=call.argument<Int>("focusColor")?:focusColor;updateDecoration();result.success(null)}
                     else->result.notImplemented()
                 }
@@ -214,7 +294,7 @@ internal class VisionIptvPip(private val activity:Activity){
             })
         }
         frame.setOnKeyListener{_,keyCode,event->focused&&handleFocusedKey(keyCode,event)}
-        root.addView(frame,params);overlay=frame;updateDecoration()
+        root.addView(frame,params);overlay=frame;videoFrame=frame;updateDecoration()
         val p=ExoPlayer.Builder(activity).build()
         player=p
         p.volume=0f
@@ -268,6 +348,6 @@ internal class VisionIptvPip(private val activity:Activity){
         try{old?.release()}catch(_:Exception){}
         overlay?.let{(it.parent as? android.view.ViewGroup)?.removeView(it)}
         controlsHint?.let{(it.parent as? android.view.ViewGroup)?.removeView(it)}
-        overlay=null;border=null;controlsHint=null;videoTexture=null;focused=false;audioEnabled=false;large=false;moving=false;showControlsHint=false;videoAspect=16f/9f
+        overlay=null;videoFrame=null;snapshotFrame=null;snapshotBitmap?.recycle();snapshotBitmap=null;swapped=false;swapBusy=false;border=null;controlsHint=null;videoTexture=null;focused=false;audioEnabled=false;large=false;moving=false;showControlsHint=false;videoAspect=16f/9f
     }
 }
