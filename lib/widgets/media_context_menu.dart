@@ -235,7 +235,7 @@ class MediaContextMenu extends StatefulWidget {
   /// [_itemAsMediaItem] / [_itemAsPlaylist] helpers.
   final Object item;
   final void Function(MediaItem source)? onRefresh;
-  /// Optional surface-owned watch state/action, used by local IPTV VOD episodes.
+  /// Optional surface-owned watch state/action, used by local IPTV VOD episodes and seasons.
   final bool? watchedOverride;
   final Future<void> Function(MediaItem item, bool watched)? onSetWatched;
   final VoidCallback? onRemoveFromContinueWatching;
@@ -425,9 +425,10 @@ class MediaContextMenuState extends State<MediaContextMenu> {
         : menu.isCollection || menu.isPlaylist
         ? _buildListMenuActions(context, menu)
         : _buildItemMenuActions(context, menu);
-    final isLocalIptvEpisode =
-        menu.mediaItem?.kind == MediaKind.episode && widget.onSetWatched != null;
-    if (!isLocalIptvEpisode) {
+    final isLocalIptvWatchOnlyItem =
+        (menu.mediaItem?.kind == MediaKind.episode || menu.mediaItem?.kind == MediaKind.season) &&
+        widget.onSetWatched != null;
+    if (!isLocalIptvWatchOnlyItem) {
       for (var i = 0; i < widget.extraEntries.length; i++) {
         final entry = widget.extraEntries[i];
         menuActions.add(_MenuAction(value: 'extra_$i', icon: entry.icon, label: entry.label));
@@ -640,9 +641,9 @@ class MediaContextMenuState extends State<MediaContextMenu> {
   List<_MenuAction> _buildItemMenuActions(BuildContext context, _MenuContext menu) {
     final mediaItem = menu.mediaItem!;
     final mediaKind = mediaItem.kind;
-    // IPTV VOD episodes have no Plex server-side actions. Their surface-owned
-    // handler is the only supported operation, so do not expose inherited items.
-    if (mediaKind == MediaKind.episode && widget.onSetWatched != null) {
+    // IPTV VOD episodes and seasons have no server-side context actions.
+    // Their surface-owned watch handler is the only supported operation, so
+    // do not expose inherited items.    if ((mediaKind == MediaKind.episode || mediaKind == MediaKind.season) && widget.onSetWatched != null) {
       // Always offer both states. A partially watched episode is not the same
       // as a watched episode, but the user must be able to set either state.
       return [
