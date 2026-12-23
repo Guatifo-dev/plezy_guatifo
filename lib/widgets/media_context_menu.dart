@@ -643,7 +643,8 @@ class MediaContextMenuState extends State<MediaContextMenu> {
     final mediaKind = mediaItem.kind;
     // IPTV VOD episodes and seasons have no server-side context actions.
     // Their surface-owned watch handler is the only supported operation, so
-    // do not expose inherited items.    if ((mediaKind == MediaKind.episode || mediaKind == MediaKind.season) && widget.onSetWatched != null) {
+    // do not expose inherited items.
+    if ((mediaKind == MediaKind.episode || mediaKind == MediaKind.season) && widget.onSetWatched != null) {
       // Always offer both states. A partially watched episode is not the same
       // as a watched episode, but the user must be able to set either state.
       return [
