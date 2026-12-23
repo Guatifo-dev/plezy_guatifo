@@ -531,7 +531,10 @@ class PlezyActivity : FlutterActivity() {
     // non-modifier keys (see withoutModifierScanCode).
     val content = findViewById<ViewGroup>(android.R.id.content)
     val wrapper = object : FrameLayout(this) {
-      override fun dispatchKeyEvent(event: KeyEvent): Boolean = super.dispatchKeyEvent(event.withoutModifierScanCode())
+      override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        if (visionIptvPip?.handleActivityKey(event) == true) return true
+        return super.dispatchKeyEvent(event.withoutModifierScanCode())
+      }
 
       override fun dispatchKeyEventPreIme(event: KeyEvent): Boolean {
         if (isDpadKeyCode(event.keyCode)) {
