@@ -86,6 +86,8 @@ extension _VideoPlayerPipMethods on VideoPlayerScreenState {
         _visionIptvPipDeadline?.cancel();
         _visionIptvPipDeadline = null;
         _visionIptvPipActive = false;
+        _visionIptvPipZapChannels = <Map<String, dynamic>>[];
+        _visionIptvPipZapIndex = -1;
         _visionIptvPipGeneration++;
         _visionIptvPipNative.setMethodCallHandler(null);
         _setPlayerState(() {});
