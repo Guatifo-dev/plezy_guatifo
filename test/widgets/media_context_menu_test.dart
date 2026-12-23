@@ -837,6 +837,35 @@ void main() {
       );
     });
 
+    testWidgets('IPTV season menu exposes only watched and unwatched actions', (tester) async {
+      final changes = <bool>[];
+      final menuKey = await _pumpJellyfinItemMenu(
+        tester,
+        isAdministrator: false,
+        handler: (_) async => jsonResponse({'Items': <Object?>[]}),
+        item: testMediaItem(
+          id: 'season-1',
+          backend: MediaBackend.jellyfin,
+          kind: MediaKind.season,
+          title: 'Season 1',
+          parentId: 'show-1',
+          serverId: 'srv-1',
+        ),
+        onSetWatched: (_, watched) async => changes.add(watched),
+      );
+      await _openMenu(tester, menuKey);
+
+      expect(find.text(t.mediaMenu.markAsWatched), findsOneWidget);
+      expect(find.text(t.mediaMenu.markAsUnwatched), findsOneWidget);
+      expect(find.text(t.mediaMenu.rate), findsNothing);
+      expect(find.text(t.mediaMenu.deleteSeasonFromServer), findsNothing);
+      expect(find.text(t.deepLinks.showLink), findsNothing);
+
+      await tester.tap(find.text(t.mediaMenu.markAsWatched));
+      await tester.pumpAndSettle();
+      expect(changes, [true]);
+    });
+
     for (final kind in [MediaKind.movie, MediaKind.show, MediaKind.episode]) {
       testWidgets('is offered on a Plex ${kind.name}', (tester) async {
         await openPlexMenu(tester, kind);
@@ -1942,6 +1971,7 @@ Future<GlobalKey<MediaContextMenuState>> _pumpJellyfinItemMenu(
   required MediaItem item,
   bool serverOnline = true,
   List<Uri>? requests,
+  Future<void> Function(MediaItem item, bool watched)? onSetWatched,
 
   /// Push the menu onto a route above a home screen, so the navigator has
   /// something below the menu that a stray pop could reach.
@@ -1976,6 +2006,7 @@ Future<GlobalKey<MediaContextMenuState>> _pumpJellyfinItemMenu(
       child: MediaContextMenu(
         key: menuKey,
         item: item,
+        onSetWatched: onSetWatched,
         child: const SizedBox(width: 120, height: 80, child: Text('delete target')),
       ),
     ),
