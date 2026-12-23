@@ -69,14 +69,15 @@ internal class VisionIptvPip(private val activity:Activity){
         controlsHint?.visibility=if(showControlsHint&&moving)View.VISIBLE else View.GONE
     }
     fun hasOverlay():Boolean = overlay != null
+    fun supportsPlayerControls():Boolean = overlay != null && showControlsHint
     fun isFocused():Boolean = focused
     fun handleMenuShortcut():Boolean{
-        if(overlay==null)return false
+        if(overlay==null||!showControlsHint)return false
         if(focused)events?.invokeMethod("closeRequested",currentGeneration) else requestFocusWithAudio()
         return true
     }
     fun handleFocusShortcut():Boolean{
-        if(overlay==null||focused)return false
+        if(overlay==null||!showControlsHint||focused)return false
         requestFocusWithAudio()
         return true
     }
