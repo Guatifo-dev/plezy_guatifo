@@ -50,10 +50,9 @@ extension _VideoPlayerPipMethods on VideoPlayerScreenState {
           final shouldResumePlex = currentPlayer?.state.playing == true;
           _visionIptvPipResumePlexOnUnfocus = shouldResumePlex;
 
-          // Mute Plex before pausing it. The native PiP player enables its
-          // audio only after this acknowledgement, so the two audio streams
-          // can never overlap while focus changes.
-          _setIptvPipAudio(true);
+          // Complete Plex muting before acknowledging focus. Native IPTV
+          // audio is enabled only after this Future resolves.
+          await _setIptvPipAudio(true);
           if (shouldResumePlex && currentPlayer != null) {
             try {
               await _pauseWithPlaybackIntent(currentPlayer);
@@ -83,7 +82,7 @@ extension _VideoPlayerPipMethods on VideoPlayerScreenState {
             final applied = await _visionIptvPipNative.invokeMethod<bool>('swap');
             if (applied != true || !mounted || generation != _visionIptvPipGeneration) return false;
             _visionIptvPipSwapped = false;
-            _setIptvPipAudio(false);
+            await _setIptvPipAudio(false);
             final currentPlayer = player;
             if (_visionIptvPipResumePlexOnUnfocus && currentPlayer != null) {
               try {
@@ -111,7 +110,7 @@ extension _VideoPlayerPipMethods on VideoPlayerScreenState {
       if (call.method == 'audioChanged') {
         final args = call.arguments;
         if (args is Map && args['generation'] == generation) {
-          _setIptvPipAudio(args['enabled'] == true);
+          await _setIptvPipAudio(args['enabled'] == true);
         }
         return null;
       }
@@ -214,16 +213,33 @@ extension _VideoPlayerPipMethods on VideoPlayerScreenState {
     }
   }
 
-  void _setIptvPipAudio(bool enabled) {
-    final controller = _volumeController;
-    if (enabled) {
-      _visionIptvPipSavedPlexVolume ??= controller?.value;
-      controller?.preview(0);
-    } else {
-      final saved = _visionIptvPipSavedPlexVolume;
-      if (saved != null) controller?.preview(saved);
-      _visionIptvPipSavedPlexVolume = null;
-    }
+  Future<void> _setIptvPipAudio(bool enabled) {
+    // Serialize volume transitions. Rapid focus/swap sequences must never let
+    // an older restore overtake a newer mute (or vice versa).
+    final transition = _visionIptvPipAudioTransition
+        .catchError((Object error, StackTrace stackTrace) {
+          appLogger.w('Previous IPTV PiP audio transition failed', error: error, stackTrace: stackTrace);
+        })
+        .then((_) async {
+          final controller = _volumeController;
+          if (controller == null) return;
+
+          if (enabled) {
+            // Save the settled user volume, not a transient pending preview.
+            await controller.idle;
+            _visionIptvPipSavedPlexVolume ??= controller.value;
+            controller.preview(0);
+          } else {
+            final saved = _visionIptvPipSavedPlexVolume;
+            if (saved != null) controller.preview(saved);
+            _visionIptvPipSavedPlexVolume = null;
+          }
+
+          // Method-channel acknowledgements wait for mpv to apply the target.
+          await controller.idle;
+        });
+    _visionIptvPipAudioTransition = transition;
+    return transition;
   }
 
   Future<void> _closeIptvPip() async {
@@ -236,7 +252,7 @@ extension _VideoPlayerPipMethods on VideoPlayerScreenState {
       await _visionIptvPipNative.invokeMethod<void>('close');
     } catch (_) {}
     // Close the PiP audio source before restoring Plex volume and playback.
-    _setIptvPipAudio(false);
+    await _setIptvPipAudio(false);
     await _resumePlexAfterIptvPipFocus();
     _visionIptvPipNative.setMethodCallHandler(null);
     _visionIptvPipActive = false;
@@ -261,7 +277,7 @@ extension _VideoPlayerPipMethods on VideoPlayerScreenState {
   }
 
   void _disposeVisionIptvPip() {
-    _setIptvPipAudio(false);
+    unawaited(_setIptvPipAudio(false));
     _visionIptvPipResumePlexOnUnfocus = false;
     _visionIptvPipGeneration++;
     _visionIptvPipSwapped = false;
