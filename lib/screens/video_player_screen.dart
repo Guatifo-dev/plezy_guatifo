@@ -1043,6 +1043,8 @@ class VideoPlayerScreenState extends State<VideoPlayerScreen>
   bool _visionIptvPipActive = false;
   double? _visionIptvPipSavedPlexVolume;
   bool _visionIptvPipResumePlexOnUnfocus = false;
+  bool _visionIptvPipSwapped = false;
+  bool _visionIptvPipSwapBusy = false;
   Timer? _visionIptvPipDeadline;
   List<Map<String, dynamic>> _visionIptvPipZapChannels = <Map<String, dynamic>>[];
   int _visionIptvPipZapIndex = -1;
