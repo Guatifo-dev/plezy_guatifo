@@ -308,6 +308,7 @@ jobs:
             --notes-file /tmp/plezyvision-release.md
 
 
+      # [publish-v2.3.1] Trigger dedicated 2.3.1 build and release.
       - name: Publish Plezy Vision v2.3.1 release
         if: ${{ github.ref == 'refs/heads/main' && contains(github.event.head_commit.message, '[publish-v2.3.1]') }}
         env:
