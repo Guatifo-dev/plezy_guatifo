@@ -79,13 +79,12 @@ Las claves se almacenan protegidas en el dispositivo y no se incluyen en las cop
 - En el centro de resultados, mantén pulsado **MENÚ** para acceder a la selección de competiciones favoritas.
 - Desplázate por jornadas y partidos con las **flechas** y utiliza **OK** para abrir o seleccionar las opciones disponibles.
 - En **Avisos de goles** puedes activar las notificaciones y elegir en qué pantallas se muestran.
-- Los diagnósticos de las fuentes deportivas permiten revisar la conexión, los datos de los partidos y los avisos procesados.
 
 ### Eventos deportivos en Discover
 
 <p align="center"><img src="media/deportes-discover-2.3.0.jpg" alt="Fila de próximos eventos deportivos en Discover" width="920"></p>
 
-La fila de eventos deportivos muestra encuentros en directo y próximos con sus tarjetas, horarios e información disponible. Al seleccionar un evento en directo se accede al canal asociado, respetando las prioridades de IPTV.
+La fila de eventos deportivos muestra encuentros en directo y próximos con sus tarjetas, horarios e información disponible, y el resultado de los eventos en directo. Al seleccionar un evento en directo se accede al canal asociado, respetando las prioridades de IPTV.
 
 ---
 
