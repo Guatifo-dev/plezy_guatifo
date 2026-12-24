@@ -1,5 +1,13 @@
 # Changelog — Plezy Vision
 
+## 2.3.1 — 24 de diciembre de 2026
+
+### Copias de seguridad
+- Se excluye del backup la caché del catálogo VOD, ya que es información derivada que se reconstruye desde el proveedor IPTV.
+- Se conserva la selección de grupos VOD y el resto de preferencias portables.
+- Se mantiene el límite de seguridad de 10 MB y la compatibilidad para restaurar copias anteriores que incluyan la caché.
+
+
 ## 2.3.0 — 24 de diciembre de 2026
 
 ### PiP entre Plex y TV en vivo
