@@ -63,13 +63,20 @@ class VisionBackupService {
 
   static bool _portableKey(String key) => isBackupPreference(key);
 
+  // The VOD catalogue cache is derived data, not configuration. It can contain
+  // thousands of serialized movie/episode records and is rebuilt from the IPTV
+  // provider when needed. Exclude it from new backups while keeping the key
+  // portable so older backups containing it remain restorable.
+  static bool _includeInBackup(String key) =>
+      _portableKey(key) && !key.startsWith('vision_iptv_vod_cache_');
+
   static Map<String, dynamic> _legacyValues(SharedPreferences prefs) => {
     for (final k in prefs.getKeys())
-      if (_portableKey(k) && _validValue(prefs.get(k))) k: prefs.get(k),
+      if (_includeInBackup(k) && _validValue(prefs.get(k))) k: prefs.get(k),
   };
   static Map<String, dynamic> _cacheValues(SharedPreferencesWithCache prefs) => {
     for (final k in prefs.keys)
-      if (_portableKey(k) && _validValue(prefs.get(k))) k: prefs.get(k),
+      if (_includeInBackup(k) && _validValue(prefs.get(k))) k: prefs.get(k),
   };
 
   static Map<String,dynamic> _map(Object? raw) {
