@@ -40,6 +40,7 @@ El intercambio conserva las sesiones de reproducción: no es necesario cerrar ni
 
 <p align="center"><img src="media/catalogo-vod-2.3.0.jpg" alt="Catálogo VOD con panel de grupos y pósteres" width="920"></p>
 
+- Añadido al menu de discover los catalogos de VoD suministrado por el proveedor. En una primera entrada, es conveniente utilizar el filtro para seleccionar los grupos que se desean mostrar. 
 - El catálogo separa películas y series y permite recorrer los grupos desde el panel lateral con **Arriba / Abajo**.
 - Pulsa **Derecha** u **OK** sobre un grupo para seleccionarlo.
 - En la cuadrícula de pósteres, utiliza las **flechas** para desplazarte y **OK** para abrir la ficha. **Atrás** devuelve el foco al panel de grupos.
