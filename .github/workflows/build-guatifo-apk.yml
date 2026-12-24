@@ -315,12 +315,12 @@ jobs:
         run: |
           set -euo pipefail
           cp build/app/outputs/flutter-apk/app-release.apk build/app/outputs/flutter-apk/PlezyVision-2.3.0.apk
-          awk '/^## 2\\.3\\.0 / {emit=1} /^## 2\\.2\\.0 / {emit=0} emit' CHANGELOG.md > /tmp/plezyvision-release.md
+          awk '/^## 2\.3\.0 / {emit=1} /^## 2\.2\.0 / {emit=0} emit' CHANGELOG.md > /tmp/plezyvision-release.md
           test -s /tmp/plezyvision-release.md
-          gh release create v2.3.0 build/app/outputs/flutter-apk/PlezyVision-2.3.0.apk \\
-            --repo "$GITHUB_REPOSITORY" \\
-            --target "$GITHUB_SHA" \\
-            --title "Plezy Vision 2.3.0 — PiP Plex + TV en vivo, VOD y fútbol" \\
+          gh release create v2.3.0 build/app/outputs/flutter-apk/PlezyVision-2.3.0.apk \
+            --repo "$GITHUB_REPOSITORY" \
+            --target "$GITHUB_SHA" \
+            --title "Plezy Vision 2.3.0 — PiP Plex + TV en vivo, VOD y fútbol" \
             --notes-file /tmp/plezyvision-release.md
 
       - name: Publish Plezy Vision v2.2.0 release
