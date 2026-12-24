@@ -1,4 +1,4 @@
-# Este es un proyecto que he realizado para consumo propio y adaptado a mis intereses. Si te gusta, aprovéchalo.
+#
 
 ---
 
@@ -27,6 +27,7 @@ Plezy Vision permite mantener Plex y un canal IPTV activos dentro de la misma se
 <p align="center"><img src="media/pip-plex-iptv-2.3.0.jpg" alt="Reproducción Plex a pantalla completa con un canal IPTV en PiP" width="920"></p>
 
 - Durante la reproducción de Plex, abre los controles del reproductor, selecciona **PiP** y elige el canal IPTV.
+- Con la tecla "Menu" del mando, cambia el foco entre la ventana PiP y la pantalla completa.
 - Pulsa **OK brevemente** sobre la ventana PiP enfocada para intercambiar las pantallas: IPTV pasa a pantalla completa y Plex queda en PiP pausado.
 - Pulsa **OK brevemente** de nuevo para devolver Plex a pantalla completa y reanudarlo.
 - Usa **Arriba / Abajo** para cambiar de canal IPTV mientras la ventana PiP tiene el foco.
