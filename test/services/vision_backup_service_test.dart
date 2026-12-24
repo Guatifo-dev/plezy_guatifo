@@ -30,6 +30,11 @@ void main() {
     }
   });
 
+  test('backup omits rebuildable VOD cache but keeps selected groups', () {
+    expect(VisionBackupService.isBackupPayloadPreference('vision_iptv_vod_cache_playlist1'),isFalse);
+    expect(VisionBackupService.isBackupPayloadPreference('vision_iptv_vod_group_selection'),isTrue);
+  });
+
   test('new and old IPTV backup formats do not require a password', () async {
     final plain=<String,dynamic>{
       'format':'PlezyVision-full','version':3,
