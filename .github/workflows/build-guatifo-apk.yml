@@ -35,6 +35,7 @@ on:
       - feature/iptv-vod-on-plezyvoice-862
       - feature/vod-movie-metadata-cache-prefetch
       - feature/vod-group-manual-order
+      - build/plezyvision-vod-group-manual-order
 
 permissions:
   contents: write
