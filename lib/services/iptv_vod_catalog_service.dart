@@ -350,7 +350,7 @@ class IptvVodCatalogService {
       }
     }
 
-    final workerCount = concurrency.clamp(1, 4);
+    final workerCount = concurrency.clamp(1, 4).toInt();
     await Future.wait(List.generate(workerCount, (_) => worker()));
   }
 
