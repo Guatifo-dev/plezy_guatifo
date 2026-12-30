@@ -33,6 +33,7 @@ on:
       - fix/unified-backup-football-epg
       - test/plezyvoice-501fbaf
       - feature/iptv-vod-on-plezyvoice-862
+      - feature/vod-movie-metadata-cache-prefetch
 
 permissions:
   contents: write
