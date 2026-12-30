@@ -959,7 +959,8 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
         _detailsCache.containsKey(item.stableKey) ||
         _detailsRequested.contains(item.stableKey)) return;
     _detailsDebounce?.cancel();
-    _detailsDebounce = Timer(const Duration(milliseconds: 320), () async {
+    // Start metadata loading on the next event-loop turn; avoid the old 320 ms wait.
+    _detailsDebounce = Timer(Duration.zero, () async {
       if (!mounted || _focusedItem?.stableKey != item.stableKey) return;
       _detailsRequested.add(item.stableKey);
       final enriched = await _service.loadDetails(item);
