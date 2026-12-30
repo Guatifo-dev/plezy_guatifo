@@ -977,26 +977,36 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
         // The service deduplicates in-flight requests and persists metadata,
         // so moving focus onto one of these cards can render it immediately.
         if (item.kind == IptvVodKind.movie) {
-          unawaited(_prefetchNextMovieDetails(item));
+          unawaited(_prefetchNearbyMovieDetails(item));
         }
       }
     });
   }
 
-  Future<void> _prefetchNextMovieDetails(IptvVodItem focused) async {
+  Future<void> _prefetchNearbyMovieDetails(IptvVodItem focused) async {
     if (!mounted || _focusedItem?.stableKey != focused.stableKey) return;
     final items = _currentVisibleItems;
     final index = items.indexWhere((entry) => entry.stableKey == focused.stableKey);
     if (index < 0) return;
-    final upcoming = items.skip(index + 1)
-        .where((entry) => entry.kind == IptvVodKind.movie &&
-            entry.sourceType == IptvVodSourceType.xtream &&
-            !_detailsCache.containsKey(entry.stableKey) &&
-            !_detailsRequested.contains(entry.stableKey))
-        .take(2)
-        .toList(growable: false);
-    // At most two requests are started by one idle focus position.
-    await Future.wait(upcoming.map((entry) => _service.loadDetails(entry)));
+
+    bool needsDetails(IptvVodItem entry) =>
+        entry.kind == IptvVodKind.movie &&
+        entry.sourceType == IptvVodSourceType.xtream &&
+        !_detailsCache.containsKey(entry.stableKey) &&
+        !_detailsRequested.contains(entry.stableKey);
+
+    // Prefetch up to two movies on each side, in the current visible order.
+    final previous = items.take(index)
+        .where(needsDetails)
+        .toList(growable: false)
+        .reversed
+        .take(2);
+    final next = items.skip(index + 1)
+        .where(needsDetails)
+        .take(2);
+    final nearby = [...previous, ...next];
+
+    await Future.wait(nearby.map((entry) => _service.loadDetails(entry)));
   }
 
   void _enterCatalog() {
