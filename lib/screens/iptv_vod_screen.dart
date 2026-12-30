@@ -360,6 +360,16 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
       }
       return KeyEventResult.handled;
     }
+    // Fire TV remote Menu key opens the manual ordering actions for
+    // the currently focused group. Handle only the initial press so a
+    // held/repeated key cannot reopen the dialog.
+    if (key == LogicalKeyboardKey.contextMenu) {
+      if (event is KeyDownEvent) {
+        _stopGroupRepeat();
+        unawaited(_openGroupOrderMenu(_selectedGroup));
+      }
+      return KeyEventResult.handled;
+    }
     if (key == LogicalKeyboardKey.arrowUp || key == LogicalKeyboardKey.arrowDown) {
       if (event is KeyDownEvent) {
         _stopGroupRepeat();
@@ -1939,7 +1949,6 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
                             return GestureDetector(
                               behavior: HitTestBehavior.opaque,
                               onTap: () { _focusGroupAt(groupOrder, groupIndex); _chooseSelectedGroup(groupOrder); },
-                              onLongPress: () => _openGroupOrderMenu(groupKey),
                               child: ValueListenableBuilder<String>(
                                 valueListenable: _selectedGroupNotifier,
                                 builder: (context, selectedGroup, _) => _vodGroupTile(
