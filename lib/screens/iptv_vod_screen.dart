@@ -72,6 +72,7 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
   final Map<String, Future<void>> _posterPrecacheInFlight = <String, Future<void>>{};
   final Map<String, IptvVodItem> _detailsCache = {};
   final Set<String> _detailsRequested = {};
+  bool _movieMetadataWarmupStarted = false;
   final Map<String, FocusNode> _posterFocusNodes = {};
   final Map<String, IptvVodItem> _lastFocusedItemByGroup = {};
   int _lastFocusedPosterIndex = 0;
@@ -737,6 +738,7 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
       if (!mounted) return;
       final refreshed = await _service.refreshIfDue();
       if (!refreshed || !mounted) return;
+      _movieMetadataWarmupStarted = false;
       final updated = _service.load();
       setState(() => _catalog = updated);
     } catch (_) {
@@ -1383,6 +1385,7 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
   );
 
   Future<void> _refresh() async {
+    _movieMetadataWarmupStarted = false;
     final next = _service.load(refresh: true);
     setState(() => _catalog = next);
     await next;
@@ -1529,6 +1532,13 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
             // Each tab is strictly isolated: movies never enter the series view,
             // and series never leak into the movies view.
             _prepareDerivedCatalog(snapshot.data ?? const <IptvVodItem>[]);
+            if (_tab == 0 && !_movieMetadataWarmupStarted) {
+              _movieMetadataWarmupStarted = true;
+              final catalogItems = snapshot.data ?? const <IptvVodItem>[];
+              WidgetsBinding.instance.addPostFrameCallback((_) {
+                if (mounted) unawaited(_service.prefetchMovieDetails(catalogItems));
+              });
+            }
             final allItems = _derivedAllItems;
             final groupOrder = _groupOrderForCurrentTab();
             final visibleItems = _visibleItemsForSelection();
