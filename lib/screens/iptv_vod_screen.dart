@@ -972,8 +972,30 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
             _lastValidBackdropItem = enriched;
           }
         });
+        // Warm only the next two movie cards in the current visible order.
+        // The service deduplicates in-flight requests and persists metadata,
+        // so moving focus onto one of these cards can render it immediately.
+        if (item.kind == IptvVodKind.movie) {
+          unawaited(_prefetchNextMovieDetails(item));
+        }
       }
     });
+  }
+
+  Future<void> _prefetchNextMovieDetails(IptvVodItem focused) async {
+    if (!mounted || _focusedItem?.stableKey != focused.stableKey) return;
+    final items = _currentVisibleItems;
+    final index = items.indexWhere((entry) => entry.stableKey == focused.stableKey);
+    if (index < 0) return;
+    final upcoming = items.skip(index + 1)
+        .where((entry) => entry.kind == IptvVodKind.movie &&
+            entry.sourceType == IptvVodSourceType.xtream &&
+            !_detailsCache.containsKey(entry.stableKey) &&
+            !_detailsRequested.contains(entry.stableKey))
+        .take(2)
+        .toList(growable: false);
+    // At most two requests are started by one idle focus position.
+    await Future.wait(upcoming.map((entry) => _service.loadDetails(entry)));
   }
 
   void _enterCatalog() {
