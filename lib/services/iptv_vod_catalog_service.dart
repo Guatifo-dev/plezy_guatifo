@@ -325,6 +325,35 @@ class IptvVodCatalogService {
     }
   }
 
+  /// Warms movie metadata progressively without blocking catalogue rendering.
+  /// A small worker pool protects providers that limit concurrent connections.
+  Future<void> prefetchMovieDetails(
+    Iterable<IptvVodItem> items, {
+    int concurrency = 3,
+  }) async {
+    final pending = items.where((item) =>
+        item.kind == IptvVodKind.movie &&
+        item.sourceType == IptvVodSourceType.xtream &&
+        item.plot?.trim().isNotEmpty != true).toList(growable: false);
+    if (pending.isEmpty) return;
+
+    var nextIndex = 0;
+    Future<void> worker() async {
+      while (true) {
+        if (nextIndex >= pending.length) return;
+        final item = pending[nextIndex++];
+        try {
+          await loadDetails(item);
+        } catch (_) {
+          // A failed detail lookup must not stop the remaining warmup queue.
+        }
+      }
+    }
+
+    final workerCount = concurrency.clamp(1, 4);
+    await Future.wait(List.generate(workerCount, (_) => worker()));
+  }
+
   Future<IptvVodItem> _loadDetailsUncached(IptvVodItem item, String cacheKey) async {
     final prefs = await SharedPreferences.getInstance();
     final cached = prefs.getString(cacheKey);
