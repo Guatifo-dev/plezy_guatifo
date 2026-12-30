@@ -58,6 +58,8 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
   String _selectedGroup = '__all__';
   String _sortMode = 'original';
   static const String _showAllGroupPreferenceKey = 'iptv_vod_show_all_group';
+  static const String _manualGroupOrderPreferenceKey = 'iptv_vod_manual_group_order_v1';
+  final Map<int, List<String>> _manualGroupOrderByTab = <int, List<String>>{};
   bool _showAllGroup = true;
   bool _showAllGroupPreferenceLoaded = false;
   String _searchQuery = '';
@@ -140,12 +142,86 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
     return sorted;
   }
 
-  List<String> _groupOrderForCurrentTab() => buildIptvVodGroupOrder(
-    isSeriesTab: _tab == 1,
-    hasContinueWatching: _continueWatchingSeries.isNotEmpty,
-    showAllGroup: _showAllGroup,
-    categories: _derivedGroups,
-  );
+  List<String> _groupOrderForCurrentTab() {
+    final saved = _manualGroupOrderByTab[_tab] ?? const <String>[];
+    final categories = <String>[
+      ...saved.where((group) => _derivedGroups.contains(group)),
+      ..._derivedGroups.where((group) => !saved.contains(group)),
+    ];
+    return buildIptvVodGroupOrder(
+      isSeriesTab: _tab == 1,
+      hasContinueWatching: _continueWatchingSeries.isNotEmpty,
+      showAllGroup: _showAllGroup,
+      categories: categories,
+    );
+  }
+
+  Future<void> _loadManualGroupOrder(SharedPreferences prefs) async {
+    try {
+      final raw = jsonDecode(prefs.getString(_manualGroupOrderPreferenceKey) ?? '{}');
+      if (raw is! Map) return;
+      for (final entry in raw.entries) {
+        final tab = int.tryParse('${entry.key}');
+        if ((tab != 0 && tab != 1) || entry.value is! List) continue;
+        _manualGroupOrderByTab[tab!] = (entry.value as List).whereType<String>().toList();
+      }
+    } catch (_) {
+      _manualGroupOrderByTab.clear();
+    }
+  }
+
+  Future<void> _saveManualGroupOrder() async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(_manualGroupOrderPreferenceKey, jsonEncode({
+      for (final entry in _manualGroupOrderByTab.entries)
+        '${entry.key}': entry.value,
+    }));
+  }
+
+  Future<void> _moveGroup(String groupKey, int direction) async {
+    if (groupKey.startsWith('__')) return;
+    final order = _groupOrderForCurrentTab();
+    final categories = order.where((key) => !key.startsWith('__')).toList();
+    final index = categories.indexOf(groupKey);
+    final target = index + direction;
+    if (index < 0 || target < 0 || target >= categories.length) return;
+    final reordered = List<String>.from(categories);
+    final moved = reordered.removeAt(index);
+    reordered.insert(target, moved);
+    _manualGroupOrderByTab[_tab] = reordered;
+    _stopGroupRepeat();
+    setState(() {});
+    _scheduleGroupPanelScroll(_groupOrderForCurrentTab());
+    await _saveManualGroupOrder();
+  }
+
+  Future<void> _openGroupOrderMenu(String groupKey) async {
+    if (groupKey.startsWith('__')) return;
+    final order = _groupOrderForCurrentTab();
+    final categories = order.where((key) => !key.startsWith('__')).toList();
+    final index = categories.indexOf(groupKey);
+    if (index < 0) return;
+    final palette = _vodPalette ?? await vision_theme.loadVisionIptvMenuColors();
+    if (!mounted) return;
+    final action = await showDialog<int>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        backgroundColor: palette.button,
+        surfaceTintColor: Colors.transparent,
+        title: Text(_displayVodName(groupKey), style: TextStyle(color: palette.text)),
+        content: Column(mainAxisSize: MainAxisSize.min, children: [
+          if (index > 0)
+            ListTile(leading: Icon(Icons.arrow_upward, color: palette.text), title: Text('Subir', style: TextStyle(color: palette.text)), onTap: () => Navigator.pop(dialogContext, -1)),
+          if (index < categories.length - 1)
+            ListTile(leading: Icon(Icons.arrow_downward, color: palette.text), title: Text('Bajar', style: TextStyle(color: palette.text)), onTap: () => Navigator.pop(dialogContext, 1)),
+          ListTile(leading: Icon(Icons.close, color: palette.text), title: Text('Cancelar', style: TextStyle(color: palette.text)), onTap: () => Navigator.pop(dialogContext)),
+        ]),
+      ),
+    );
+    if (!mounted) return;
+    if (action != null) await _moveGroup(groupKey, action);
+    if (mounted && _showGroups) _groupPanelFocusNode.requestFocus();
+  }
 
   List<String> _freshGroupOrder(List<String> candidate) {
     final current = _groupOrderForCurrentTab();
@@ -748,6 +824,7 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
 
   Future<void> _loadShowAllGroupPreference() async {
     final prefs = await SharedPreferences.getInstance();
+    await _loadManualGroupOrder(prefs);
     final showAll = prefs.getBool(_showAllGroupPreferenceKey) ?? true;
     if (!mounted) return;
 
@@ -1862,6 +1939,7 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
                             return GestureDetector(
                               behavior: HitTestBehavior.opaque,
                               onTap: () { _focusGroupAt(groupOrder, groupIndex); _chooseSelectedGroup(groupOrder); },
+                              onLongPress: () => _openGroupOrderMenu(groupKey),
                               child: ValueListenableBuilder<String>(
                                 valueListenable: _selectedGroupNotifier,
                                 builder: (context, selectedGroup, _) => _vodGroupTile(
