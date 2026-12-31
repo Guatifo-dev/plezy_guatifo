@@ -57,7 +57,10 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
   late int _tab = widget.initialTab.clamp(0, 1).toInt();
   String _selectedGroup = '__all__';
   String _sortMode = 'original';
-  static const String _showAllGroupPreferenceKey = 'iptv_vod_show_all_group';
+  // Keep the synthetic "Todas" group visibility independent for movies and series.
+  static const String _showAllGroupPreferenceKey = 'iptv_vod_show_all_group'; // legacy shared preference
+  String _showAllGroupPreferenceKeyForTab(int tab) =>
+      tab == 0 ? 'iptv_vod_show_all_movies' : 'iptv_vod_show_all_series';
   static const String _manualGroupOrderPreferenceKey = 'iptv_vod_manual_group_order_v1';
   final Map<int, List<String>> _manualGroupOrderByTab = <int, List<String>>{};
   bool _showAllGroup = true;
@@ -835,7 +838,8 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
   Future<void> _loadShowAllGroupPreference() async {
     final prefs = await SharedPreferences.getInstance();
     await _loadManualGroupOrder(prefs);
-    final showAll = prefs.getBool(_showAllGroupPreferenceKey) ?? true;
+    final showAll = prefs.getBool(_showAllGroupPreferenceKeyForTab(_tab)) ??
+        prefs.getBool(_showAllGroupPreferenceKey) ?? true;
     if (!mounted) return;
 
     // Resolve the initial visible category for either tab before publishing
@@ -901,7 +905,7 @@ class _IptvVodScreenState extends State<IptvVodScreen> {
     _stopGroupRepeat();
     _scheduleGroupPanelScroll(_groupOrderForCurrentTab());
     final prefs = await SharedPreferences.getInstance();
-    await prefs.setBool(_showAllGroupPreferenceKey, next);
+    await prefs.setBool(_showAllGroupPreferenceKeyForTab(_tab), next);
   }
 
   Future<void> _loadVodPalette() async {
