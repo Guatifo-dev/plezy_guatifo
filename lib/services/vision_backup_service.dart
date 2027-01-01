@@ -68,7 +68,9 @@ class VisionBackupService {
   // provider when needed. Exclude it from new backups while keeping the key
   // portable so older backups containing it remain restorable.
   static bool isBackupPayloadPreference(String key) =>
-      _portableKey(key) && !key.startsWith('vision_iptv_vod_cache_');
+      _portableKey(key) &&
+      !key.startsWith('vision_iptv_vod_cache_') &&
+      !key.startsWith('vision_iptv_vod_details_');
 
   static Map<String, dynamic> _legacyValues(SharedPreferences prefs) => {
     for (final k in prefs.getKeys())
@@ -144,11 +146,21 @@ class VisionBackupService {
       if (values.isEmpty || values.entries.any((e) => !e.key.startsWith('vision_iptv_') || !_validValue(e.value))) {
         throw const FormatException('Copia IPTV antigua no válida');
       }
+      // Old IPTV backups may also contain the rebuildable VOD details cache.
+      // Keep user data, but do not import thousands of derived metadata rows.
+      values.removeWhere((key, value) => !isBackupPayloadPreference(key));
       return {'version':1, 'legacy':values};
     }
     if (root['version'] == 3) {
       _validate(root);
-      return root;
+      // Sanitize backups created before derived VOD metadata was excluded.
+      // The cache remains on-device; it is simply not portable backup data.
+      final safe = Map<String, dynamic>.from(root);
+      safe['legacy'] = _prefsMap(root['legacy'])
+        ..removeWhere((key, value) => !isBackupPayloadPreference(key));
+      safe['preferences'] = _prefsMap(root['preferences'])
+        ..removeWhere((key, value) => !isBackupPayloadPreference(key));
+      return safe;
     }
     try {
       final salt = base64Decode(root['salt'] as String);
@@ -162,8 +174,8 @@ class VisionBackupService {
       // their identity rows or credential vault into the current installation.
       final safe = <String,dynamic>{
         'version':3,
-        'legacy':_map(payload['legacy'])..removeWhere((k,v)=>!_portableKey(k)),
-        'preferences':_map(payload['preferences'])..removeWhere((k,v)=>!_portableKey(k)),
+        'legacy':_map(payload['legacy'])..removeWhere((k,v)=>!isBackupPayloadPreference(k)),
+        'preferences':_map(payload['preferences'])..removeWhere((k,v)=>!isBackupPayloadPreference(k)),
         'smb':payload['smb'], 'native':payload['native'],
       };
       _validate(safe);
@@ -228,7 +240,7 @@ class VisionBackupService {
 
   static Future<void> _replaceLegacy(SharedPreferences prefs, Map<String,dynamic> values, {bool iptvOnly=false}) async {
     for (final key in prefs.getKeys().toList()) {
-      if ((iptvOnly ? key.startsWith('vision_iptv_') : _portableKey(key)) && !values.containsKey(key)) {
+      if ((iptvOnly ? key.startsWith('vision_iptv_') : isBackupPayloadPreference(key)) && !values.containsKey(key)) {
         if (!await prefs.remove(key)) throw StateError('No se pudo sustituir una preferencia');
       }
     }
@@ -237,7 +249,7 @@ class VisionBackupService {
 
   static Future<void> _replaceCache(SharedPreferencesWithCache prefs, Map<String,dynamic> values) async {
     for (final key in prefs.keys.toList()) {
-      if (_portableKey(key) && !values.containsKey(key)) await prefs.remove(key);
+      if (isBackupPayloadPreference(key) && !values.containsKey(key)) await prefs.remove(key);
     }
     for (final e in values.entries) {
       final v=e.value;
