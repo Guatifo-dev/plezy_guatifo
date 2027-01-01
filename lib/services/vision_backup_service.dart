@@ -240,7 +240,7 @@ class VisionBackupService {
 
   static Future<void> _replaceLegacy(SharedPreferences prefs, Map<String,dynamic> values, {bool iptvOnly=false}) async {
     for (final key in prefs.getKeys().toList()) {
-      if ((iptvOnly ? key.startsWith('vision_iptv_') : isBackupPayloadPreference(key)) && !values.containsKey(key)) {
+      if ((iptvOnly ? key.startsWith('vision_iptv_') && isBackupPayloadPreference(key) : isBackupPayloadPreference(key)) && !values.containsKey(key)) {
         if (!await prefs.remove(key)) throw StateError('No se pudo sustituir una preferencia');
       }
     }
