@@ -63,10 +63,10 @@ class VisionBackupService {
 
   static bool _portableKey(String key) => isBackupPreference(key);
 
-  // The VOD catalogue cache is derived data, not configuration. It can contain
-  // thousands of serialized movie/episode records and is rebuilt from the IPTV
-  // provider when needed. Exclude it from new backups while keeping the key
-  // portable so older backups containing it remain restorable.
+  // The VOD catalogue cache and fetched detail rows are derived data, not
+  // configuration. They are rebuilt from the IPTV provider when needed, so
+  // exclude them from backups and filter them out of older backups on import.
+  // Keep the broader preference allowlist intact for real user configuration.
   static bool isBackupPayloadPreference(String key) =>
       _portableKey(key) &&
       !key.startsWith('vision_iptv_vod_cache_') &&
