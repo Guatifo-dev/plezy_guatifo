@@ -30,9 +30,42 @@ void main() {
     }
   });
 
-  test('backup omits rebuildable VOD cache but keeps selected groups', () {
+  test('backup omits rebuildable VOD caches and details but keeps selected groups', () {
     expect(VisionBackupService.isBackupPayloadPreference('vision_iptv_vod_cache_playlist1'),isFalse);
+    expect(VisionBackupService.isBackupPayloadPreference('vision_iptv_vod_details_xtream%3Aplaylist%3A123'),isFalse);
     expect(VisionBackupService.isBackupPayloadPreference('vision_iptv_vod_group_selection'),isTrue);
+    expect(VisionBackupService.isBackupPayloadPreference('vision_iptv_vod_progress_v1'),isTrue);
+  });
+
+  test('version 3 backups discard old VOD detail rows when decoded', () async {
+    final root=<String,dynamic>{
+      'format':'PlezyVision-full','version':3,
+      'legacy':{
+        'vision_iptv_vod_details_xtream%3Aplaylist%3A123':'{"plot":"cached synopsis"}',
+        'vision_iptv_vod_progress_v1':'progress',
+        'vision_iptv_vod_group_selection':'groups',
+      },
+      'preferences':{
+        'vision_iptv_vod_details_xtream%3Aplaylist%3A456':'{"plot":"cached synopsis"}',
+        'vision_iptv_vod_group_selection':'groups',
+      },
+      'smb':{},'native':{},
+    };
+    final decoded=await VisionBackupService.decode(root,'');
+    expect(decoded['legacy'],{
+      'vision_iptv_vod_progress_v1':'progress',
+      'vision_iptv_vod_group_selection':'groups',
+    });
+    expect(decoded['preferences'],{'vision_iptv_vod_group_selection':'groups'});
+  });
+
+  test('legacy IPTV backups discard rebuildable VOD details', () async {
+    final old={'version':1,'settings':{
+      'vision_iptv_vod_details_xtream%3Aplaylist%3A123':'{"plot":"cached synopsis"}',
+      'vision_iptv_favorites':'favorites',
+    }};
+    final decoded=await VisionBackupService.decode(old,'');
+    expect(decoded['legacy'],{'vision_iptv_favorites':'favorites'});
   });
 
   test('new and old IPTV backup formats do not require a password', () async {
